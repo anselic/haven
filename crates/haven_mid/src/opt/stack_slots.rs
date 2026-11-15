@@ -22,6 +22,11 @@ fn escapes(function: &Function<'_>, root: Register) -> bool {
         for inst in function.blocks.iter().flat_map(|b| &b.instructions) {
             let derived = match inst {
                 Inst::IndexArray { dst, array, .. } if aliases.contains(array) => Some(*dst),
+                // a runtime-indexed element pointer (`a[i]`) is a GEP as well.
+                // Calling it a leak kept every call result that gets indexed
+                // (`let p = make(); p.a[i]`) in the loop body, one new slot
+                // per iteration.
+                Inst::Index { dst, slice, .. } if aliases.contains(slice) => Some(*dst),
                 Inst::FieldPtr { dst, base, .. } if aliases.contains(base) => Some(*dst),
                 Inst::TupleFieldPtr { dst, base, .. } if aliases.contains(base) => Some(*dst),
                 _ => None,
@@ -52,9 +57,9 @@ fn escapes(function: &Function<'_>, root: Register) -> bool {
                 }
                 Inst::Unary { val, .. } => contains(val, &aliases),
                 Inst::Binary { lhs, rhs, .. } => contains(lhs, &aliases) || contains(rhs, &aliases),
-                Inst::Index { slice, index, .. } => {
-                    aliases.contains(slice) || contains(index, &aliases)
-                }
+                // the base is a derived pointer (above); only the address used
+                // as an index *value* leaks.
+                Inst::Index { index, .. } => contains(index, &aliases),
                 Inst::InsertValue { elem, val, .. } => {
                     contains(elem, &aliases) || contains(val, &aliases)
                 }

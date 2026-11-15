@@ -128,6 +128,51 @@ stderr: {}",
 }
 
 #[test]
+fn call_result_in_loop_reuses_entry_stack_slot() {
+    // a call returning a fixed array (or a struct holding one) writes
+    // into a caller slot. Indexing that result with a runtime index must not
+    // pin the slot inside the loop body. The loop is long enough to overflow
+    // the stack if it does.
+    let dir = tempfile::tempdir().unwrap();
+    let ir = compile_ir(dir.path(), r#"
+struct Pair { a: [i32; 4] }
+
+@inline(never)
+proc make(x: i32) Pair { return Pair { a: [x; 4] }; }
+
+@inline(never)
+proc arr(x: i32) [i32; 4] { return [x; 4]; }
+
+@export
+proc main() i32 {
+    let i: u64 = 0u64;
+    let total: i32 = 0;
+    while (i < 10000000u64) {
+        let p: Pair = make(1);
+        let q: [i32; 4] = arr(2);
+        let k: u64 = i & 3u64;
+        total = total + p.a[k] + q[k] - 3;
+        i = i + 1u64;
+    }
+    if (total == 0) { return 0; }
+    return 1;
+}
+"#);
+    let main = ir.split("define ").find(|part| part.contains("@main("))
+        .unwrap_or_else(|| panic!("missing main in:\n{ir}"));
+    let entry_end = main.find("b1:").expect("loop must have a second block");
+    assert_eq!(main.matches("alloca [4 x i32]").count(), 1, "{main}");
+    assert_eq!(main.matches("alloca %").count(), 1, "{main}");
+    assert!(main[..entry_end].contains("alloca [4 x i32]"), "{main}");
+    assert!(main[..entry_end].contains("alloca %"), "{main}");
+
+    let result = std::process::Command::new(dir.path().join("app"))
+        .output().expect("failed to run fixture");
+    assert!(result.status.success(), "exit: {:?}\nstderr: {}",
+        result.status.code(), String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
 fn pointer_argument_does_not_reuse_loop_temporary() {
     let dir = tempfile::tempdir().unwrap();
     let ir = compile_ir(dir.path(), r#"
