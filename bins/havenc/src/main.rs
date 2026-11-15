@@ -80,39 +80,35 @@ fn main() {
         (None, false) => module::PreludeSource::Auto,
     };
 
-    // load the entry file + every module it (transitively) imports, inject the
-    // prelude unless disabled, and merge into one flat name-mangled program with
-    // imports resolved away (see `crate::module`). `files` holds every loaded
-    // module's path + source, indexed by the `FileId` its spans carry, so the
-    // diagnostics below quote the span's owning module, not just the entry file.
-    // `defs` owns every definition's identity: it produced the symbol names now
-    // in `ast`, and carries the member table both typecheck passes use.
-    let (mut ast, files, mut defs, impls, package_name) = match module::load_and_merge(
-        input, args.package_name.as_deref(), prelude, &deps, &direct_deps,
-        default_std, &arena, &target) {
-        Ok(loaded) => loaded,
-        Err(()) => std::process::exit(1),
+    // load the entry file + every module it (transitively) imports, resolve
+    // names, and typecheck - the front half of the pipeline, shared with every
+    // other tool that reads a program (see `haven_check`). Nothing in there
+    // prints: the diagnostics come back as data and are rendered here.
+    // `files` holds every loaded module's path + source, indexed by the `FileId`
+    // its spans carry, so a diagnostic quotes the span's owning module, not just
+    // the entry file. `defs` owns every definition's identity: it produced the
+    // symbol names now in `ast`, and carries the member table both typecheck
+    // passes use.
+    let haven_check::Checked { files, diags, program } = haven_check::check(
+        &haven_check::CheckInput {
+            entry: input,
+            package: args.package_name.as_deref(),
+            prelude,
+            deps: &deps,
+            direct_deps: &direct_deps,
+            default_std,
+            target: &target,
+            read: &module::read_from_disk,
+        },
+        &arena,
+    );
+    // no program at all: loading or name resolution failed.
+    let Some(haven_check::Program { ast, mut defs, impls, package_name, cx }) = program else {
+        diags.iter().for_each(|d| diag::emit(d, &files));
+        std::process::exit(1);
     };
 
-    // `main` is the program entry point, so the C runtime that calls it needs the
-    // symbol to have external linkage. Inject `@export` automatically rather than
-    // making every user write it by hand. Module merging leaves the entry `main`
-    // unmangled (see `haven_front::module`), so the only function literally named
-    // "main" is the entry one; a non-entry module's `main` was mangled away.
-    for item in &mut ast {
-        if let ast::TopLevelNode::Function { name: "main", attributes, .. } = &mut item.value
-            && !attributes.iter().any(|a| a.value.name == "export") {
-                attributes.push(ast::Metadata::new(
-                    ast::AttributeNode::new("export", None),
-                    ast::Span::unknown(),
-                ));
-            }
-    }
-
     {
-        let mut cx = typecheck::Context::new();
-        let typecheck_errs = typecheck::typecheck_program(&mut cx, &ast, &impls, &defs);
-
         // check if there is no main function when compiling an executable. A
         // library of any kind (native shared/static, or a `.hvmeta` source lib)
         // has no `main`, so the requirement is lifted for all three.
@@ -140,9 +136,9 @@ fn main() {
             }
         }
 
-        if !typecheck_errs.is_empty() {
-            typecheck_errs.iter()
-                .for_each(|e| diag::report_error("Typecheck error", e, &files));
+        // type errors, reported after the missing-`main` check as before.
+        if !diags.is_empty() {
+            diags.iter().for_each(|d| diag::emit(d, &files));
             std::process::exit(1);
         }
 

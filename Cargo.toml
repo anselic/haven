@@ -6,6 +6,7 @@ members = [
     "crates/haven_mid",
     "crates/haven_back",
     "crates/haven_meta",
+    "crates/haven_check",
     "bins/vestry",
     "bins/havenc",
     "bins/havendoc",
@@ -18,6 +19,7 @@ haven_front = { path = "crates/haven_front" }
 haven_mid = { path = "crates/haven_mid" }
 haven_back = { path = "crates/haven_back" }
 haven_meta = { path = "crates/haven_meta" }
+haven_check = { path = "crates/haven_check" }
 
 ariadne = "0.6.0"
 # ariadne's colour backend. Depended on directly so diagnostics can reach yansi's

@@ -414,6 +414,57 @@ pub fn report_plain(stage: &str, msg: &str) {
     }
 }
 
+/// One diagnostic as data: what a stage found, not yet rendered.
+///
+/// The `report*` functions above print as they are called, which suits a
+/// command-line driver and nothing else. A caller that wants the diagnostics
+/// themselves - a language server publishing them to an editor, a test asserting
+/// on them - gets them in this form from the stages that collect rather than
+/// print, and a driver renders them with [`emit`].
+#[derive(Clone, Debug)]
+pub struct Diagnostic {
+    /// The header label, e.g. `"Parse error"`.
+    pub stage: &'static str,
+    pub msg: String,
+    /// `None` for a failure with no source location (a missing entry file, no
+    /// std found), which renders through [`report_plain`].
+    pub span: Option<Span>,
+    pub labels: Vec<(Span, String)>,
+    pub note: Option<String>,
+}
+
+impl Diagnostic {
+    /// A diagnostic with no source location.
+    pub fn plain(stage: &'static str, msg: impl Into<String>) -> Self {
+        Self { stage, msg: msg.into(), span: None, labels: Vec::new(), note: None }
+    }
+
+    /// A bare message at one span.
+    pub fn at(stage: &'static str, msg: impl Into<String>, span: Span) -> Self {
+        Self { stage, msg: msg.into(), span: Some(span), labels: Vec::new(), note: None }
+    }
+
+    /// An [`Error`] under the stage that produced it.
+    pub fn error(stage: &'static str, err: &Error) -> Self {
+        Self {
+            stage,
+            msg: err.msg.clone(),
+            span: Some(err.span),
+            labels: err.labels.clone(),
+            note: err.note.clone(),
+        }
+    }
+}
+
+/// Render a collected [`Diagnostic`] exactly as the matching `report*` call
+/// would have at the point it was found.
+pub fn emit(d: &Diagnostic, files: &Files) {
+    match &d.span {
+        Some(span) => report_full(d.stage, &d.msg, span, &d.labels, d.note.as_deref(), files),
+        None => report_plain(d.stage, &d.msg),
+    }
+}
+
 /// Where a user files a compiler bug. Printed by the ICE hook.
 pub const ISSUES_URL: &str = "https://github.com/anselic/haven/issues";
 

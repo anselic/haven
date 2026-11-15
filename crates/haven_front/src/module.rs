@@ -40,7 +40,7 @@ use haven_common::ast::*;
 use crate::parse;
 use haven_common::defs::{Def, DefKind, DefId, Defs, Linkage, Member, MemberTable, ModId, Origin, TyHead};
 
-use haven_common::diag::{self, Files};
+use haven_common::diag::{Diagnostic, Files};
 use haven_common::intrinsics::Intrinsic;
 use haven_common::target::TargetSpec;
 
@@ -241,10 +241,11 @@ fn resolve_target<'a>(imp: &Import, dir: Option<&FilePath>, root: Option<&FilePa
 /// against. Assumes `resolve_target` already succeeded for this key, so the key is
 /// the canonical absolute path. (`std/...` never reaches here: a bound `std` is a
 /// dep, and an unbound one errors in `resolve_target`.)
-fn load_import<'a>(_imp: &Import, key: &str, dir: Option<&FilePath>, arena: &'a Bump) -> Result<(&'a str, Option<PathBuf>), String> {
+fn load_import<'a>(_imp: &Import, key: &str, dir: Option<&FilePath>, arena: &'a Bump,
+                   read: ReadSource<'_>) -> Result<(&'a str, Option<PathBuf>), String> {
     let _ = dir; // key is already the canonical absolute path
     let canon = PathBuf::from(key);
-    let src = std::fs::read_to_string(&canon)
+    let src = read(&canon)
         .map_err(|e| format!("cannot read module file '{}': {}", canon.display(), e))?;
     Ok((arena.alloc_str(&src), canon.parent().map(|d| d.to_path_buf())))
 }
@@ -1266,13 +1267,13 @@ fn strip_import_cfg(imports: &mut [Import<'_>]) {
     }
 }
 
-fn parse_module<'a>(file: FileId, src: &'a str, arena: &'a Bump, files: &Files<'a>,
-                    target: &TargetSpec)
+fn parse_module<'a>(file: FileId, src: &'a str, arena: &'a Bump,
+                    diags: &mut Vec<Diagnostic>, target: &TargetSpec)
     -> Result<ModuleParse<'a>, ()>
 {
     let (tokens, lex_errs) = parse::lex(file, src);
     for e in &lex_errs {
-        diag::report("Lex error", &e.reason().to_string(), e.span(), files);
+        diags.push(Diagnostic::at("Lex error", e.reason().to_string(), *e.span()));
     }
     let tokens = match tokens {
         Some(t) if lex_errs.is_empty() => t,
@@ -1282,7 +1283,7 @@ fn parse_module<'a>(file: FileId, src: &'a str, arena: &'a Bump, files: &Files<'
 
     let (parsed, parse_errs) = parse::parse(file, src.len(), tokens);
     for e in &parse_errs {
-        diag::report("Parse error", &e.reason().to_string(), e.span(), files);
+        diags.push(Diagnostic::at("Parse error", e.reason().to_string(), *e.span()));
     }
     let (mod_attrs, mut imports, mut items) = match parsed {
         Some(pi) if parse_errs.is_empty() => pi,
@@ -1296,7 +1297,7 @@ fn parse_module<'a>(file: FileId, src: &'a str, arena: &'a Bump, files: &Files<'
     apply_import_cfg(&mut imports, target, &mut cfg_errs);
     if !cfg_errs.is_empty() {
         for e in &cfg_errs {
-            diag::report_error("Cfg error", e, files);
+            diags.push(Diagnostic::error("Cfg error", e));
         }
         return Err(());
     }
@@ -1309,7 +1310,7 @@ fn parse_module<'a>(file: FileId, src: &'a str, arena: &'a Bump, files: &Files<'
     let attr_errs = check_attributes(&mod_attrs, &imports, &items);
     if !attr_errs.is_empty() {
         for e in &attr_errs {
-            diag::report_error("Attribute error", e, files);
+            diags.push(Diagnostic::error("Attribute error", e));
         }
         return Err(());
     }
@@ -1321,7 +1322,7 @@ fn parse_module<'a>(file: FileId, src: &'a str, arena: &'a Bump, files: &Files<'
     let (method_errs, impls, methods) = lower_methods(&mut items, arena);
     if !method_errs.is_empty() {
         for e in &method_errs {
-            diag::report_error("Method error", e, files);
+            diags.push(Diagnostic::error("Method error", e));
         }
         return Err(());
     }
@@ -2688,15 +2689,49 @@ fn meta_provides_prelude(meta: &HavenMeta) -> bool {
 /// The complete program after all modules have been loaded and merged.
 type LoadedProgram<'a> = (Vec<TopLevel<'a>>, Files<'a>, Defs<'a>, Vec<ImplDecl<'a>>, String);
 
-// Errors have already been reported, so `Err(())` only tells the caller that
-// loading failed.
-#[allow(clippy::result_unit_err)]
+/// Why [`load_and_merge`] produced no program: every diagnostic the stages
+/// collected, in the order they were found, plus the sources they point into.
+/// `files` holds whatever had been loaded by then, so it is empty for a failure
+/// that precedes the first module (an unreadable entry file, no std).
+pub struct LoadFailure<'a> {
+    pub diags: Vec<Diagnostic>,
+    pub files: Files<'a>,
+}
+
+/// How the loader reads a module's source. Given the module's canonical
+/// absolute path - the same string its `Files` entry is keyed by.
+///
+/// The command-line driver passes [`read_from_disk`]. A language server passes
+/// a closure that answers from its open, unsaved buffers first. Only the
+/// *contents* go through here: whether a module exists, and what a directory
+/// import contains, are still asked of the filesystem, so a file that has never
+/// been saved is not importable yet.
+pub type ReadSource<'r> = &'r dyn Fn(&FilePath) -> std::io::Result<String>;
+
+/// The [`ReadSource`] that reads the file as it is on disk.
+pub fn read_from_disk(path: &FilePath) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+// Nothing is printed here: a failure hands its diagnostics back for the caller
+// to render (see `haven_common::diag::emit`).
+#[allow(clippy::too_many_arguments)]
 pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: PreludeSource<'_>,
                           deps: &HashMap<String, HavenMeta>, direct_deps: &HashSet<String>,
                           default_std: Option<&str>, arena: &'a Bump,
-                          target: &TargetSpec)
-    -> Result<LoadedProgram<'a>, ()>
+                          target: &TargetSpec, read: ReadSource<'_>)
+    -> Result<LoadedProgram<'a>, LoadFailure<'a>>
 {
+    // every source a diagnostic might point into, indexed by the `FileId` its
+    // spans carry. filled in as modules are popped, so a lex/parse error can quote
+    // the module that produced it.
+    let mut files: Files<'a> = Files::new();
+    // every diagnostic found so far, in order. Returned with `files` on failure.
+    let mut diags: Vec<Diagnostic> = Vec::new();
+    macro_rules! fail {
+        () => { return Err(LoadFailure { diags, files }) };
+    }
+
     let mut worklist: VecDeque<Pending<'a>> = VecDeque::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     // dependencies whose whole module set has already been enqueued, so a program
@@ -2711,15 +2746,15 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     let entry_path = match std::fs::canonicalize(entry) {
         Ok(p) => p,
         Err(e) => {
-            diag::report_plain("Error", &format!("cannot read entry file '{}': {}", entry.display(), e));
-            return Err(());
+            diags.push(Diagnostic::plain("Error", format!("cannot read entry file '{}': {}", entry.display(), e)));
+            fail!();
         }
     };
-    let entry_src = match std::fs::read_to_string(&entry_path) {
+    let entry_src = match read(&entry_path) {
         Ok(s) => arena.alloc_str(&s),
         Err(e) => {
-            diag::report_plain("Error", &format!("cannot read entry file '{}': {}", entry_path.display(), e));
-            return Err(());
+            diags.push(Diagnostic::plain("Error", format!("cannot read entry file '{}': {}", entry_path.display(), e)));
+            fail!();
         }
     };
     // the package is rooted at the entry file's directory: every non-std module's
@@ -2780,11 +2815,11 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                 },
                 [one] => PreludeSource::Package(one), // discovered, no flag needed
                 many => {
-                    diag::report_plain("Error", &format!(
+                    diags.push(Diagnostic::plain("Error", format!(
                         "more than one dependency supplies a prelude ({}). A program \
                          has one prelude; nominate which with `--prelude <name>`, or \
-                         drop all but one", many.join(", ")));
-                    return Err(());
+                         drop all but one", many.join(", "))));
+                    fail!();
                 }
             }
         }
@@ -2807,12 +2842,12 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
         // missing std, reported as such rather than as a later cascade of
         // unknown-name errors.
         PreludeSource::Auto => {
-            diag::report_plain("Error",
+            diags.push(Diagnostic::plain("Error",
                 "no `std` library found: the compiler embeds none, and none was \
                  discovered on disk. Set $HAVEN_STD to a `std.hvmeta`, install one \
                  beside the `havenc` binary, bind one with `--dep std=<path>.hvmeta`, \
-                 or build freestanding with `--no-prelude`");
-            return Err(());
+                 or build freestanding with `--no-prelude`"));
+            fail!();
         }
         // the package being compiled supplies its own prelude. Nothing to seed -
         // its modules load from disk anyway - but the case has to exist, or a
@@ -2825,11 +2860,11 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
         // rather the point - so nothing else would ever pull it in.
         PreludeSource::Package(name) => {
             let Some(meta) = deps.get(name) else {
-                diag::report_plain("Error", &format!(
+                diags.push(Diagnostic::plain("Error", format!(
                     "--prelude names '{}', which is neither a dependency of this \
                      build nor the package being compiled. Bind it first, e.g. \
-                     `--dep {}=<path>.hvmeta`", name, name));
-                return Err(());
+                     `--dep {}=<path>.hvmeta`", name, name)));
+                fail!();
             };
             enqueue_dep(name, meta, arena, &mut worklist, &seen, &mut dep_enqueued);
         }
@@ -2843,10 +2878,6 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
         dep: None,
     });
 
-    // every source a diagnostic might point into, indexed by the `FileId` its
-    // spans carry. filled in as modules are popped, so a lex/parse error can quote
-    // the module that produced it.
-    let mut files: Files<'a> = Files::new();
     // definition + module identities. modules register here as they're popped, so
     // a module's symbol slug is fixed before any of its items are named.
     let mut defs: Defs<'a> = Defs::new();
@@ -2862,7 +2893,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
         // lex/parse diagnostic has to be able to quote it.
         let file = files.add(p.key.clone(), p.src);
         let (mod_attrs, imports, mut items, impls, methods) = match parse_module(
-            file, p.src, arena, &files, target) {
+            file, p.src, arena, &mut diags, target) {
             Ok(pi) => pi,
             Err(()) => { had_error = true; continue; }
         };
@@ -2928,7 +2959,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
         let mid = match defs.add_module(slug_pkg, p.key.clone(), file, is_root, slug_root, origin) {
             Ok(mid) => mid,
             Err(msg) => {
-                diag::report("Module error", &msg, &Span::new(file, 0, 0), &files);
+                diags.push(Diagnostic::at("Module error", msg, Span::new(file, 0, 0)));
                 had_error = true;
                 continue;
             }
@@ -2967,9 +2998,9 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                         None => direct_deps.contains(name),
                     };
                 if !visible {
-                    diag::report("Import error", &format!(
+                    diags.push(Diagnostic::at("Import error", format!(
                         "package '{}' is not a direct dependency of '{}'", name, importer),
-                        &imp.span, &files);
+                        imp.span));
                     had_error = true;
                     import_keys.push(None);
                     continue;
@@ -2985,7 +3016,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                         import_keys.push(Some(t));
                     }
                     Err(msg) => {
-                        diag::report("Import error", &msg, &imp.span, &files);
+                        diags.push(Diagnostic::at("Import error", msg, imp.span));
                         had_error = true;
                         import_keys.push(None);
                     }
@@ -3028,7 +3059,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                             import_keys.push(Some(t));
                         }
                         Err(msg) => {
-                            diag::report("Import error", &msg, &imp.span, &files);
+                            diags.push(Diagnostic::at("Import error", msg, imp.span));
                             had_error = true;
                             import_keys.push(None);
                         }
@@ -3041,7 +3072,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
             let target = match resolve_target(imp, p.dir.as_deref(), entry_dir.as_deref(), arena) {
                 Ok(t) => t,
                 Err(msg) => {
-                    diag::report("Import error", &msg, &imp.span, &files);
+                    diags.push(Diagnostic::at("Import error", msg, imp.span));
                     had_error = true;
                     import_keys.push(None);
                     continue;
@@ -3056,12 +3087,12 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
             let mut failed = false;
             for key in keys {
                 if seen.contains_key(key) { continue; }
-                match load_import(imp, key, p.dir.as_deref(), arena) {
+                match load_import(imp, key, p.dir.as_deref(), arena, read) {
                     Ok((src, dir)) => worklist.push_back(Pending {
                         key: key.to_string(), src, dir, is_entry: false, dep: None,
                     }),
                     Err(msg) => {
-                        diag::report("Import error", &msg, &imp.span, &files);
+                        diags.push(Diagnostic::at("Import error", msg, imp.span));
                         had_error = true;
                         failed = true;
                         break;
@@ -3087,7 +3118,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     }
 
     if had_error {
-        return Err(());
+        fail!();
     }
 
     // symbol table for every module (indexed by module id). also where each
@@ -3151,15 +3182,15 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
         let PreludeSource::Package(name) = prelude else {
             unreachable!("Auto errors at seeding and None is guarded out")
         };
-        diag::report_plain("Error", &format!(
+        diags.push(Diagnostic::plain("Error", format!(
             "package '{}' supplies no prelude: none of its modules is marked `@!{}`. \
              Only a package that says it is one can be nominated with `--prelude` (or \
-             discovered as `std`)", name, PRELUDE_ATTR));
-        return Err(());
+             discovered as `std`)", name, PRELUDE_ATTR)));
+        fail!();
     }
     if !prelude_errs.is_empty() {
-        for e in &prelude_errs { diag::report_error("Prelude error", e, &files); }
-        return Err(());
+        diags.extend(prelude_errs.iter().map(|e| Diagnostic::error("Prelude error", e)));
+        fail!();
     }
     // whether the prelude goes into *scope* implicitly is a separate question:
     // under `--no-prelude` a program may still `import std/prelude` by hand, and
@@ -3254,8 +3285,8 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
         }
     }
     if !lang_errs.is_empty() {
-        for e in &lang_errs { diag::report_error("Lang item error", e, &files); }
-        return Err(());
+        diags.extend(lang_errs.iter().map(|e| Diagnostic::error("Lang item error", e)));
+        fail!();
     }
 
     // A prelude that declares no `Delete` is an error rather than a silent skip.
@@ -3267,13 +3298,13 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     // a package cannot take over the first and leave the second to someone else.
     if let Some(pid) = prelude_mod {
         if lang.delete.is_none() {
-            diag::report_plain("Error", &format!(
+            diags.push(Diagnostic::plain("Error", format!(
                 "'{}' supplies this program's prelude but declares no `@{}(delete)` \
                  trait. The compiler needs it to know which types own memory and \
                  whose destructors to insert; without it every value would silently \
                  be treated as `Copy`",
-                prelude.provider(), LANG_ATTR));
-            return Err(());
+                prelude.provider(), LANG_ATTR)));
+            fail!();
         }
         defs.set_lang_items(modules[pid].mid, lang);
     }
@@ -3966,8 +3997,8 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     }
 
     if !errs.is_empty() {
-        for e in &errs { diag::report_error("Import error", e, &files); }
-        return Err(());
+        diags.extend(errs.iter().map(|e| Diagnostic::error("Import error", e)));
+        fail!();
     }
 
     // merge: concatenate all modules into one flat program, reconciling the
@@ -4065,8 +4096,8 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     }
 
     if !merge_errs.is_empty() {
-        for e in &merge_errs { diag::report_error("Merge error", e, &files); }
-        return Err(());
+        diags.extend(merge_errs.iter().map(|e| Diagnostic::error("Merge error", e)));
+        fail!();
     }
 
     // the resolved package name is returned so the driver names artifacts (a

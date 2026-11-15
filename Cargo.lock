@@ -325,6 +325,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "haven_check"
+version = "0.1.0"
+dependencies = [
+ "bumpalo",
+ "haven_common",
+ "haven_front",
+ "haven_meta",
+ "haven_mid",
+ "tempfile",
+]
+
+[[package]]
 name = "haven_common"
 version = "0.1.0"
 dependencies = [
@@ -368,6 +380,7 @@ dependencies = [
  "bumpalo",
  "clap",
  "haven_back",
+ "haven_check",
  "haven_common",
  "haven_front",
  "haven_meta",
