@@ -2,14 +2,13 @@
 //!
 //! A project is a directory with a `vestry.toml` manifest and a `src/` tree (see
 //! `examples/example_plugin`). `vestry` locates the manifest, then drives the
-//! lower-level tools - `havenc` to compile, `havendoc` to document - writing all
+//! compiler, `havenc`, writing all
 //! artifacts under `.vestry/` so the source tree stays clean.
 //!
 //! Subcommands:
 //!   new <name>   scaffold a fresh project
 //!   build        compile the entry file to `.vestry/target/`
 //!   run          build an executable and run it
-//!   doc          generate docs into `.vestry/doc/`
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -71,9 +70,6 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-
-    /// Generate documentation into `.vestry/doc/` via `havendoc`.
-    Doc,
 }
 
 /// Mirrors `havenc`'s `--message-format`, so `vestry` can ask for machine-readable
@@ -168,7 +164,6 @@ fn main() -> ExitCode {
             cmd_build(BuildOpts::new(message_format, &compiler_flags)).map(|_| ()),
         Cmd::Run { message_format, compiler_flags, args } =>
             cmd_run(BuildOpts::new(message_format, &compiler_flags), &args),
-        Cmd::Doc => cmd_doc(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -711,41 +706,6 @@ fn cmd_run(opts: BuildOpts<'_>, args: &[String]) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// doc
-// ---------------------------------------------------------------------------
-
-fn cmd_doc() -> Result<(), String> {
-    let project = Project::find_and_load(&cwd()?)?;
-
-    // Document the whole `src/` tree if it exists, else fall back to the entry
-    // file's directory. `havendoc` recurses into directories for `.hv` files.
-    let src_dir = project.root.join("src");
-    let input = if src_dir.is_dir() { src_dir } else {
-        project.entry_path().parent().map(Path::to_path_buf).unwrap_or(project.root.clone())
-    };
-
-    let out = project.doc_dir();
-    std::fs::create_dir_all(&out)
-        .map_err(|e| format!("cannot create `{}`: {}", out.display(), e))?;
-
-    let havendoc = tool_path("havendoc");
-    status(Status::Compiling, describe(&project));
-    let exit = Command::new(&havendoc)
-        .arg(&input)
-        .arg("--out")
-        .arg(&out)
-        .status()
-        .map_err(|e| format!("failed to run `{}`: {}", havendoc.display(), e))?;
-    if !exit.success() {
-        return Err("documentation generation failed".to_string());
-    }
-    // The generated docs are what the user opens next, so name where they landed
-    // - but relative to the project root, not as a long absolute path.
-    status(Status::Finished, relative_to(&project.root, &out).display());
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
 
@@ -771,9 +731,8 @@ fn cwd() -> Result<PathBuf, String> {
     std::env::current_dir().map_err(|e| format!("cannot determine current directory: {}", e))
 }
 
-/// Find `havenc` or `havendoc` next to the current executable, falling back to
-/// `PATH`. Exit code 101 is reported as a compiler crash; other failures are
-/// ordinary compilation errors.
+/// Turn `havenc`'s exit status into a result. Exit code 101 is reported as a
+/// compiler crash; other failures are ordinary compilation errors.
 fn havenc_outcome(exit: std::process::ExitStatus, failed: impl Into<String>) -> Result<(), String> {
     if exit.success() {
         return Ok(());
@@ -785,6 +744,8 @@ fn havenc_outcome(exit: std::process::ExitStatus, failed: impl Into<String>) -> 
     })
 }
 
+/// Find a sibling tool (`havenc`) next to the current executable, falling back
+/// to `PATH`.
 fn tool_path(name: &str) -> PathBuf {
     let exe_name = if cfg!(target_os = "windows") {
         format!("{name}.exe")

@@ -423,11 +423,6 @@ impl Project {
         self.root.join(".vestry").join("out")
     }
 
-    /// The documentation-output directory, `.vestry/doc/` under the project root.
-    pub fn doc_dir(&self) -> PathBuf {
-        self.root.join(".vestry").join("doc")
-    }
-
     /// Display string for the manifest version (`"0.1.0"`, `0.1`, ...), or empty
     /// when omitted. Rendered without surrounding quotes for string values.
     pub fn version_display(&self) -> String {

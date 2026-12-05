@@ -7,7 +7,7 @@ This repository includes:
 
 - `vestry`: build system and project manager for Haven projects
 - `havenc`: the compiler for the haven programming language
-- `havendoc`: a documentation generator that emits Markdown or static HTML
+- `haven-lsp`: a language server (diagnostics only, for now)
 
 > [!NOTE]
 > This is pre-alpha software. The compiler is not yet stable, and the language is still under active development. Expect breaking changes and bugs.
@@ -42,7 +42,7 @@ without `std` by selecting `core` as its prelude.
 bins/
 ├── vestry/         # build system and project manager
 ├── havenc/         # compiler
-└── havendoc/       # documentation generator
+└── haven-lsp/      # language server
 crates/
 ├── haven_back/     # backend-related code (LLVM IR, ABI)
 ├── haven_common/   # common code & types (AST, Diagnostics, memory layout, etc.)
