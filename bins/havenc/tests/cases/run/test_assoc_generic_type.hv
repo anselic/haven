@@ -17,22 +17,22 @@ struct Box<T> {
 
     // inherent, and associated: the body desugars to `extend Box<T>`, so `T`
     // here is the type's own parameter and the turbofish supplies it.
-    proc make(v: T) Box<T> {
+    fn make(v: T) -> Box<T> {
         return Box::<T> { value: v };
     }
 
-    proc get(*self) T { return self.value; }
+    fn get(*self) -> T { return self.value; }
 }
 
 // out of line, on the same generic target.
 extend Box<T> {
-    proc pair(a: T, b: T) Box<T> {
+    fn pair(a: T, b: T) -> Box<T> {
         return Box::<T> { value: a };
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Box<i32> = Box::<i32>::make(7);
     // a second instantiation of the same associated function.
     let b: Box<u64> = Box::<u64>::make(30u64);

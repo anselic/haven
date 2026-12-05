@@ -5,21 +5,21 @@ import std/ring { Ring }
 import std/fmt { display_println }
 
 // a per-sample delay line, entirely without Alloc
-proc delay_tick(r: *Ring<f32>, x: f32, d: u64) f32 without Alloc {
+fn delay_tick(r: *Ring<f32>, x: f32, d: u64) -> f32 without Alloc {
     r.push_overwrite(x);
     let n: u64 = r.len();
-    if (d >= n) { return 0.0f32; }
+    if d >= n { return 0.0f32; }
     return r.get(n - 1u64 - d).unwrap();
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let q: Ring<i32> = Ring::<i32>::with_capacity(48u64);
     println(q.cap());              // 64, rounded up
     println(q.is_empty());
 
     let i: i32 = 0;
-    while (i < 5) { q.push(i); i = i + 1; }
+    while i < 5 { q.push(i); i = i + 1; }
     display_println::<Ring<i32>>(&q);   // [0, 1, 2, 3, 4]
     println(q.len());
     println(q.peek().unwrap());
@@ -32,7 +32,7 @@ proc main() i32 {
 
     // wrap-around: fill to capacity from a non-zero head, then drain
     let j: i32 = 100;
-    while (q.push(j)) { j = j + 1; }
+    while q.push(j) { j = j + 1; }
     println(q.len());              // 64, full
     println(q.is_full());
     println(q.get(0u64).unwrap()); // still 2 (front unchanged)
@@ -41,9 +41,9 @@ proc main() i32 {
     // small ring, exercised as an overwriting window
     let w: Ring<i32> = Ring::<i32>::with_capacity(4u64);
     let k: i32 = 1;
-    while (k <= 6) { w.push_overwrite(k); k = k + 1; }
+    while k <= 6 { w.push_overwrite(k); k = k + 1; }
     display_println::<Ring<i32>>(&w);   // [3, 4, 5, 6]
-    for (p in w.iter()) { print(*p); print(" "); }
+    for p in w.iter() { print(*p); print(" "); }
     println("");
 
     // delay line

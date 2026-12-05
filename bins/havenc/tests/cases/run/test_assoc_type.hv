@@ -10,15 +10,15 @@ enum Option<T> { None, Some(T) }
 
 trait Iterator {
     type Item;
-    proc next(*self) Option<Self::Item>;
+    fn next(*self) -> Option<Self::Item>;
 }
 
 struct RangeIter { cur: i32, end: i32 }
 
 extend RangeIter: Iterator {
     type Item = i32;
-    proc next(*self) Option<i32> {
-        if (self.cur >= self.end) {
+    fn next(*self) -> Option<i32> {
+        if self.cur >= self.end {
             return Option::None::<i32>();
         } else {}
         let v: i32 = self.cur;
@@ -28,12 +28,12 @@ extend RangeIter: Iterator {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let it: RangeIter = RangeIter { cur: 0, end: 5 };
     let sum: i32 = 0;
-    while (true) {
+    while true {
         let step: Option<i32> = it.next();
-        match (step) {
+        match step {
             Option::Some(v) -> { sum = sum + v; }
             Option::None -> { break; }
         }

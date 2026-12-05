@@ -273,7 +273,7 @@ struct Checker<'a, 'c> {
     /// A payload binding is not storage of its own - it is a window onto the
     /// scrutinee - so moving it out is really a move of *that*, and whether it
     /// is allowed is a question about the scrutinee, not about the window. This
-    /// is what stops `match (*p) { Some(v) -> return v }` from moving out of
+    /// is what stops `match *p { Some(v) -> return v }` from moving out of
     /// borrowed storage, and what marks the enum consumed when the move is legal
     /// so its own destructor does not then run over the hole.
     payload_src: HashMap<Binding<'a>, Root<'a>>,
@@ -894,7 +894,7 @@ impl<'a, 'c> Checker<'a, 'c> {
             ExprNode::Unary { op: UnaryOp::AddrOf, operand: Box::new(place) },
             ptr_ty.clone(), span);
         // the callee's type is what MIL reads to coerce the argument; a
-        // destructor is always `proc(*T) void`.
+        // destructor is always `fn(*T)`.
         let func = self.expr(ExprNode::Var(target), Type::Function {
             params: vec![ptr_ty],
             return_type: Box::new(Type::Void),

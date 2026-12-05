@@ -4,24 +4,24 @@ struct Stereo {
 }
 
 // returns a freshly built struct by value (sret out-pointer is passed by the caller)
-proc make(a: f32, b: f32) Stereo {
+fn make(a: f32, b: f32) -> Stereo {
     return Stereo { l: a, r: b };
 }
 
 // returns the result of another struct-returning call (chained sret)
-proc forward(a: f32, b: f32) Stereo {
+fn forward(a: f32, b: f32) -> Stereo {
     return make(a, b);
 }
 
 // takes a struct by value AND returns a new one
 // the by-value copy on entry must not leak back, and the returned struct must
 // be independent storage
-proc gain(s: Stereo, g: f32) Stereo {
+fn gain(s: Stereo, g: f32) -> Stereo {
     return Stereo { l: s.l * g, r: s.r * g };
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // basic struct return: storage belongs to main, not to make()
     let a: Stereo = make(3.0f32, 4.0f32);
     println(a.l); // expect 3.0

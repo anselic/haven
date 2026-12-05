@@ -6,18 +6,18 @@ enum Option<T> { None, Some(T) }
 
 trait Iterator {
     type Item;
-    proc next(*self) Option<Self::Item>;
+    fn next(*self) -> Option<Self::Item>;
 }
 
 struct R { cur: i32 }
 
 extend R: Iterator {
-    proc next(*self) Option<i32> {
+    fn next(*self) -> Option<i32> {
         return Option::None::<i32>();
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

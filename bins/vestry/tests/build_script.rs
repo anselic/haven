@@ -20,19 +20,19 @@ import std/result { Result }
 import std/string { String }
 
 // `NAME=<value>`, aborting when absent: these are contract, not configuration.
-proc show(name: str) {
+fn show(name: str) {
     let v: String = env::var(name).unwrap();
     print(name); print(\"=\"); println(v.as_str());
 }
 
-proc main() i32 {
+fn main() -> i32 {
     show(\"VESTRY_PKG_NAME\");
     show(\"VESTRY_PKG_VERSION\");
     show(\"VESTRY_OUTPUT_KIND\");
     show(\"VESTRY_TARGET_OS\");
 
     let artifact: String = env::var(\"VESTRY_ARTIFACT\").unwrap();
-    if (!fs::exists(artifact.as_str())) {
+    if !fs::exists(artifact.as_str()) {
         println(\"ARTIFACT-MISSING\");
         return 1;
     }
@@ -40,7 +40,7 @@ proc main() i32 {
 
     // a relative path, so where it lands says what the working directory was.
     let stamp: String = String::from_str(\"ran\\n\");
-    match (fs::write(\"evidence.txt\", &stamp)) {
+    match fs::write(\"evidence.txt\", &stamp) {
         Result::Ok(_)  -> { return 0; }
         Result::Err(e) -> { println(e.message()); return 1; }
     }
@@ -53,7 +53,7 @@ fn app_with_post_script(root: &Path, script: &str) {
         ("vestry.toml",
             "[project]\nname = \"app\"\nversion = \"0.1.0\"\nkind = [\"bin\"]\n\
              post-build = \"package.hv\"\n"),
-        ("src/main.hv", "proc main() i32 {\n    println(1);\n    return 0;\n}\n"),
+        ("src/main.hv", "fn main() -> i32 {\n    println(1);\n    return 0;\n}\n"),
         ("package.hv", script),
     ]);
 }
@@ -62,7 +62,7 @@ const PRE_PROBE: &str = "\
 import std/env
 import std/string { String }
 
-proc main() i32 {
+fn main() -> i32 {
     let out: String = env::var(\"VESTRY_OUT_DIR\").unwrap();
     let arch: String = env::var(\"VESTRY_TARGET_ARCH\").unwrap();
     print(\"OUT=\"); println(out.as_str());
@@ -80,7 +80,7 @@ fn build_script_runs_before_compilation() {
         ("vestry.toml",
             "[project]\nname = \"app\"\nversion = \"0.1.0\"\nkind = [\"bin\"]\n\
              build = \"build.hv\"\n"),
-        ("src/main.hv", "proc main() i32 { return 0; }\n"),
+        ("src/main.hv", "fn main() -> i32 { return 0; }\n"),
         ("build.hv", PRE_PROBE),
     ]);
 
@@ -103,9 +103,9 @@ fn build_directives_are_stored_in_library_metadata() {
         ("vestry.toml",
             "[project]\nname = \"native_provider\"\nkind = [\"lib\"]\n\
              build = \"build.hv\"\n"),
-        ("src/lib.hv", "pub proc answer() i32 { return 42; }\n"),
+        ("src/lib.hv", "pub fn answer() -> i32 { return 42; }\n"),
         ("build.hv",
-            "proc main() i32 {\n\
+            "fn main() -> i32 {\n\
              \x20   println(\"vestry::link-search=native=/native/lib\");\n\
              \x20   println(\"vestry::link-lib=SDL3\");\n\
              \x20   println(\"vestry::link-archive=native/helper.a\");\n\
@@ -132,8 +132,8 @@ fn rejects_unknown_build_directive() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
         ("vestry.toml", "[project]\nname = \"app\"\nbuild = \"build.hv\"\n"),
-        ("src/main.hv", "proc main() i32 { return 0; }\n"),
-        ("build.hv", "proc main() i32 { println(\"vestry::mystery=value\"); return 0; }\n"),
+        ("src/main.hv", "fn main() -> i32 { return 0; }\n"),
+        ("build.hv", "fn main() -> i32 { println(\"vestry::mystery=value\"); return 0; }\n"),
     ]);
     let res = vestry(dir.path(), &["build"]);
     assert!(!res.status.success());
@@ -194,7 +194,7 @@ fn output_kind_is_the_manifest_spelling() {
         ("vestry.toml",
             "[project]\nname = \"plug\"\nversion = \"0.1.0\"\nkind = [\"cdylib\"]\n\
              post-build = \"package.hv\"\n"),
-        ("src/lib.hv", "@export\nproc thing() i32 {\n    return 7;\n}\n"),
+        ("src/lib.hv", "@export\nfn thing() -> i32 {\n    return 7;\n}\n"),
         ("package.hv", POST_PROBE),
     ]);
 
@@ -212,7 +212,7 @@ fn output_kind_is_the_manifest_spelling() {
 fn a_failing_script_fails_the_build() {
     let dir = tempfile::tempdir().unwrap();
     app_with_post_script(dir.path(),
-        "proc main() i32 {\n    println(\"packaging went wrong\");\n    return 3;\n}\n");
+        "fn main() -> i32 {\n    println(\"packaging went wrong\");\n    return 3;\n}\n");
 
     let res = vestry(dir.path(), &["build"]);
     assert!(!res.status.success(), "a nonzero script exit must fail the build");
@@ -230,7 +230,7 @@ fn a_missing_script_is_reported() {
         ("vestry.toml",
             "[project]\nname = \"app\"\nversion = \"0.1.0\"\nkind = [\"bin\"]\n\
              post-build = \"nowhere.hv\"\n"),
-        ("src/main.hv", "proc main() i32 {\n    return 0;\n}\n"),
+        ("src/main.hv", "fn main() -> i32 {\n    return 0;\n}\n"),
     ]);
 
     let res = vestry(dir.path(), &["build"]);
@@ -245,7 +245,7 @@ fn a_missing_script_is_reported() {
 #[test]
 fn the_script_is_reused_until_it_changes() {
     let dir = tempfile::tempdir().unwrap();
-    app_with_post_script(dir.path(), "proc main() i32 {\n    println(\"first\");\n    return 0;\n}\n");
+    app_with_post_script(dir.path(), "fn main() -> i32 {\n    println(\"first\");\n    return 0;\n}\n");
 
     let first = vestry(dir.path(), &["build"]);
     assert!(first.status.success(), "build failed: {}", err(&first));
@@ -259,7 +259,7 @@ fn the_script_is_reused_until_it_changes() {
     assert!(out(&second).contains("first"), "it should still run:\n{}", out(&second));
 
     std::fs::write(dir.path().join("package.hv"),
-        "proc main() i32 {\n    println(\"second\");\n    return 0;\n}\n").unwrap();
+        "fn main() -> i32 {\n    println(\"second\");\n    return 0;\n}\n").unwrap();
 
     let third = vestry(dir.path(), &["build"]);
     assert!(third.status.success(), "build failed: {}", err(&third));

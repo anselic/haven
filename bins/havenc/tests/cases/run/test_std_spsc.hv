@@ -4,17 +4,17 @@
 // memory orderings it depends on are pinned in std/c/atomic.c.
 import std/spsc { Spsc }
 
-proc produce(q: *Spsc<f32>, x: f32) bool without Alloc { return q.push(x); }
+fn produce(q: *Spsc<f32>, x: f32) -> bool without Alloc { return q.push(x); }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let q: Spsc<i32> = Spsc::<i32>::with_capacity(4u64);
     println(q.cap());
     println(q.is_empty());
     println(q.pop().is_none());
 
     let i: i32 = 0;
-    while (q.push(i)) { i = i + 1; }
+    while q.push(i) { i = i + 1; }
     println(i);            // 4 accepted
     println(q.len());      // 4
     println(q.peek().unwrap());
@@ -35,7 +35,7 @@ proc main() i32 {
 
     // wrap far past the buffer size: 10000 round trips through 4 slots
     let n: i32 = 0; let sum: i64 = 0i64;
-    while (n < 10000) {
+    while n < 10000 {
         q.push(n);
         sum = sum + numerical_cast::<i64>(q.pop().unwrap());
         n = n + 1;

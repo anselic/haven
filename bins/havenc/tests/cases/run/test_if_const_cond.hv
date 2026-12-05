@@ -11,26 +11,26 @@
 // which the existing short-circuit fixture never exercises (both of its cases
 // skip the rhs).
 
-proc foo() bool {
+fn foo() -> bool {
     println("foo");
     return true;
 }
 
 @export
-proc main() i32 {
-    if (true) {
+fn main() -> i32 {
+    if true {
         println("then");
     }
 
-    if (false) {
+    if false {
         println("unreachable");
     } else {
         println("else");
     }
 
     // nested, so the inner branch lowers inside an already-branched block
-    if (true) {
-        if (false) {
+    if true {
+        if false {
             println("unreachable");
         } else {
             println("nested else");
@@ -38,7 +38,7 @@ proc main() i32 {
     }
 
     // constant lhs, rhs still evaluated
-    if (true && foo()) {
+    if true && foo() {
         println("and");
     }
 

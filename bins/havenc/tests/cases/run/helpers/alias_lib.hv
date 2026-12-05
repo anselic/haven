@@ -5,7 +5,7 @@ pub type Sample = f32;
 pub struct Gain { g: Sample }
 
 extend Gain {
-    pub proc tick(*self, x: Sample) Sample { return x * (*self).g; }
+    pub fn tick(*self, x: Sample) -> Sample { return x * (*self).g; }
 }
 
 // an alias whose body names a type of this module. A caller reaches it without

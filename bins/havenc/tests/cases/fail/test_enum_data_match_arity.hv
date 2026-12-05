@@ -3,9 +3,9 @@
 enum Msg { Stop, Note(u8, f32) }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let m: Msg = Msg::Note(60u8, 1.5f32);
-    match (m) {
+    match m {
         Msg::Note(p) -> { return numerical_cast::<i32>(p); }
         Msg::Stop    -> { return 0; }
     }

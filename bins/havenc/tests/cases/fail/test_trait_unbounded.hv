@@ -3,14 +3,14 @@
 //@ error: no method 'area' on type parameter 'T'
 
 trait Shape {
-    proc area(*self) i32;
+    fn area(*self) -> i32;
 }
 
-proc bad<T>(s: *T) i32 {
+fn bad<T>(s: *T) -> i32 {
     return s.area();
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

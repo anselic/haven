@@ -18,19 +18,19 @@ struct Res<T> { k: T }
 struct Holder<T> { item: T, tag: i32 }
 
 extend Res<i32>: Delete {
-    proc delete(*self) { print("delete Res "); println((*self).k); }
+    fn delete(*self) { print("delete Res "); println((*self).k); }
 }
 
 extend Holder<T>: Delete where T: Delete {
-    proc delete(*self) { println("delete Holder"); }
+    fn delete(*self) { println("delete Holder"); }
 }
 
-proc consume(r: Res<i32>) {
+fn consume(r: Res<i32>) {
     println("consumed");
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Res<i32> = Res::<i32> { k: 1 };
     println("made a");
 

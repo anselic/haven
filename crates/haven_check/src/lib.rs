@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_well_typed_program_has_no_diagnostics() {
-        let (_dir, entry) = entry_with("proc main() i32 { return 0; }\n");
+        let (_dir, entry) = entry_with("fn main() -> i32 { return 0; }\n");
         let (diags, has_program) = run(&entry, &module::read_from_disk);
         assert!(diags.is_empty(), "{diags:?}");
         assert!(has_program);
@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn type_errors_come_back_as_data_with_the_program() {
-        let (_dir, entry) = entry_with("proc main() i32 { return true; }\n");
+        let (_dir, entry) = entry_with("fn main() -> i32 { return true; }\n");
         let (diags, has_program) = run(&entry, &module::read_from_disk);
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(diags[0].starts_with("Typecheck error: "), "{diags:?}");
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn a_parse_error_comes_back_as_data_without_a_program() {
-        let (_dir, entry) = entry_with("proc main() i32 { return ; ; }\nproc\n");
+        let (_dir, entry) = entry_with("fn main() -> i32 { return ; ; }\nfn\n");
         let (diags, has_program) = run(&entry, &module::read_from_disk);
         assert!(!diags.is_empty());
         assert!(diags.iter().all(|d| d.starts_with("Parse error: ")), "{diags:?}");
@@ -179,8 +179,8 @@ mod tests {
     /// unsaved buffer gets checked.
     #[test]
     fn the_read_hook_overrides_what_is_on_disk() {
-        let (_dir, entry) = entry_with("proc main() i32 { return 0; }\n");
-        let unsaved = |_: &Path| Ok("proc main() i32 { return true; }\n".to_string());
+        let (_dir, entry) = entry_with("fn main() -> i32 { return 0; }\n");
+        let unsaved = |_: &Path| Ok("fn main() -> i32 { return true; }\n".to_string());
         let (diags, _) = run(&entry, &unsaved);
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(diags[0].starts_with("Typecheck error: "), "{diags:?}");

@@ -4,7 +4,7 @@
 import std/simd { simd_splat, simd_concat, simd_low, simd_high, simd_load, simd_store }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let src: [f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32];
     let lo: simd<f32, 2> = simd_load::<f32, 2>(src, 0u64);
     let hi: simd<f32, 2> = simd_load::<f32, 2>(src, 2u64);

@@ -76,16 +76,16 @@ fn foo_lib() -> Vec<(&'static str, &'static str)> {
     vec![
         ("foo/lib.hv", "import geo { Point }\n\
                         import dsp/osc { ramp }\n\
-                        pub proc scale(p: Point, k: i32) i32 { return (p.x + p.y) * k + ramp(1); }\n"),
+                        pub fn scale(p: Point, k: i32) -> i32 { return (p.x + p.y) * k + ramp(1); }\n"),
         ("foo/geo.hv", "pub struct Point { x: i32, y: i32 }\n\
-                        pub proc mk(x: i32, y: i32) Point { return Point { x: x, y: y }; }\n"),
-        ("foo/dsp/osc.hv", "pub proc ramp(n: i32) i32 { return n * 10; }\n"),
+                        pub fn mk(x: i32, y: i32) -> Point { return Point { x: x, y: y }; }\n"),
+        ("foo/dsp/osc.hv", "pub fn ramp(n: i32) -> i32 { return n * 10; }\n"),
     ]
 }
 
 const APP_MAIN: &str = "import foo/geo { Point, mk }\n\
                         import foo { scale }\n\
-                        proc main() i32 {\n\
+                        fn main() -> i32 {\n\
                         \x20   let p: Point = mk(3, 4);\n\
                         \x20   println(scale(p, 2));\n\
                         \x20   return 0;\n\
@@ -156,14 +156,14 @@ fn inline_and_dep_behave_identically() {
     let a = tempfile::tempdir().unwrap();
     scaffold(a.path(), &[
         ("geo.hv", "pub struct Point { x: i32, y: i32 }\n\
-                    pub proc mk(x: i32, y: i32) Point { return Point { x: x, y: y }; }\n"),
-        ("dsp/osc.hv", "pub proc ramp(n: i32) i32 { return n * 10; }\n"),
+                    pub fn mk(x: i32, y: i32) -> Point { return Point { x: x, y: y }; }\n"),
+        ("dsp/osc.hv", "pub fn ramp(n: i32) -> i32 { return n * 10; }\n"),
         ("lib.hv", "import geo { Point }\n\
                     import dsp/osc { ramp }\n\
-                    pub proc scale(p: Point, k: i32) i32 { return (p.x + p.y) * k + ramp(1); }\n"),
+                    pub fn scale(p: Point, k: i32) -> i32 { return (p.x + p.y) * k + ramp(1); }\n"),
         ("main.hv", "import geo { Point, mk }\n\
                      import lib { scale }\n\
-                     proc main() i32 { let p: Point = mk(3, 4); println(scale(p, 2)); return 0; }\n"),
+                     fn main() -> i32 { let p: Point = mk(3, 4); println(scale(p, 2)); return 0; }\n"),
     ]);
     let a_out = a.path().join("app");
     assert!(build_app(a.path(), "main.hv", "app", &[], &a_out).status.success());
@@ -191,7 +191,7 @@ fn generics_across_boundary() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
         ("bar/lib.hv", "pub struct Pair<T> { a: T, b: T }\n\
-                        pub proc mkpair<T>(a: T, b: T) Pair<T> { return Pair::<T> { a: a, b: b }; }\n"),
+                        pub fn mkpair<T>(a: T, b: T) -> Pair<T> { return Pair::<T> { a: a, b: b }; }\n"),
     ]);
     let bar = dir.path().join("bar");
     assert!(build_lib(dir.path(), "bar/lib.hv", "bar", &bar).status.success(),
@@ -200,7 +200,7 @@ fn generics_across_boundary() {
     std::fs::write(dir.path().join("main.hv"),
         "import bar { Pair, mkpair }\n\
          struct V { n: i32 }\n\
-         proc main() i32 {\n\
+         fn main() -> i32 {\n\
          \x20   let p: Pair<V> = mkpair::<V>(V { n: 5 }, V { n: 7 });\n\
          \x20   println(p.a.n + p.b.n);\n\
          \x20   return 0;\n\
@@ -221,7 +221,7 @@ fn std_is_shared_not_doubled() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
         ("baz/lib.hv", "import std/math { square }\n\
-                        pub proc energy(x: f64) f64 { return square(x) + 1.0f64; }\n"),
+                        pub fn energy(x: f64) -> f64 { return square(x) + 1.0f64; }\n"),
     ]);
     let baz = dir.path().join("baz");
     assert!(build_lib(dir.path(), "baz/lib.hv", "baz", &baz).status.success());
@@ -229,7 +229,7 @@ fn std_is_shared_not_doubled() {
     std::fs::write(dir.path().join("main.hv"),
         "import baz { energy }\n\
          import std/math { square }\n\
-         proc main() i32 {\n\
+         fn main() -> i32 {\n\
          \x20   let ok: bool = energy(3.0f64) + square(2.0f64) > 13.0f64;\n\
          \x20   println(ok);\n\
          \x20   return 0;\n\
@@ -267,7 +267,7 @@ fn ownership_error_in_dep_generic_surfaces_at_leaf() {
     // it builds clean.
     scaffold(dir.path(), &[
         ("leak/lib.hv", "pub struct Wrap<T> { v: T }\n\
-                         pub proc twice<T>(x: T) Wrap<T> {\n\
+                         pub fn twice<T>(x: T) -> Wrap<T> {\n\
                          \x20   let a: Wrap<T> = Wrap::<T> { v: x };\n\
                          \x20   let b: Wrap<T> = Wrap::<T> { v: x };\n\
                          \x20   return a;\n\
@@ -281,7 +281,7 @@ fn ownership_error_in_dep_generic_surfaces_at_leaf() {
     std::fs::write(dir.path().join("main.hv"),
         "import leak { twice, Wrap }\n\
          import std/string { String }\n\
-         proc main() i32 {\n\
+         fn main() -> i32 {\n\
          \x20   let s: String = String::from_str(\"hi\");\n\
          \x20   let w: Wrap<String> = twice::<String>(s);\n\
          \x20   return 0;\n\
@@ -305,7 +305,7 @@ fn missing_dep_module_errors_cleanly() {
     assert!(build_lib(dir.path(), "foo/lib.hv", "foo", &dir.path().join("foo")).status.success());
 
     std::fs::write(dir.path().join("main.hv"),
-        "import foo/nope { thing }\nproc main() i32 { return 0; }\n").unwrap();
+        "import foo/nope { thing }\nfn main() -> i32 { return 0; }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", "app", &["foo=foo.hvmeta"], &app);
@@ -325,7 +325,7 @@ fn version_mismatch_errors_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     let modules = vec![haven_meta::MetaModule {
         key: "lib.hv".into(),
-        source: "pub proc thing() i32 { return 1; }\n".into(),
+        source: "pub fn thing() -> i32 { return 1; }\n".into(),
         is_root: true,
     }];
     let fp = haven_meta::fingerprint("qux", "0.0.0", &modules, &[], &[], &[], &[], &[]);
@@ -347,7 +347,7 @@ fn version_mismatch_errors_cleanly() {
     haven_meta::write(&art, &bad).unwrap();
 
     std::fs::write(dir.path().join("main.hv"),
-        "import qux { thing }\nproc main() i32 { return thing(); }\n").unwrap();
+        "import qux { thing }\nfn main() -> i32 { return thing(); }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", "app",
@@ -363,7 +363,7 @@ fn version_mismatch_errors_cleanly() {
 #[test]
 fn malformed_dep_spec_errors_cleanly() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("main.hv"), "proc main() i32 { return 0; }\n").unwrap();
+    std::fs::write(dir.path().join("main.hv"), "fn main() -> i32 { return 0; }\n").unwrap();
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", "app", &["foo"], &app);
     assert!(!res.status.success(), "a --dep without `=` must be rejected");
@@ -380,7 +380,7 @@ fn mismatched_dep_name_errors_cleanly() {
     scaffold(dir.path(), &foo_lib());
     assert!(build_lib(dir.path(), "foo/lib.hv", "foo", &dir.path().join("foo")).status.success());
     std::fs::write(dir.path().join("main.hv"),
-        "import wrongname { scale }\nproc main() i32 { return 0; }\n").unwrap();
+        "import wrongname { scale }\nfn main() -> i32 { return 0; }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", "app", &["wrongname=foo.hvmeta"], &app);
@@ -403,10 +403,10 @@ fn self_import_anchors_at_the_package_root() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
         ("nest/lib.hv", "import deep/inner { boost }\n\
-                         pub proc go(n: i32) i32 { return boost(n); }\n"),
-        ("nest/util.hv", "pub proc scale(n: i32) i32 { return n * 5; }\n"),
+                         pub fn go(n: i32) -> i32 { return boost(n); }\n"),
+        ("nest/util.hv", "pub fn scale(n: i32) -> i32 { return n * 5; }\n"),
         ("nest/deep/inner.hv", "import self/util { scale }\n\
-                                pub proc boost(n: i32) i32 { return scale(n) + 1; }\n"),
+                                pub fn boost(n: i32) -> i32 { return scale(n) + 1; }\n"),
     ]);
     let nest = dir.path().join("nest");
     let built = build_lib(dir.path(), "nest/lib.hv", "nest", &nest);
@@ -414,7 +414,7 @@ fn self_import_anchors_at_the_package_root() {
         "on-disk `self/` should resolve: {}", String::from_utf8_lossy(&built.stderr));
 
     std::fs::write(dir.path().join("main.hv"),
-        "import nest { go }\nproc main() i32 { println(go(4)); return 0; }\n").unwrap();
+        "import nest { go }\nfn main() -> i32 { println(go(4)); return 0; }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", "app", &["nest=nest.hvmeta"], &app);
@@ -437,16 +437,16 @@ fn self_wins_over_a_dependency_named_self() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
         // a dep that would answer to `self/thing` if `self` were an ordinary name.
-        ("self/lib.hv", "pub proc thing() i32 { return 99; }\n"),
-        ("self/thing.hv", "pub proc thing() i32 { return 99; }\n"),
+        ("self/lib.hv", "pub fn thing() -> i32 { return 99; }\n"),
+        ("self/thing.hv", "pub fn thing() -> i32 { return 99; }\n"),
         // the program's own root-anchored module of the same path.
-        ("thing.hv", "pub proc thing() i32 { return 7; }\n"),
+        ("thing.hv", "pub fn thing() -> i32 { return 7; }\n"),
     ]);
     assert!(build_lib(dir.path(), "self/lib.hv", "self", &dir.path().join("self"))
         .status.success());
 
     std::fs::write(dir.path().join("main.hv"),
-        "import self/thing { thing }\nproc main() i32 { return thing(); }\n").unwrap();
+        "import self/thing { thing }\nfn main() -> i32 { return thing(); }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", "app", &["self=self.hvmeta"], &app);
@@ -477,8 +477,8 @@ fn build_lib_native(cwd: &Path, entry: &str, pkg: &str, c_files: &[&str],
 fn dep_ships_c_compiled_and_linked_at_leaf() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("mathx/lib.hv", "extern mathx_root(x: i32) i32;\n\
-                          pub proc root(x: i32) i32 { return mathx_root(x); }\n"),
+        ("mathx/lib.hv", "extern mathx_root(x: i32) -> i32;\n\
+                          pub fn root(x: i32) -> i32 { return mathx_root(x); }\n"),
         ("mathx/root.c", "#include <math.h>\n\
                           int mathx_root(int x) { return (int)llround(sqrt((double)x)); }\n"),
     ]);
@@ -488,7 +488,7 @@ fn dep_ships_c_compiled_and_linked_at_leaf() {
         String::from_utf8_lossy(&built.stderr));
 
     std::fs::write(dir.path().join("main.hv"),
-        "import mathx { root }\nproc main() i32 { println(root(16)); return 0; }\n").unwrap();
+        "import mathx { root }\nfn main() -> i32 { println(root(16)); return 0; }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", "app", &["mathx=mathx.hvmeta"], &app);
@@ -509,14 +509,14 @@ fn dep_ships_c_compiled_and_linked_at_leaf() {
 fn dep_link_lib_reaches_the_linker() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("z/lib.hv", "pub proc id(x: i32) i32 { return x; }\n"),
+        ("z/lib.hv", "pub fn id(x: i32) -> i32 { return x; }\n"),
     ]);
     let built = build_lib_native(dir.path(), "z/lib.hv", "z",
         &[], &["nonexistentlib_zzz"], &dir.path().join("z"));
     assert!(built.status.success());
 
     std::fs::write(dir.path().join("main.hv"),
-        "import z { id }\nproc main() i32 { return id(0); }\n").unwrap();
+        "import z { id }\nfn main() -> i32 { return id(0); }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", "app", &["z=z.hvmeta"], &app);

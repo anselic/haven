@@ -1,0 +1,6 @@
+// `.Variant` naming a variant the expected enum does not have.
+//@ error: has no variant 'Nope'
+fn main() -> i32 {
+    let x: Option<i32> = .Nope;
+    return 0;
+}

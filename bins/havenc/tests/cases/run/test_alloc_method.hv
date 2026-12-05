@@ -11,25 +11,25 @@
 struct Counter {
     n: i32,
 
-    proc make() Counter { return Counter { n: 0 }; }
+    fn make() -> Counter { return Counter { n: 0 }; }
 
-    proc tick(*self) without Alloc {
+    fn tick(*self) without Alloc {
         self.n = self.n + 1;
     }
 
-    proc bump(*self) i32 without Alloc {
+    fn bump(*self) -> i32 without Alloc {
         self.tick();          // clean method -> method call
         return self.n;
     }
 }
 
 // clean free function calling a clean method twice
-proc step(c: *Counter) i32 without Alloc {
+fn step(c: *Counter) -> i32 without Alloc {
     return c.bump() + c.bump();
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let c: Counter = Counter::make();
     return step(&c) + 4;   // (1 + 2) + 4 = 7
 }

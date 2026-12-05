@@ -6,16 +6,16 @@
 
 struct H { up: [[f32; 2]; 3], tail: i32 }
 
-proc make(x: f32) [f32; 4] { return [x, x, x, x]; }
+fn make(x: f32) -> [f32; 4] { return [x, x, x, x]; }
 
-proc pick(mode: u32) [f32; 4] {
+fn pick(mode: u32) -> [f32; 4] {
     let r: [f32; 4] = [0.0f32; 4];
-    if (mode == 1u32) { r = make(1.0f32); } else { r = make(2.0f32); }
+    if mode == 1u32 { r = make(1.0f32); } else { r = make(2.0f32); }
     return r;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: [f32; 4] = [1.0f32; 4];
     let b: [f32; 4] = [2.0f32; 4];
     a = b;

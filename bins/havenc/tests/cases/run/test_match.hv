@@ -5,8 +5,8 @@
 enum Status { Continue, Sleep, Error }
 
 // exhaustive enum match, every arm returns -> the function needs no trailing return
-proc code(s: Status) i32 {
-    match (s) {
+fn code(s: Status) -> i32 {
+    match s {
         Status::Continue -> { return 1; }
         Status::Error    -> { return -1; }
         Status::Sleep    -> { return 0; }
@@ -14,9 +14,9 @@ proc code(s: Status) i32 {
 }
 
 // enum match as a statement mutating a local, with a wildcard
-proc label(s: Status) i32 {
+fn label(s: Status) -> i32 {
     let out: i32 = 99;
-    match (s) {
+    match s {
         Status::Error -> { out = -1; }
         _ -> { out = 0; }
     }
@@ -24,8 +24,8 @@ proc label(s: Status) i32 {
 }
 
 // integer match with a negative-literal arm and a wildcard
-proc bucket(n: i32) i32 {
-    match (n) {
+fn bucket(n: i32) -> i32 {
+    match n {
         0 -> { return 100; }
         1 -> { return 200; }
         -1 -> { return 300; }
@@ -34,7 +34,7 @@ proc bucket(n: i32) i32 {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(code(Status::Continue)); // 1
     println(code(Status::Sleep));    // 0
     println(label(Status::Error));   // -1

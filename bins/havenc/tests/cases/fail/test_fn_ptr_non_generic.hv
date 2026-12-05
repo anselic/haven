@@ -2,10 +2,10 @@
 // function is already a concrete pointer and has no type parameters to bind.
 //
 //@ error: takes no type arguments
-proc f(x: i32) i32 { return x; }
+fn f(x: i32) -> i32 { return x; }
 
 @export
-proc main() i32 {
-    let g: proc(i32) i32 = f::<i32>;
+fn main() -> i32 {
+    let g: fn(i32) -> i32 = f::<i32>;
     return g(1);
 }

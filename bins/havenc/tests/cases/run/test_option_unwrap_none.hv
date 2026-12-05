@@ -6,7 +6,7 @@
 import std/option { Option }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let empty: Option<i32> = Option::None::<i32>();
     return empty.unwrap();   // aborts
 }

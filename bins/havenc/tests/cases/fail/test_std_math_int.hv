@@ -5,7 +5,7 @@
 import std/math
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a = math::sqrt(4);
     return 0;
 }

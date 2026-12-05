@@ -1,7 +1,7 @@
 // The framework bridge: a generic layer that turns a user type into a C-shaped
 // vtable plus an opaque `*void` handle, so the driver never names the concrete
 // type. This is the whole trick a plugin framework rests on - a monomorphized
-// generic proc *is* a function address, so `bridge_*::<P>` can be stored in a
+// generic fn *is* a function address, so `bridge_*::<P>` can be stored in a
 // struct field and called back through.
 //
 // Distinct from `run/test_fn_ptr_generic.hv`, which pins generic fn-pointers in
@@ -11,32 +11,32 @@
 // landing on the caller's own value.
 
 trait Effect {
-    proc name() str;
-    proc make() Self;
-    proc apply(*self, x: i32) i32;
-    proc tune(*self, k: i32) void;
+    fn name() -> str;
+    fn make() -> Self;
+    fn apply(*self, x: i32) -> i32;
+    fn tune(*self, k: i32) -> void;
 }
 
 // The C-shaped operations table. Nothing in it mentions a concrete effect.
 @repr(C)
 struct Ops {
-    name: proc() str,
-    apply: proc(*void, i32) i32,
-    tune: proc(*void, i32) void,
+    name: fn() -> str,
+    apply: fn(*void, i32) -> i32,
+    tune: fn(*void, i32) -> void,
 }
 
 // the generic bridges: recover `P` from the opaque handle and dispatch.
-proc bridge_name<P: Effect>() str { return P::name(); }
-proc bridge_apply<P: Effect>(p: *void, x: i32) i32 {
+fn bridge_name<P: Effect>() -> str { return P::name(); }
+fn bridge_apply<P: Effect>(p: *void, x: i32) -> i32 {
     let self: *P = ptr_cast::<*P>(p);
     return self.apply(x);
 }
-proc bridge_tune<P: Effect>(p: *void, k: i32) void {
+fn bridge_tune<P: Effect>(p: *void, k: i32) -> void {
     let self: *P = ptr_cast::<*P>(p);
     self.tune(k);
 }
 
-proc ops_of<P: Effect>() Ops {
+fn ops_of<P: Effect>() -> Ops {
     return Ops {
         name: bridge_name::<P>,
         apply: bridge_apply::<P>,
@@ -47,29 +47,29 @@ proc ops_of<P: Effect>() Ops {
 // two user effects.
 struct Scale { k: i32 }
 extend Scale: Effect {
-    proc name() str { return "scale"; }
-    proc make() Self { return Self { k: 2 }; }
-    proc apply(*self, x: i32) i32 { return x * self.k; }
-    proc tune(*self, k: i32) void { self.k = k; }
+    fn name() -> str { return "scale"; }
+    fn make() -> Self { return Self { k: 2 }; }
+    fn apply(*self, x: i32) -> i32 { return x * self.k; }
+    fn tune(*self, k: i32) -> void { self.k = k; }
 }
 
 struct Bias { b: i32 }
 extend Bias: Effect {
-    proc name() str { return "bias"; }
-    proc make() Self { return Self { b: 5 }; }
-    proc apply(*self, x: i32) i32 { return x + self.b; }
-    proc tune(*self, k: i32) void { self.b = k; }
+    fn name() -> str { return "bias"; }
+    fn make() -> Self { return Self { b: 5 }; }
+    fn apply(*self, x: i32) -> i32 { return x + self.b; }
+    fn tune(*self, k: i32) -> void { self.b = k; }
 }
 
 // the driver: takes a table and a handle, and is not generic at all.
-proc drive(ops: *Ops, handle: *void, x: i32) i32 {
+fn drive(ops: *Ops, handle: *void, x: i32) -> i32 {
     print(ops.name());
     print("=");
     return ops.apply(handle, x);
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let s: Scale = Scale::make();
     let s_ops: Ops = ops_of::<Scale>();
     println(drive(&s_ops, ptr_cast::<*void>(&s), 21));  // scale=42

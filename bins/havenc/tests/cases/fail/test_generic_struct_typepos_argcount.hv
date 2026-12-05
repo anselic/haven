@@ -4,7 +4,7 @@
 
 struct Option<T> { present: bool, value: T }
 
-proc take(o: Option<i32, f32>) {}
+fn take(o: Option<i32, f32>) {}
 
 @export
-proc main() i32 { return 0; }
+fn main() -> i32 { return 0; }

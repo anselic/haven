@@ -12,32 +12,32 @@
 struct Box<T> {
     value: T,
 
-    proc get(*self) T { return self.value; }
+    fn get(*self) -> T { return self.value; }
 }
 
 // generic target + method generic: `T` from the receiver, `U` from the call.
 extend Box<T> {
-    proc mapped<U>(*self, f: proc(T) U) Box<U> {
+    fn mapped<U>(*self, f: fn(T) -> U) -> Box<U> {
         return Box::<U> { value: f(self.value) };
     }
 }
 
 // structural target, same split.
 extend [T] {
-    proc len_or<U>(self, d: U) U { return d; }
+    fn len_or<U>(self, d: U) -> U { return d; }
 }
 
 // concrete target: the impl binds nothing, so the whole list is the method's.
 struct Tag { n: i32 }
 
 extend Tag {
-    proc echo<U>(*self, v: U) U { return v; }
+    fn echo<U>(*self, v: U) -> U { return v; }
 }
 
-proc widen(v: i32) i64 { return 70i64; }
+fn widen(v: i32) -> i64 { return 70i64; }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Box<i32> = Box::<i32> { value: 7 };
     let b: Box<i64> = a.mapped::<i64>(widen);
     println(b.get());

@@ -3,11 +3,11 @@
 //@ error: cannot infer type argument `U`
 
 extend [T] {
-    proc make<U>(self) U { return abort("unused"); }
+    fn make<U>(self) -> U { return abort("unused"); }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let xs: [i32] = [1, 2, 3];
     let v: i32 = xs.make();
     return v;

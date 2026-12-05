@@ -5,10 +5,10 @@
 import std/string { String }
 
 // bool isn't numeric, so funnel truthiness through an i32 for printing.
-proc yn(b: bool) i32 { if (b) { return 1; } return 0; }
+fn yn(b: bool) -> i32 { if b { return 1; } return 0; }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // two literals, equal and not
     println(yn("macos".eq("macos")));   // 1
     println(yn("macos".eq("linux")));   // 0

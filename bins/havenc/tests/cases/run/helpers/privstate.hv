@@ -6,9 +6,9 @@
 // table is keyed on that one flat name.
 enum State { Idle, Busy }
 
-pub proc busy_code() i32 {
+pub fn busy_code() -> i32 {
     let s: State = State::Busy;
-    match (s) {
+    match s {
         State::Idle -> { return 0; }
         State::Busy -> { return 5; }
     }

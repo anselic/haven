@@ -6,7 +6,7 @@
 struct Pt { x: i32, y: i32 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let v: Vec<Pt> = Vec::<Pt>::new();
     v.push(Pt { x: 1, y: 2 });
     let p: Pt = v.get_cloned(0u64);

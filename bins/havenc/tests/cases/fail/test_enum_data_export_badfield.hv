@@ -7,11 +7,11 @@
 enum Msg { Note([f32]) }
 
 @export
-proc take(m: Msg) i32 {
+fn take(m: Msg) -> i32 {
     return 0;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

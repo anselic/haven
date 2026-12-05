@@ -9,7 +9,7 @@ struct Box {
 }
 
 // nested struct return: sret out-pointer + recursive field copy
-proc make_box(a: f32, b: f32) Box {
+fn make_box(a: f32, b: f32) -> Box {
     return Box {
         lo: Vec2 { x: a, y: b },
         hi: Vec2 { x: a + 1.0f32, y: b + 1.0f32 },
@@ -17,17 +17,17 @@ proc make_box(a: f32, b: f32) Box {
 }
 
 // take a sub-struct by value
-proc sum2(v: Vec2) f32 {
+fn sum2(v: Vec2) -> f32 {
     return v.x + v.y;
 }
 
 // mutate the caller's struct through a pointer, reaching a nested field
-proc bump_lo(b: *Box) {
+fn bump_lo(b: *Box) {
     b.lo.x = b.lo.x + 100.0f32;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // layout is inlined: %Box = type { %Vec2, %Vec2 }
     let b: Box = make_box(1.0f32, 2.0f32);
     println(b.lo.x); // expect 1.0

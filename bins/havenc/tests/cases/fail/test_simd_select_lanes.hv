@@ -4,7 +4,7 @@
 import std/simd { simd_splat, select }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: simd<f32, 4> = simd_splat::<f32, 4>(1.0f32);
     let w: simd<f32, 8> = simd_splat::<f32, 8>(1.0f32);
     let m: simd<bool, 8> = w < w;

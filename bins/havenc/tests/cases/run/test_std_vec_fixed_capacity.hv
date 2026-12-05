@@ -19,14 +19,14 @@
 
 import std/fmt { display_println }
 
-proc fill(v: *Vec<i32>) u64 without Alloc {
+fn fill(v: *Vec<i32>) -> u64 without Alloc {
     let n: u64 = 0u64;
-    while (v.push_within_capacity(numerical_cast::<i32>(n)).is_none()) { n = n + 1u64; }
+    while v.push_within_capacity(numerical_cast::<i32>(n)).is_none() { n = n + 1u64; }
     return n;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let v: Vec<i32> = Vec::<i32>::with_capacity(4u64);
     println(v.cap()); println(v.is_full()); println(v.remaining());
 
@@ -56,7 +56,7 @@ proc main() i32 {
     let s: Vec<String> = Vec::<String>::with_capacity(2u64);
     let room: u64 = s.remaining();
     let k: u64 = 0u64;
-    while (k < room) {
+    while k < room {
         let slot: Option<String> = s.push_within_capacity(String::from_str("kept"));
         println(slot.is_none());
         k = k + 1u64;

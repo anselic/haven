@@ -210,13 +210,13 @@ fn cmd_new(path: &Path, is_lib: bool) -> Result<(), String> {
 
     if is_lib {
         let lib_hv = "/// Add two integers.\n\
-                      pub proc add(a: i32, b: i32) i32 {\n\
+                      pub fn add(a: i32, b: i32) -> i32 {\n\
                       \x20   return a + b;\n\
                       }\n";
         write_new_file(&src_dir.join("lib.hv"), lib_hv)?;
     } else {
         let main_hv =
-            "proc main() i32 {\n    println(\"Hello, World!\");\n    return 0;\n}\n";
+            "fn main() -> i32 {\n    println(\"Hello, World!\");\n    return 0;\n}\n";
         write_new_file(&src_dir.join("main.hv"), main_hv)?;
     }
 

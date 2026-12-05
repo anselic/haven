@@ -4,20 +4,20 @@
 //@ exit: 37
 
 trait Shape {
-    proc area(*self) i32;
+    fn area(*self) -> i32;
 }
 
 struct Square {
     side: i32,
 
     // associated function (not part of the trait)
-    proc make(s: i32) Square {
+    fn make(s: i32) -> Square {
         return Square { side: s };
     }
 }
 
 extend Square: Shape {
-    proc area(*self) i32 {
+    fn area(*self) -> i32 {
         return self.side * self.side;
     }
 }
@@ -26,25 +26,25 @@ struct Rect {
     w: i32,
     h: i32,
 
-    proc make(w: i32, h: i32) Rect {
+    fn make(w: i32, h: i32) -> Rect {
         return Rect { w: w, h: h };
     }
 }
 
 extend Rect: Shape {
-    proc area(*self) i32 {
+    fn area(*self) -> i32 {
         return self.w * self.h;
     }
 }
 
 // a bounded generic: `s.area()` resolves through `T: Shape`, and each
 // instantiation dispatches statically to the concrete impl.
-proc describe<T: Shape>(s: *T) i32 {
+fn describe<T: Shape>(s: *T) -> i32 {
     return s.area();
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let sq: Square = Square::make(5);
     let r: Rect = Rect::make(3, 4);
 

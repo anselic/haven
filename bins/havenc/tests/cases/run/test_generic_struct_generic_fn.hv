@@ -6,14 +6,14 @@
 
 struct Option<T> { present: bool, value: T }
 
-proc some<T>(x: T) Option<T> {
+fn some<T>(x: T) -> Option<T> {
     return Option::<T> { present: true, value: x };
 }
 
-proc get<T>(o: Option<T>) T { return o.value; }
+fn get<T>(o: Option<T>) -> T { return o.value; }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Option<i32> = some::<i32>(11);
     println(get::<i32>(a));    // 11
 

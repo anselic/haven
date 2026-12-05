@@ -4,7 +4,7 @@
 struct Buf<T, const N: u32> { data: [T; N] }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let b: Buf<i32, i32> = Buf::<i32, i32> { data: [1, 2] };
     return 0;
 }

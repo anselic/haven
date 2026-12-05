@@ -4,15 +4,15 @@
 
 enum Pair<A, B> { Empty, Both { first: A, second: B } }
 
-proc sum(p: Pair<i32, i32>) i32 {
-    match (p) {
+fn sum(p: Pair<i32, i32>) -> i32 {
+    match p {
         Pair::Both { first, second } -> { return first + second; }
         Pair::Empty -> { return -1; }
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let p: Pair<i32, i32> = Pair::Both::<i32, i32> { first: 3, second: 4 };
     let e: Pair<i32, i32> = Pair::Empty::<i32, i32>();
     println(sum(p)); // 7

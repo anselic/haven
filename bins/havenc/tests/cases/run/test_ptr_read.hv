@@ -10,20 +10,20 @@ import std/mem
 struct Owner { data: *i32 }
 
 extend Owner: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         print("drop "); println(*self.data);
         dealloc::<i32>(self.data);
     }
 }
 
-proc owner(n: i32) Owner {
+fn owner(n: i32) -> Owner {
     let data: *i32 = alloc::<i32>(1u64).unwrap();
     ptr_write::<i32>(data, n);
     return Owner { data: data };
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let scalar: *i32 = alloc::<i32>(1u64).unwrap();
     ptr_write::<i32>(scalar, 7);
     println(ptr_read::<i32>(scalar));

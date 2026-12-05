@@ -314,7 +314,7 @@ fn method_visible(m: &haven_common::ast::MethodNode, in_trait_impl: bool) -> boo
     m.is_pub || in_trait_impl
 }
 
-/// Render a method's signature without its body: `[attrs] pub proc name<gens>(recv,
+/// Render a method's signature without its body: `[attrs] pub fn name<gens>(recv,
 /// params) Ret`. The receiver renders as `self`/`*self`; an associated function
 /// has none.
 fn method_signature(m: &haven_common::ast::MethodNode) -> String {
@@ -333,13 +333,13 @@ fn method_signature(m: &haven_common::ast::MethodNode) -> String {
         ""
     };
     s.push_str(&format!(
-        "proc {}{}({}{}{}) {}",
+        "fn {}{}({}{}{}){}",
         m.name,
         fmt_generics(&m.generics),
         recv,
         sep,
         fmt_params(&m.params),
-        m.return_type
+        fmt_ret(&m.return_type)
     ));
     s
 }
@@ -378,7 +378,7 @@ fn item_name<'a>(node: &TopLevelNode<'a>) -> &'a str {
             Type::Array(..) => "[;]",
             Type::Pointer(_) => "*",
             Type::Simd(..) => "simd",
-            Type::Function { .. } => "proc",
+            Type::Function { .. } => "fn",
             _ => "builtin",
         },
     }
@@ -400,11 +400,11 @@ fn signature(node: &TopLevelNode, src: &str, start: usize, end: usize) -> String
         } => {
             let mut s = attr_prefix(attributes);
             s.push_str(&format!(
-                "proc {}{}({}) {}",
+                "fn {}{}({}){}",
                 name,
                 fmt_generics(generics),
                 fmt_params(params),
-                return_type
+                fmt_ret(return_type)
             ));
             s
         }
@@ -418,11 +418,11 @@ fn signature(node: &TopLevelNode, src: &str, start: usize, end: usize) -> String
         } => {
             let mut s = attr_prefix(attributes);
             s.push_str(&format!(
-                "extern {}{}({}) {};",
+                "extern {}{}({}){};",
                 name,
                 fmt_generics(generics),
                 fmt_params(params),
-                return_type
+                fmt_ret(return_type)
             ));
             s
         }
@@ -535,6 +535,14 @@ fn fmt_generics(generics: &[haven_common::ast::GenericParam]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         )
+    }
+}
+
+/// A signature's return type as written: ` -> T`, or nothing for `void`.
+fn fmt_ret(ty: &Type<'_>) -> String {
+    match ty {
+        Type::Void => String::new(),
+        ty => format!(" -> {ty}"),
     }
 }
 

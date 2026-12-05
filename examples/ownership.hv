@@ -1,0 +1,150 @@
+//! # Ownership: who frees what, and when
+//!
+//! haven has no garbage collector and no manual `free`. A type that owns a
+//! resource implements `Delete`, and the compiler calls `delete` exactly once,
+//! when the value's last owner goes away. Everything else follows from that:
+//!
+//!   - Plain data (`i32`, `f32`, a struct of them) is copied.
+//!   - An owner is *moved* by assignment, by passing it by value and by
+//!     returning it. The old name is dead afterwards, and using it is an error.
+//!   - `&x` lends a value without moving it; the callee takes a `*T`.
+//!   - A struct, tuple, array, enum or `Vec` that holds owners is an owner
+//!     too, and destroying it destroys what it holds. No `Delete` needed.
+//!   - `clone()` makes an independent copy when you really want two.
+//!
+//! Every `open` printed below is matched by exactly one `close`. Run it from
+//! the repository root and follow the trace against the comments:
+//!
+//!     havenc examples/ownership.hv -o ownership && ./ownership
+
+/// Stands in for something that must be released: a file, a socket, a voice
+/// slot on a synth. It owns nothing on the heap; `delete` just reports.
+struct Handle { id: i32 }
+
+extend Handle {
+    fn open(id: i32) -> Self {
+        println(f"  open #{id}");
+        return Self { id };
+    }
+}
+
+extend Handle: Delete {
+    fn delete(*self) {
+        let id = self.id;
+        println(f"  close #{id}");
+    }
+}
+
+/// Borrowing: `h` is a pointer, so the caller keeps ownership.
+fn peek(h: *Handle) -> i32 = h.id;
+
+/// Taking by value moves the handle in; it is closed when this returns.
+fn consume(h: Handle) {
+    let id = h.id;
+    println(f"  consume #{id}");
+}
+
+/// Returning by value moves ownership out to the caller.
+fn make_pair() -> (Handle, Handle) = (Handle::open(10), Handle::open(11));
+
+/// A struct of owners with no `Delete` of its own. The compiler generates the
+/// cleanup: `input` and `output` are closed, and `name`'s buffer is freed.
+struct Route { name: String, input: Handle, output: Handle }
+
+/// Moving a payload out of an `Option` consumes the `Option`.
+fn first_free(slots: Option<Handle>) -> Handle {
+    match slots {
+        .Some(h) -> { return h; }
+        .None    -> { return Handle::open(99); }
+    }
+}
+
+fn scopes() {
+    println("scopes:");
+    let a = Handle::open(1);
+    let i = 0;
+    while i < 2 {
+        let b = Handle::open(2 + i);    // a fresh handle on each pass...
+        i += 1;
+    }                                   // ...closed at the end of that pass
+    println("  leaving scopes()");
+}                                       // #1 closes here
+
+fn moves() {
+    println("moves:");
+    let a = Handle::open(4);
+    let b = a;                          // moved: `a` is dead, nothing closes yet
+    let id = peek(&b);                  // lent, still owned by `b`
+    println(f"  b holds #{id}");
+    consume(b);                         // moved into `consume`, closed there
+    println("  after consume");
+}
+
+fn aggregates() {
+    println("aggregates:");
+    let pair = make_pair();
+    let route = Route {
+        name: String::from_str("main out"),
+        input: Handle::open(5),
+        output: Handle::open(6),
+    };
+    let first = pair.0.id;
+    println(f"  pair starts at #{first}");
+    println(f"  route {route.name}".as_str());
+}                                       // route's handles and pair's both close
+
+fn containers() {
+    println("containers:");
+    let v = Vec::<Handle>::new();
+    v.push(Handle::open(7));
+    v.push(Handle::open(8));
+    let maybe: Option<Handle> = .Some(Handle::open(9));
+    let h = first_free(maybe);          // #9 moved out; `maybe` is spent
+    let n = v.len();
+    println(f"  vec holds {n}, took #9 out of the option");
+}                                       // #9, then the Vec closes #7 and #8
+
+fn clones() {
+    println("clones:");
+    let a = String::from_str("kick");
+    let b = a.clone();                  // a second buffer; `a` stays usable
+    b.push_str(" (copy)");
+    println(a.as_str());
+    println(b.as_str());
+}                                       // both buffers freed, once each
+
+fn main() -> i32 {
+    scopes();
+    moves();
+    aggregates();
+    containers();
+    clones();
+    return 0;
+}
+
+// The two mistakes the compiler catches. Each is rejected at compile time
+// rather than closing a handle twice.
+//
+// Using a value after moving it:
+//
+//     let a = Handle::open(1);
+//     let b = a;
+//     peek(&a);
+//
+//     Ownership error: use of 'a' after its value was moved out of it
+//        |     let b = a;
+//        |             ╰── value moved out here
+//        |     peek(&a);
+//        |           ╰── used here
+//        | Note: `Handle` owns a resource, so only one path can own it at a time
+//
+// Moving inside a loop, which would give the same handle away on every pass:
+//
+//     let a = Handle::open(1);
+//     let i = 0;
+//     while i < 3 { consume(a); i = i + 1; }
+//
+//     Ownership error: 'a' is declared outside this loop but moved away inside it
+//        |     while i < 3 { consume(a); i = i + 1; }
+//        |                             ╰── moved here
+//        | Note: the next iteration would move a value that is already gone

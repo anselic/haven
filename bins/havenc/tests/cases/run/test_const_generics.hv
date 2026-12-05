@@ -5,33 +5,33 @@
 import std/simd { simd_splat, simd_load, simd_store }
 
 // const param used as an ordinary compile-time value
-proc lane_count<const N: i32>() i32 {
+fn lane_count<const N: i32>() -> i32 {
     return N;
 }
 
 // const param in an arithmetic expression
-proc scaled<const N: i32>(x: i32) i32 {
+fn scaled<const N: i32>(x: i32) -> i32 {
     return x * N;
 }
 
 // type + const param, with the const in a `simd<T, N>` type position; the simd
 // is passed through by value (which lowers fine) and returned
-proc id_simd<T, const N: i32>(x: simd<T, N>) simd<T, N> {
+fn id_simd<T, const N: i32>(x: simd<T, N>) -> simd<T, N> {
     return x;
 }
 
 // const param forwarded by name through the std/simd wrapper procs:
 // `simd_load::<f32, N>` and `simd_store::<f32, N>` reuse the enclosing `const N`,
 // which mono bakes into a concrete lane count (here N = 4). This exercises
-// forwarding a const param *through* a generic proc (the wrapper) whose body then
+// forwarding a const param *through* a generic fn (the wrapper) -> whose body then
 // forwards it again into the `__simd_*` intrinsic turbofish.
-proc simd_copy<const N: u64>(dst: [f32], src: [f32]) {
+fn simd_copy<const N: u64>(dst: [f32], src: [f32]) {
     let v: simd<f32, N> = simd_load::<f32, N>(src, 0u64);
     simd_store::<f32, N>(dst, 0u64, v);
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(lane_count::<8>()); // 8   (instance lane_count$8)
     println(lane_count::<3>()); // 3   (distinct instance lane_count$3)
     println(scaled::<10>(4));   // 40

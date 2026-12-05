@@ -9,12 +9,12 @@ struct AudioBuffer {
 }
 
 // the real CLAP shape: index a `**f32` field reached through a `*struct`.
-proc read_buf(buf: *AudioBuffer, ch: i32, i: i32) f32 {
+fn read_buf(buf: *AudioBuffer, ch: i32, i: i32) -> f32 {
     return buf.data32[ch][i];
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let ch0: [f32; 3] = [1.0, 2.0, 3.0];
     let ch1: [f32; 3] = [4.0, 5.0, 6.0];
 

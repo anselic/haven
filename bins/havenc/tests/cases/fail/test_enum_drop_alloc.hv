@@ -14,17 +14,17 @@ import std/vec { Vec }
 struct Res { id: i32 }
 
 extend Res: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         let scratch: Vec<u8> = Vec::<u8>::with_capacity(8u64);
     }
 }
 
 enum Maybe { None, Some(Res) }
 
-proc hold() i32 without Alloc {
+fn hold() -> i32 without Alloc {
     let m: Maybe = Maybe::Some(Res { id: 1i32 });
     return 0i32;
 }
 
 @export
-proc main() i32 { return hold(); }
+fn main() -> i32 { return hold(); }

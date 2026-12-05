@@ -11,7 +11,7 @@ struct Buf<T, const N: u64> { data: [T; N] }
 type Quad<T> = Buf<T, 4>;
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let q: Quad<i32, f32> = Quad::<i32> { data: [1, 2, 3, 4] };
     return 0;
 }

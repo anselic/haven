@@ -22,8 +22,8 @@ fn scaffold(root: &Path, files: &[(&str, &str)]) {
 fn c_file_is_compiled_and_linked_into_executable() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("main.hv", "extern c_double(x: i32) i32;\n\
-                     proc main() i32 {\n\
+        ("main.hv", "extern c_double(x: i32) -> i32;\n\
+                     fn main() -> i32 {\n\
                      \x20   println(c_double(21));\n\
                      \x20   return 0;\n\
                      }\n"),
@@ -52,7 +52,7 @@ fn c_file_is_compiled_and_linked_into_executable() {
 fn link_lib_reaches_the_executable_link_line() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("main.hv", "proc main() i32 { println(\"x\"); return 0; }\n"),
+        ("main.hv", "fn main() -> i32 { println(\"x\"); return 0; }\n"),
     ]);
     let out = dir.path().join("prog");
 

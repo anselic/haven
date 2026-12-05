@@ -36,7 +36,7 @@ struct HS  { s: [f32; 3] }
 struct Guarded { s: [A4; 2], tail: i32 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let h4: H4 = H4 { s: [A4 { a: 1.0 }, A4 { a: 2.0 }, A4 { a: 3.0 }] };
     println(h4.s[0u64].a + h4.s[1u64].a + h4.s[2u64].a);          // 6
 

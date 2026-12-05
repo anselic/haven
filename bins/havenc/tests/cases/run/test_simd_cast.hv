@@ -6,14 +6,14 @@
 import std/numeric/f32 { NAN }
 import std/simd { simd_load, simd_store }
 
-proc show_i32(v: simd<i32, 4>) {
+fn show_i32(v: simd<i32, 4>) {
     let a: [i32] = [0, 0, 0, 0];
     simd_store::<i32, 4>(a, 0u64, v);
     println(a[0]); println(a[1]); println(a[2]); println(a[3]);
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // int -> float
     let ints: [i32] = [-3, 0, 7, 16777217];
     let f: simd<f32, 4> = numerical_cast::<simd<f32, 4>>(simd_load::<i32, 4>(ints, 0u64));

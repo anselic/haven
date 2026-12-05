@@ -7,7 +7,7 @@ import std/numeric
 import std/numeric/f32 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIVE, EPSILON }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(INFINITY.to_bits());                                 // 2139095040 (0x7f800000)
     println(NEG_INFINITY.to_bits());                             // 4286578688 (0xff800000)
     println(NAN != NAN);                                         // true

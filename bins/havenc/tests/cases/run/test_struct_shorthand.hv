@@ -4,7 +4,7 @@ struct Stereo {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let l: f32 = 1.0f32;
     let r: f32 = 0.25f32;
 

@@ -1,9 +1,9 @@
 //@ error: expected `[i32; 2]`, got `[i32]`
-proc expect_slice(xs: [i32]) {}
-proc expect_array2(xs: [i32; 2]) {}
+fn expect_slice(xs: [i32]) {}
+fn expect_array2(xs: [i32; 2]) {}
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let xs: [i32; 2] = [0, 1];
     let ys: [i32] = [2, 3];
 

@@ -183,6 +183,9 @@ pub enum Token<'a> {
     Dot, Comma, Semicolon,
     Colon, ColonColon, Assign, At,
     Arrow,
+    /// A compound assignment operator: `+=`, `-=`, `*=`, ... The shifts
+    /// (`<<=`, `>>=`) are not lexed as one token; see the statement parser.
+    OpAssign(BinaryOp),
 
     Let, If, Else, Return,
     While, For, Break, Continue,
@@ -225,6 +228,7 @@ impl Display for Token<'_> {
             Token::Assign       => write!(f, "="),
             Token::At           => write!(f, "@"),
             Token::Arrow        => write!(f, "->"),
+            Token::OpAssign(op) => write!(f, "{}=", op),
             Token::Let          => write!(f, "let"),
             Token::If           => write!(f, "if"),
             Token::Else         => write!(f, "else"),
@@ -233,7 +237,7 @@ impl Display for Token<'_> {
             Token::For          => write!(f, "for"),
             Token::Break        => write!(f, "break"),
             Token::Continue     => write!(f, "continue"),
-            Token::Proc         => write!(f, "proc"),
+            Token::Proc         => write!(f, "fn"),
             Token::Extern       => write!(f, "extern"),
             Token::Const        => write!(f, "const"),
             Token::Struct       => write!(f, "struct"),
@@ -489,7 +493,7 @@ impl<'a> Display for Type<'a> {
             Float32 => write!(f, "f32"), Float64 => write!(f, "f64"),
             Function { params, return_type } => {
                 let params_str = params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
-                write!(f, "proc({}) {}", params_str, return_type)
+                write!(f, "fn({}) -> {}", params_str, return_type)
             },
             Tuple(fields) => write!(f, "({})", fields.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
             Pointer(inner) => write!(f, "*{}", inner),
@@ -820,7 +824,7 @@ impl<'a> Display for ExprNode<'a> {
 pub type Expr<'a> = Metadata<ExprNode<'a>>;
 
 /// A generic parameter declared in a function's generic list, e.g. the `T` and
-/// `const N: u32` in `proc foo<T, const N: u32>(...)`.
+/// `const N: u32` in `fn foo<T, const N: u32>(...)`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum GenericParam<'a> {
     /// A type parameter and its resolved trait bounds. The typechecker uses the
@@ -926,7 +930,7 @@ pub enum StmtNode<'a> {
         condition: Expr<'a>,
         body: Box<Stmt<'a>>,
     },
-    /// `match (scrutinee) { pattern => body ... }`. Field-less for now: patterns
+    /// `match scrutinee { pattern => body ... }`. Field-less for now: patterns
     /// are enum variants, integer literals, or `_` (wildcard). Each arm's body is
     /// a single statement or a block. Typecheck enforces exhaustiveness.
     Match {
@@ -937,7 +941,7 @@ pub enum StmtNode<'a> {
     // TODO add label? (e.g. `continue 'label;`)
     Continue,
     Break,
-    /// `return e;`, or `return;` - the bare form only makes sense in a proc
+    /// `return e;`, or `return;` - the bare form only makes sense in a fn
     /// returning `void`, which typecheck enforces.
     Return(Option<Expr<'a>>),
 }
@@ -1012,14 +1016,14 @@ impl<'a> Display for StmtNode<'a> {
                 } else {
                     String::new()
                 };
-                write!(f, "if ({}) {}{}", condition.value, then_branch.value, else_str)
+                write!(f, "if {} {}{}", condition.value, then_branch.value, else_str)
             },
-            StmtNode::While { condition, body } => write!(f, "while ({}) {}", condition.value, body.value),
+            StmtNode::While { condition, body } => write!(f, "while {} {}", condition.value, body.value),
             StmtNode::Match { scrutinee, arms } => {
                 let arms_str = arms.iter().map(|(p, body)| {
                     format!("    {} -> {}", p.value, body.value)
                 }).collect::<Vec<_>>().join("\n");
-                write!(f, "match ({}) {{\n{}\n}}", scrutinee.value, arms_str)
+                write!(f, "match {} {{\n{}\n}}", scrutinee.value, arms_str)
             },
 
             StmtNode::Continue => write!(f, "continue"),
@@ -1741,7 +1745,7 @@ pub enum TopLevelNode<'a> {
         methods: Vec<Method<'a>>,
     },
 
-    /// A `trait Name { type Item; proc m(*self) Ret; ... }` declaration: a set of
+    /// A `trait Name { type Item; fn m(*self) -> Ret; ... }` declaration: a set of
     /// required associated types and method signatures. Unlike `extend`, a trait
     /// is NOT desugared in the module resolver - it survives to the typechecker,
     /// which registers it, checks that every `extend T: Trait` conforms, and
@@ -1780,7 +1784,7 @@ impl<'a> Display for TopLevelNode<'a> {
                 let effects_str = effect_clause.as_ref().map(|c| format!(" {}", c.value)).unwrap_or_default();
                 let body_str = body.iter().map(|stmt| format!("    {}\n", stmt.value)).collect::<String>();
 
-                write!(f, "{}{}proc {}{}({}) {}{} {{\n{}}}", attrs_str, pub_str, name, generics_str, params_str, return_type, effects_str, body_str)
+                write!(f, "{}{}fn {}{}({}) -> {}{} {{\n{}}}", attrs_str, pub_str, name, generics_str, params_str, return_type, effects_str, body_str)
             },
             TopLevelNode::Extern { name, is_pub, attributes, effect_clause, generics, params, return_type, .. } => {
                 let attrs_str = if attributes.is_empty() {
@@ -1866,7 +1870,7 @@ impl<'a> Display for TopLevelNode<'a> {
                     let sep = if !recv.is_empty() && !m.params.is_empty() { ", " } else { "" };
                     let params_str = m.params.iter()
                         .map(|(n, ty)| format!("{}: {}", n, ty)).collect::<Vec<_>>().join(", ");
-                    format!("    proc {}({}{}{}) {} {{ ... }}\n", m.name, recv, sep, params_str, m.return_type)
+                    format!("    fn {}({}{}{}) -> {} {{ ... }}\n", m.name, recv, sep, params_str, m.return_type)
                 }).collect::<String>();
                 write!(f, "extend {}{}{} {{\n{}{}}}", target, trait_str, where_str, assoc_str, methods_str)
             },
@@ -1889,7 +1893,7 @@ impl<'a> Display for TopLevelNode<'a> {
                         Some(_) => " { ... }".to_string(),
                         None => ";".to_string(),
                     };
-                    format!("    proc {}({}{}{}) {}{}\n",
+                    format!("    fn {}({}{}{}) -> {}{}\n",
                         m.name, recv, sep, params_str, m.return_type, tail)
                 }).collect::<String>();
                 write!(f, "{}trait {} {{\n{}{}}}", pub_str, name, assoc_str, methods_str)

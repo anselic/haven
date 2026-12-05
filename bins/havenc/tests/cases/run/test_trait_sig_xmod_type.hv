@@ -11,21 +11,21 @@ import helpers/showable { Show }
 import std/string { String }
 
 struct Tag { n: i32,
-    proc new(n: i32) Tag { return Tag { n: n }; }
+    fn new(n: i32) -> Tag { return Tag { n: n }; }
 }
 
 extend Tag: Show {
-    proc show(*self) String { return String::from_str("tag"); }
+    fn show(*self) -> String { return String::from_str("tag"); }
 }
 
-proc show_it<T: Show>(item: *T) {
+fn show_it<T: Show>(item: *T) {
     let s: String = item.show();
     println(s.as_str());
     // `s` owns its buffer and is dropped at the end of this scope.
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let t: Tag = Tag::new(1);
     show_it::<Tag>(&t);
     return 0;

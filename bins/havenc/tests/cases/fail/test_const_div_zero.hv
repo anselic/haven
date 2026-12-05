@@ -3,6 +3,6 @@
 const BAD: i32 = 4 / (2 - 2);
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return BAD;
 }

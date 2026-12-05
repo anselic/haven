@@ -17,16 +17,16 @@ enum Maybe<T> { Nothing, Just(T) }
 extend Maybe<T> {
     // by-value self: the payload is moved out of `Just`, and `Nothing` bails on
     // the bottom type rather than inventing a `T`.
-    proc unwrap(self) T {
-        match (self) {
+    fn unwrap(self) -> T {
+        match self {
             Maybe::Just(v)  -> { return v; }
             Maybe::Nothing  -> { abort("unwrap on Nothing"); }
         }
     }
     // by-value self and an owning by-value `fallback`: on `Just` the fallback is
     // unused and must be destroyed here; on `Nothing` it is moved out instead.
-    proc unwrap_or(self, fallback: T) T {
-        match (self) {
+    fn unwrap_or(self, fallback: T) -> T {
+        match self {
             Maybe::Just(v)  -> { return v; }
             Maybe::Nothing  -> { return fallback; }
         }
@@ -35,17 +35,17 @@ extend Maybe<T> {
 
 struct Owner { id: i32, cell: *i32 }
 extend Owner: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         print("drop "); println((*self).id);
         dealloc::<i32>((*self).cell);
     }
 }
-proc owner(id: i32) Owner {
+fn owner(id: i32) -> Owner {
     return Owner { id: id, cell: alloc::<i32>(1u64).unwrap() };
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // move an owner into `Just`, then unwrap it back out: one owner, one drop.
     print("A\n");
     let a: Maybe<Owner> = Maybe::Just::<Owner>(owner(1));

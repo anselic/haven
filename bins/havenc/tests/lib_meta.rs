@@ -48,9 +48,9 @@ fn sample_files() -> Vec<(&'static str, &'static str)> {
         ("src/lib.hv", "import std/math { sqrt }\n\
                         import geo { Point }\n\
                         import dsp/osc { ramp }\n\
-                        pub proc scale(p: Point, k: i32) i32 { return (p.x + p.y) * k + ramp(1); }\n"),
+                        pub fn scale(p: Point, k: i32) -> i32 { return (p.x + p.y) * k + ramp(1); }\n"),
         ("src/geo.hv", "pub struct Point { x: i32, y: i32 }\n"),
-        ("src/dsp/osc.hv", "pub proc ramp(n: i32) i32 { return n * 10; }\n"),
+        ("src/dsp/osc.hv", "pub fn ramp(n: i32) -> i32 { return n * 10; }\n"),
     ]
 }
 
@@ -74,7 +74,7 @@ fn emits_metadata_and_no_llvm() {
 fn embeds_c_sources_and_link_libs() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("src/lib.hv", "pub proc one() i32 { return 1; }\n"),
+        ("src/lib.hv", "pub fn one() -> i32 { return 1; }\n"),
         ("c/rt.c", "void rt_thing(void) {}\n"),
         ("c/util.c", "int util_thing(void) { return 7; }\n"),
     ]);
@@ -120,7 +120,7 @@ fn embeds_c_sources_and_link_libs() {
 fn rejects_c_files_sharing_a_base_name() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("src/lib.hv", "pub proc one() i32 { return 1; }\n"),
+        ("src/lib.hv", "pub fn one() -> i32 { return 1; }\n"),
         ("a/rt.c", "void a(void) {}\n"),
         ("b/rt.c", "void b(void) {}\n"),
     ]);
@@ -169,7 +169,7 @@ fn round_trips_with_correct_modules_and_no_std() {
 
     // source is carried verbatim.
     assert!(by_key["geo.hv"].source.contains("struct Point"));
-    assert!(by_key["lib.hv"].source.contains("proc scale"));
+    assert!(by_key["lib.hv"].source.contains("fn scale"));
 
     // fingerprint in the header matches a fresh recompute over the modules.
     let recomputed = haven_meta::fingerprint(
@@ -194,11 +194,11 @@ fn round_trips_with_correct_modules_and_no_std() {
 fn library_with_a_dependency_ships_only_its_own_source() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("deep/lib.hv", "pub proc base(n: i32) i32 { return n + 1; }\n"),
+        ("deep/lib.hv", "pub fn base(n: i32) -> i32 { return n + 1; }\n"),
         ("mid/lib.hv", "import deep { base }\n\
                         import util { twice }\n\
-                        pub proc bump(n: i32) i32 { return twice(base(n)); }\n"),
-        ("mid/util.hv", "pub proc twice(n: i32) i32 { return n * 2; }\n"),
+                        pub fn bump(n: i32) -> i32 { return twice(base(n)); }\n"),
+        ("mid/util.hv", "pub fn twice(n: i32) -> i32 { return n * 2; }\n"),
     ]);
 
     let deep_out = dir.path().join("deep_art");
@@ -221,7 +221,7 @@ fn library_with_a_dependency_ships_only_its_own_source() {
         k
     };
     assert_eq!(keys, vec!["lib.hv", "util.hv"], "artifact carries foreign modules");
-    assert!(meta.modules.iter().all(|m| !m.source.contains("proc base")),
+    assert!(meta.modules.iter().all(|m| !m.source.contains("fn base")),
         "the dependency's source travelled inside the artifact");
 }
 
@@ -284,7 +284,7 @@ fn type_error_fails_and_writes_no_artifact() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
         // `p.x + true` is a type error in the exposed template.
-        ("src/lib.hv", "pub proc bad() i32 { let x: i32 = 1; return x + true; }\n"),
+        ("src/lib.hv", "pub fn bad() -> i32 { let x: i32 = 1; return x + true; }\n"),
     ]);
     let out = dir.path().join("libp");
     let res = build_lib(dir.path(), "src/lib.hv", "libp", &out);
@@ -318,10 +318,10 @@ fn assert_library_validation_fails(source: &str, category: &str, message: &str) 
 fn unused_concrete_function_reports_conditional_move_in_library() {
     assert_library_validation_fails(r#"
 struct Res { id: i32 }
-extend Res: Delete { proc delete(*self) {} }
-proc consume(value: Res) {}
-proc unused(value: Res, flag: bool) {
-    if (flag) { consume(value); }
+extend Res: Delete { fn delete(*self) {} }
+fn consume(value: Res) {}
+fn unused(value: Res, flag: bool) {
+    if flag { consume(value); }
     consume(value);
 }
 "#, "Ownership error", "moved away on some paths");
@@ -331,23 +331,23 @@ proc unused(value: Res, flag: bool) {
 fn concrete_library_function_checks_its_generic_specializations() {
     assert_library_validation_fails(r#"
 struct Res { id: i32 }
-extend Res: Delete { proc delete(*self) {} }
-proc consume<T>(value: T) {}
-proc twice<T>(value: T) {
+extend Res: Delete { fn delete(*self) {} }
+fn consume<T>(value: T) {}
+fn twice<T>(value: T) {
     consume(value);
     consume(value);
 }
-proc unused(value: Res) { twice(value); }
+fn unused(value: Res) { twice(value); }
 "#, "Ownership error", "after its value was moved out");
 }
 
 #[test]
 fn library_effects_include_inserted_destructor_cleanup() {
     assert_library_validation_fails(r#"
-extern abs(x: i32) i32 with IO;
+extern abs(x: i32) -> i32 with IO;
 struct Res { id: i32 }
-extend Res: Delete { proc delete(*self) { abs(self.id); } }
-proc unused() i32 with [] {
+extend Res: Delete { fn delete(*self) { abs(self.id); } }
+fn unused() -> i32 with [] {
     let value = Res { id: -7 };
     return value.id;
 }
@@ -359,16 +359,16 @@ fn unused_generic_ownership_failure_is_deferred_to_consumer() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"
 pub struct Res { id: i32 }
-extend Res: Delete { proc delete(*self) {} }
-proc consume<T>(value: T) {}
-pub proc twice<T>(value: T) {
+extend Res: Delete { fn delete(*self) {} }
+fn consume<T>(value: T) {}
+pub fn twice<T>(value: T) {
     consume(value);
     consume(value);
 }
 "#;
     scaffold(dir.path(), &[
         ("src/lib.hv", source),
-        ("main.hv", "import libp { Res, twice }\nproc main() i32 { twice(Res { id: 7 }); return 0; }"),
+        ("main.hv", "import libp { Res, twice }\nfn main() -> i32 { twice(Res { id: 7 }); return 0; }"),
     ]);
     let out = dir.path().join("libp");
     let res = build_lib(dir.path(), "src/lib.hv", "libp", &out);
@@ -393,16 +393,16 @@ fn valid_owning_library_preserves_source_and_runs_in_consumer() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"
 pub struct Res { id: i32 }
-extend Res: Delete { proc delete(*self) {} }
-pub proc identity<T>(value: T) T { return value; }
-pub proc answer() i32 {
+extend Res: Delete { fn delete(*self) {} }
+pub fn identity<T>(value: T) -> T { return value; }
+pub fn answer() -> i32 {
     let value = identity(Res { id: 42 });
     return value.id;
 }
 "#;
     scaffold(dir.path(), &[
         ("src/lib.hv", source),
-        ("main.hv", "import libp { answer }\nproc main() i32 { return answer() - 42; }"),
+        ("main.hv", "import libp { answer }\nfn main() -> i32 { return answer() - 42; }"),
     ]);
     let out = dir.path().join("libp");
     let res = build_lib(dir.path(), "src/lib.hv", "libp", &out);

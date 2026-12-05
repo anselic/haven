@@ -11,7 +11,7 @@
 //! * `tests/cases/run/`  - must compile, link, and run. If a sibling `<name>.out`
 //!   file exists, the program's stdout must match it exactly (CRLF and LF
 //!   compare equal). The process must exit 0 unless the file opts out with
-//!   `//@ exit: any` (used for `proc main` with no return type, whose exit code
+//!   `//@ exit: any` (used for `fn main` with no return type, whose exit code
 //!   is whatever's left in the register).
 //!   `//@ exit: N` asserts a specific code.
 //!

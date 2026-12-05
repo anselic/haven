@@ -1,6 +1,6 @@
 // Forwarding a `const` generic parameter *by name* into a generic struct's
-// turbofish, from inside a generic proc: `C::<N> { .. }` where `N` is the
-// enclosing proc's own const param.
+// turbofish, from inside a generic fn: `C::<N> { .. }` where `N` is the
+// enclosing fn's own const param.
 //
 // Nothing in the grammar separates a type name from a const parameter's name, so
 // a bare-ident argument always parses as `GenericArg::Type(Type::Param("N"))`.
@@ -14,32 +14,32 @@
 //
 // A literal argument (`C::<4>`) never reproduced it, and neither did a direct
 // construction at a concrete call site - only forwarding through a generic
-// proc's own const param, which is exactly what a fixed-capacity container's
+// fn's own const param, which is exactly what a fixed-capacity container's
 // constructor does.
 
 // const param alone, forwarded.
 struct C<const N: u64> { n: u64 }
-proc mk_c<const N: u64>() C<N> { return C::<N> { n: N }; }
+fn mk_c<const N: u64>() -> C<N> { return C::<N> { n: N }; }
 
 // type param and const param together - the mixed-kind zip that ICE'd.
 struct G<T, const N: u64> { a: T, n: u64 }
-proc mk_g<T, const N: u64>(x: T) G<T, N> { return G::<T, N> { a: x, n: N }; }
+fn mk_g<T, const N: u64>(x: T) -> G<T, N> { return G::<T, N> { a: x, n: N }; }
 
 // a `[T; N]` field, whose element type and length are substituted from the two
 // forwarded params at once. Passing the array by value is fine in its own right
 // - `test_array_by_value.hv` covers that end to end - so what this pins is only
 // the substitution of both params into one field type.
 struct Fixed<T, const N: u64> { s: [T; N], len: u64 }
-proc mk_fixed<T, const N: u64>(init: [T; N]) Fixed<T, N> {
+fn mk_fixed<T, const N: u64>(init: [T; N]) -> Fixed<T, N> {
     return Fixed::<T, N> { s: init, len: N };
 }
 
 // forwarding into a generic *enum*'s turbofish takes the same path.
 enum E<T, const N: u64> { V(T) }
-proc mk_e<T, const N: u64>(x: T) E<T, N> { return E::<T, N>::V(x); }
+fn mk_e<T, const N: u64>(x: T) -> E<T, N> { return E::<T, N>::V(x); }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(mk_c::<8>().n);            // 8
     println(mk_c::<3>().n);            // 3   (a distinct instance)
 
@@ -52,7 +52,7 @@ proc main() i32 {
     println(f.s[2u64]);                // 30
     println(f.len);                    // 4
 
-    match (mk_e::<i32, 2>(5)) {
+    match mk_e::<i32, 2>(5) {
         E::V(v) -> { println(v); }   // 5
     }
 

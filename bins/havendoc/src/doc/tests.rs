@@ -6,7 +6,7 @@ fn extraction_builds_a_renderer_independent_module_model() {
     let path = temp.path().join("math.hv");
     std::fs::write(
             &path,
-            "/// Package arithmetic.\n\n/// Return the supplied value.\npub proc identity(value: i32) i32 { return value; }\n\nproc hidden() void {}\n",
+            "/// Package arithmetic.\n\n/// Return the supplied value.\npub fn identity(value: i32) -> i32 { return value; }\n\nfn hidden() {}\n",
         )
         .unwrap();
     let source = SourceFile {
@@ -24,7 +24,7 @@ fn extraction_builds_a_renderer_independent_module_model() {
     assert_eq!(module.items[0].name, "identity");
     assert_eq!(
         module.items[0].signature.as_deref(),
-        Some("proc identity(value: i32) i32")
+        Some("fn identity(value: i32) -> i32")
     );
     assert_eq!(
         module.items[0].docs.as_deref(),
@@ -41,15 +41,15 @@ fn explicit_extensions_have_their_own_method_section() {
         r#"
 pub struct Point {
     x: i32,
-    pub proc new() Point { return Point { x: 0i32 }; }
+    pub fn new() -> Point { return Point { x: 0i32 }; }
 }
 
 extend Point {
-    pub proc value(*self) i32 { return self.x; }
+    pub fn value(*self) -> i32 { return self.x; }
 }
 
 extend Point: Display {
-    proc display(*self) str { return "point"; }
+    fn display(*self) -> str { return "point"; }
 }
 "#,
     )
@@ -108,7 +108,7 @@ fn html_renderer_writes_a_portable_safe_static_site() {
             items: vec![ItemDoc {
                 kind: ItemKind::Function,
                 name: "identity".to_string(),
-                signature: Some("proc identity(value: i32) i32".to_string()),
+                signature: Some("fn identity(value: i32) -> i32".to_string()),
                 docs: None,
                 methods: Vec::new(),
                 extended_methods: Vec::new(),
@@ -174,7 +174,7 @@ fn package_lib_is_the_root_page_in_both_formats() {
     let source_path = package_dir.join("src/lib.hv");
     std::fs::write(
         &source_path,
-        "//! # Audio library\n//!\n//! Use **carefully**. <script>bad()</script>\n//!\n//! ```hv\n//! proc play() void\n//! ```\npub proc play() void {}\n",
+        "//! # Audio library\n//!\n//! Use **carefully**. <script>bad()</script>\n//!\n//! ```hv\n//! fn play() -> void\n//! ```\npub fn play() {}\n",
     )
     .unwrap();
     std::fs::write(package_dir.join("src/voice.hv"), "pub struct Voice {}\n").unwrap();
@@ -263,7 +263,7 @@ fn ordinary_directory_keeps_its_directory_name() {
 fn standalone_lib_remains_a_regular_module() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("lib.hv");
-    std::fs::write(&path, "pub proc greet() void {}\n").unwrap();
+    std::fs::write(&path, "pub fn greet() {}\n").unwrap();
     let files = collect_hv_files(&[path]);
     assert_eq!(files[0].title, "lib");
     assert_eq!(files[0].package, None);

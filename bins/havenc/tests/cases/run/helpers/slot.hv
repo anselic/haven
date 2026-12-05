@@ -10,8 +10,8 @@ pub enum Slot<T> { Empty, Full(T) }
 // matched HERE, inside the owning module, and at whatever type argument the
 // caller picks - so mono substitutes the payload type and rewrites this
 // pattern's qualifier against the instance.
-pub proc slot_or<T>(s: Slot<T>, default: T) T {
-    match (s) {
+pub fn slot_or<T>(s: Slot<T>, default: T) -> T {
+    match s {
         Slot::Full(v) -> { return v; }
         Slot::Empty -> { return default; }
     }

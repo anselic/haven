@@ -16,7 +16,7 @@ fn a_compiler_crash_is_reported_as_a_crash() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
         ("vestry.toml", "[project]\nname = \"app\"\nkind = [\"bin\"]\n"),
-        ("src/main.hv", "proc main() i32 { return 0; }\n"),
+        ("src/main.hv", "fn main() -> i32 { return 0; }\n"),
     ]);
 
     let o = Command::new(VESTRY)

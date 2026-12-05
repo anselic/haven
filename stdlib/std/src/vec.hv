@@ -18,12 +18,10 @@ pub struct Vec<T> {
     cap: u64,  /// number of elements the buffer can hold
 
     /// An empty Vec that owns no allocation yet.
-    pub proc new() Vec<T> {
-        return Vec::<T> { data: null::<*T>(), len: 0u64, cap: 0u64 };
-    }
+    pub fn new() -> Vec<T> = Vec::<T> { data: null::<*T>(), len: 0u64, cap: 0u64 };
 
     /// An empty Vec with room for `cap` elements already reserved.
-    pub proc with_capacity(cap: u64) Vec<T> {
+    pub fn with_capacity(cap: u64) -> Vec<T> {
         let v: Vec<T> = Vec::<T>::new();
         v.reserve(cap);
         return v;
@@ -34,29 +32,27 @@ pub struct Vec<T> {
     /// libc `malloc`, which is what backs runtime buffers like `fs::read`'s),
     /// hold `len` initialized elements, and have room for `cap` of them. The Vec
     /// frees `data` via `dealloc` on drop, so it must not be freed elsewhere.
-    pub proc from_raw_parts(data: *T, len: u64, cap: u64) Vec<T> {
-        return Vec::<T> { data: data, len: len, cap: cap };
-    }
+    pub fn from_raw_parts(data: *T, len: u64, cap: u64) -> Vec<T> = Vec::<T> { data, len, cap };
 
     @noalias
-    pub proc len(*self) u64 { return self.len; }
+    pub fn len(*self) -> u64 = self.len;
     @noalias
-    pub proc cap(*self) u64 { return self.cap; }
+    pub fn cap(*self) -> u64 = self.cap;
     @noalias
-    pub proc is_empty(*self) bool { return self.len == 0u64; }
+    pub fn is_empty(*self) -> bool = self.len == 0u64;
 
     /// Ensure the buffer can hold at least `needed` elements, reallocating (and
     /// doubling) if it currently cannot. Does nothing when there is already room.
     @noalias
-    pub proc reserve(*self, needed: u64) {
-        if (self.cap < needed) {
+    pub fn reserve(*self, needed: u64) {
+        if self.cap < needed {
             let new_cap: u64 = self.cap;
-            if (new_cap == 0u64) { new_cap = 4u64; }
-            while (new_cap < needed) {
+            if new_cap == 0u64 { new_cap = 4u64; }
+            while new_cap < needed {
                 // doubling past 2^63 wraps to 0 and would loop forever, so ask for
                 // exactly `needed` instead; `realloc` rejects a size that is too big
                 let doubled: u64 = new_cap * 2u64;
-                if (doubled <= new_cap) { new_cap = needed; } else { new_cap = doubled; }
+                if doubled <= new_cap { new_cap = needed; } else { new_cap = doubled; }
             }
             // realloc copies the old elements over; a null `data` makes this a malloc.
             self.data = realloc::<T>(self.data, new_cap).unwrap();
@@ -67,12 +63,12 @@ pub struct Vec<T> {
     /// Append `value` to the end, growing the buffer if it is full. `value` is
     /// moved into the Vec (for an owning `T`, the caller's copy is consumed).
     @noalias
-    pub proc push(*self, value: T) {
+    pub fn push(*self, value: T) {
         self.reserve(self.len + 1u64);
         // the slot is fresh capacity, uninitialized, so this initializes it rather
         // than overwriting a live value - which is exactly what `ptr_write` is for.
         ptr_write::<T>(&self.data[self.len], value);
-        self.len = self.len + 1u64;
+        self.len += 1u64;
     }
 
     /// Append without growing. Returns `None` on success or `Some(value)` when
@@ -80,7 +76,7 @@ pub struct Vec<T> {
     /// ```hv
     /// let v: Vec<Voice> = Vec::<Voice>::with_capacity(16u64); // setup
     /// ...
-    /// proc note_on(v: *Vec<Voice>, n: Voice) bool without Alloc {
+    /// fn note_on(v: *Vec<Voice>, n: Voice) -> bool without Alloc {
     ///     return v.push_within_capacity(n).is_none();
     /// }
     /// ```
@@ -88,27 +84,27 @@ pub struct Vec<T> {
     /// which it can be destroyed:
     /// ```hv
     /// let slot: Option<String> = v.push_within_capacity(s);
-    /// if (slot.is_none()) { ... }   // `slot` is destroyed at end of scope
+    /// if slot.is_none() { ... }   // `slot` is destroyed at end of scope
     /// ```
     @noalias
-    pub proc push_within_capacity(*self, value: T) Option<T> without Alloc {
-        if (self.len >= self.cap) {
+    pub fn push_within_capacity(*self, value: T) -> Option<T> without Alloc {
+        if self.len >= self.cap {
             return Option::Some(value);
         }
         // The slot is reserved but uninitialized.
         ptr_write::<T>(&self.data[self.len], value);
-        self.len = self.len + 1u64;
+        self.len += 1u64;
         return Option::None;
     }
 
     /// Whether `push_within_capacity` would refuse: `len == cap`. Says nothing
     /// about `push`, which grows.
     @noalias
-    pub proc is_full(*self) bool without Alloc { return self.len >= self.cap; }
+    pub fn is_full(*self) -> bool without Alloc = self.len >= self.cap;
 
     /// How many more elements fit before the buffer would have to grow.
     @noalias
-    pub proc remaining(*self) u64 without Alloc { return self.cap - self.len; }
+    pub fn remaining(*self) -> u64 without Alloc = self.cap - self.len;
 
     /// Shorten to `len` elements, destroying those dropped. Given a length at or
     /// above the current one, this does nothing.
@@ -116,8 +112,8 @@ pub struct Vec<T> {
     /// No `without Alloc` clause: destroying an element calls its `delete`, and
     /// freeing is an allocator call like any other. It still comes out clean for
     /// a `T` that owns nothing, since there is then no destructor to run.
-    pub proc truncate(*self, len: u64) {
-        if (len >= self.len) { return; }
+    pub fn truncate(*self, len: u64) {
+        if len >= self.len { return; }
         drop_in_place::<T>(&self.data[len], self.len - len);
         self.len = len;
     }
@@ -128,8 +124,8 @@ pub struct Vec<T> {
     /// instantiating it is a move error - reach the element by pointer with
     /// `get_ptr` instead.
     @noalias
-    pub proc get(*self, i: u64) Option<T> {
-        if (i >= self.len) {
+    pub fn get(*self, i: u64) -> Option<T> {
+        if i >= self.len {
             return Option::None;
         }
         return Option::Some(self.data[i]);
@@ -138,8 +134,8 @@ pub struct Vec<T> {
     /// A pointer to the element at `i`, for in-place mutation of the slot, or
     /// `none` when `i` is out of bounds.
     @noalias
-    pub proc get_ptr(*self, i: u64) Option<*T> {
-        if (i >= self.len) {
+    pub fn get_ptr(*self, i: u64) -> Option<*T> {
+        if i >= self.len {
             return Option::None;
         }
         return Option::Some(&self.data[i]);
@@ -149,9 +145,7 @@ pub struct Vec<T> {
     /// The pointer is not bounds-checked and is invalidated by reallocation or
     /// destruction.
     @noalias
-    pub proc as_ptr(*self) *T {
-        return self.data;
-    }
+    pub fn as_ptr(*self) -> *T = self.data;
 
     /// View the initialized elements as a slice, without copying. The slice
     /// borrows the Vec's buffer: it is invalidated by anything that reallocates
@@ -159,8 +153,8 @@ pub struct Vec<T> {
     /// dropping it destroys nothing. Aborts if `len` does not fit a slice's
     /// 32-bit length.
     @noalias
-    pub proc as_slice(*self) [T] without Alloc {
-        if (self.len > 2147483647u64) {
+    pub fn as_slice(*self) -> [T] without Alloc {
+        if self.len > 2147483647u64 {
             abort("Vec::as_slice: length exceeds slice limit");
         }
         let raw: RawSlice<T> = RawSlice::<T> {
@@ -175,7 +169,7 @@ pub struct Vec<T> {
     /// previous occupant, this is for a `Copy` `T` or a slot known to be
     /// uninitialized; overwriting a live owning value with it would leak that value.
     @noalias
-    pub proc set(*self, i: u64, value: T) {
+    pub fn set(*self, i: u64, value: T) {
         ptr_write::<T>(&self.data[i], value);
     }
 
@@ -183,41 +177,41 @@ pub struct Vec<T> {
     /// at the (now logically dead but still resident) slot, or `none` when empty.
     /// The pointer is valid until the next push or free.
     @noalias
-    pub proc pop(*self) Option<*T> {
-        if (self.len == 0u64) {
+    pub fn pop(*self) -> Option<*T> {
+        if self.len == 0u64 {
             return Option::None;
         }
-        self.len = self.len - 1u64;
+        self.len -= 1u64;
         return Option::Some(&self.data[self.len]);
     }
 
     /// Empty the Vec, destroying its elements but keeping the buffer and capacity.
     /// For an owning `T` each element's `delete` runs; for a `Copy` `T` this just
     /// resets the length.
-    pub proc clear(*self) {
+    pub fn clear(*self) {
         drop_in_place::<T>(self.data, self.len);
         self.len = 0u64;
     }
 
     /// Iterate over the Vec, calling `f` on each element by pointer.
-    pub proc for_each(*self, f: proc(*T) void) {
+    pub fn for_each(*self, f: fn(*T)) {
         let i: u64 = 0u64;
-        while (i < self.len) {
+        while i < self.len {
             f(self.get_ptr(i).unwrap());
-            i = i + 1u64;
+            i += 1u64;
         }
     }
 
     /// Map each element to a new Vec by calling `f` on each element by pointer.
     /// `U` is the method's own parameter (the receiver only fixes `T`), so it is
     /// written as a turbofish at the call: `v.map::<U>(f)`.
-    pub proc map<U>(*self, f: proc(*T) U) Vec<U> {
+    pub fn map<U>(*self, f: fn(*T) -> U) -> Vec<U> {
         let result: Vec<U> = Vec::<U>::with_capacity(self.len);
         let i: u64 = 0u64;
-        while (i < self.len) {
+        while i < self.len {
             let value: U = f(self.get_ptr(i).unwrap());
             result.push(value);
-            i = i + 1u64;
+            i += 1u64;
         }
         return result;
     }
@@ -225,9 +219,7 @@ pub struct Vec<T> {
     /// Iterate front to back by pointer. The iterator borrows this Vec, reads its
     /// length on every step, and must not outlive it.
     @noalias
-    pub proc iter(*self) VecIter<T> {
-        return VecIter::<T> { vec: self, pos: 0u64 };
-    }
+    pub fn iter(*self) -> VecIter<T> = VecIter::<T> { vec: self, pos: 0u64 };
 }
 
 // The runtime layout of a slice `[T]`: the `{ ptr, i32 }` fat pointer that
@@ -249,12 +241,12 @@ pub struct VecIter<T> {
 extend VecIter<T>: Iterator {
     type Item = *T;
     @noalias
-    proc next(*self) Option<*T> {
-        if (self.pos >= self.vec.len()) {
+    fn next(*self) -> Option<*T> {
+        if self.pos >= self.vec.len() {
             return Option::None;
         }
         let p: *T = self.vec.get_ptr(self.pos).unwrap();
-        self.pos = self.pos + 1u64;
+        self.pos += 1u64;
         return Option::Some(p);
     }
 }
@@ -274,25 +266,25 @@ extend VecIntoIter<T>: Iterator {
     type Item = T;
 
     @noalias
-    proc next(*self) Option<T> {
-        if (self.pos >= self.len) {
+    fn next(*self) -> Option<T> {
+        if self.pos >= self.len {
             return Option::None;
         }
 
         // Move the value out of its slot. Advancing `pos` makes the slot dead,
         // so `delete` below will not destroy the moved value a second time.
         let value: T = ptr_read::<T>(&self.data[self.pos]);
-        self.pos = self.pos + 1u64;
+        self.pos += 1u64;
         return Option::Some(value);
     }
 }
 
 extend VecIntoIter<T>: Delete {
-    proc delete(*self) {
-        if (self.pos < self.len) {
+    fn delete(*self) {
+        if self.pos < self.len {
             drop_in_place::<T>(&self.data[self.pos], self.len - self.pos);
         }
-        if (self.cap != 0u64) {
+        if self.cap != 0u64 {
             dealloc::<T>(self.data);
         }
     }
@@ -301,7 +293,7 @@ extend VecIntoIter<T>: Delete {
 extend Vec<T>: IntoIterator {
     type IntoIter = VecIntoIter<T>;
 
-    proc into_iter(self) VecIntoIter<T> {
+    fn into_iter(self) -> VecIntoIter<T> {
         let iter: VecIntoIter<T> = VecIntoIter::<T> {
             data: self.data,
             pos: 0u64,
@@ -320,12 +312,12 @@ extend Vec<T>: IntoIterator {
 
 extend Vec<T>: Clone where T: Clone {
     /// Clone each element through a borrow, leaving the source Vec intact.
-    proc clone(*self) Vec<T> {
+    fn clone(*self) -> Vec<T> {
         let out: Vec<T> = Vec::<T>::with_capacity(self.len());
         let i: u64 = 0u64;
-        while (i < self.len()) {
+        while i < self.len() {
             out.push(self.get_ptr(i).unwrap().clone());
-            i = i + 1u64;
+            i += 1u64;
         }
         return out;
     }
@@ -333,31 +325,29 @@ extend Vec<T>: Clone where T: Clone {
 
 extend Vec<T> where T: Clone {
     /// Create a Vec from a slice, cloning the elements into a new buffer.
-    pub proc from_slice(src: *[T]) Vec<T> {
+    pub fn from_slice(src: *[T]) -> Vec<T> {
         let n: u64 = slice_len::<T>(src);
         let view: [T] = *src;
         let out: Vec<T> = Vec::<T>::with_capacity(n);
         let i: u64 = 0u64;
 
-        while (i < n) {
+        while i < n {
             out.push((&view[i]).clone());
-            i = i + 1u64;
+            i += 1u64;
         }
 
         return out;
     }
 
     /// Clone the element at `i` without removing it. Out-of-bounds is undefined.
-    pub proc get_cloned(*self, i: u64) T {
-        return self.get_ptr(i).unwrap().clone();
-    }
+    pub fn get_cloned(*self, i: u64) -> T = self.get_ptr(i).unwrap().clone();
 }
 
 extend Vec<T>: Delete {
     /// Destroy every element, then release the buffer.
-    proc delete(*self) {
+    fn delete(*self) {
         drop_in_place::<T>(self.data, self.len);
-        if (self.cap != 0u64) {
+        if self.cap != 0u64 {
             dealloc::<T>(self.data);
         }
     }
@@ -368,16 +358,16 @@ extend Vec<T>: Delete {
 // `*self`), so an owning element is never moved out; the per-element `String` is
 // dropped at the end of its loop iteration.
 extend Vec<T>: Display where T: Display {
-    proc display(*self) String {
+    fn display(*self) -> String {
         let s: String = String::from_str("[");
         let n: u64 = self.len();
         let i: u64 = 0u64;
-        while (i < n) {
-            if (i > 0u64) { s.push_str(", "); }
+        while i < n {
+            if i > 0u64 { s.push_str(", "); }
             let ep: *T = self.get_ptr(i).unwrap();
             let part: String = ep.display();
             s.push_str(part.as_str());
-            i = i + 1u64;
+            i += 1u64;
         }
         s.push_byte(93u8); // ']'
         return s;

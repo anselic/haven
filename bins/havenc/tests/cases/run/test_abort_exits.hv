@@ -5,12 +5,12 @@
 // stdout golden.
 //@ exit: 101
 
-proc checked(x: i32) i32 {
-    if (x >= 0) { return x; }
+fn checked(x: i32) -> i32 {
+    if x >= 0 { return x; }
     return abort("checked got a negative value");
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return checked(-1);
 }

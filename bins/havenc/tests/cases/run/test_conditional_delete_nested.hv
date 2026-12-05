@@ -17,19 +17,19 @@ struct Box<T> { v: T }
 struct Holder<T> { item: T, tag: i32 }
 
 extend Res: Delete {
-    proc delete(*self) { println("delete Res"); }
+    fn delete(*self) { println("delete Res"); }
 }
 
 extend Box<T>: Delete where T: Delete {
-    proc delete(*self) { println("delete Box"); }
+    fn delete(*self) { println("delete Box"); }
 }
 
 extend Holder<T>: Delete where T: Delete {
-    proc delete(*self) { println("delete Holder"); }
+    fn delete(*self) { println("delete Holder"); }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let h: Holder<Box<Res>> = Holder::<Box<Res>> {
         item: Box::<Res> { v: Res { id: 1 } },
         tag: 7,

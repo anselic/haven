@@ -7,10 +7,10 @@ enum Option<T> { None, Some(T) }
 
 trait Iterator {
     type Item;
-    proc next(*self) Option<Self::Elem>;
+    fn next(*self) -> Option<Self::Elem>;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

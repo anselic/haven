@@ -4,7 +4,7 @@
 // so their cast opcodes (zext / uitofp / fptoui) still get codegen coverage.
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // float -> int truncates toward zero (not floor): -2.7 -> -2, not -3
     println(numerical_cast::<i32>(3.9f64));   // 3
     println(numerical_cast::<i32>(-2.7f32));  // -2

@@ -7,16 +7,16 @@ struct Option<T> { present: bool, value: T }
 struct Pair<K, V> { key: K, val: V }
 
 // concrete instance flows through a param and a return type.
-proc wrap(x: i32) Option<i32> {
+fn wrap(x: i32) -> Option<i32> {
     return Option::<i32> { present: true, value: x };
 }
 
-proc unwrap(o: Option<i32>) i32 {
+fn unwrap(o: Option<i32>) -> i32 {
     return o.value;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // two distinct instances of the same template.
     let a: Option<i32> = Option::<i32> { present: true, value: 42 };
     println(a.value);        // 42

@@ -487,7 +487,7 @@ fn prepare_concrete_program<'a>(
     // what lets the second typecheck pass below match a match-arm pattern
     // (which names the template) against a scrutinee whose type names the
     // instance.
-    let mut mono_ast = mono::monomorphize(ast, defs, arena, &template_cx.node_types, &template_cx.inferred_type_args, impls)
+    let mut mono_ast = mono::monomorphize(ast, defs, arena, &template_cx.node_types, &template_cx.inferred_type_args, &template_cx.variant_enums, impls)
         .unwrap_or_else(|e| {
             diag::report_error("Monomorphization error", &e, files);
             std::process::exit(1);

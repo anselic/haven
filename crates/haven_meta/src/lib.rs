@@ -257,7 +257,7 @@ mod tests {
 
     fn mods_a() -> Vec<MetaModule> {
         vec![
-            MetaModule { key: "lib.hv".into(), source: "pub proc a() i32 { return 1; }".into(), is_root: true },
+            MetaModule { key: "lib.hv".into(), source: "pub fn a() -> i32 { return 1; }".into(), is_root: true },
             MetaModule { key: "geo.hv".into(), source: "pub struct Point { x: i32 }".into(), is_root: false },
         ]
     }

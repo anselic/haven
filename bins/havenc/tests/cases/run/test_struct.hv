@@ -3,18 +3,18 @@ struct Stereo {
     r: f32,
 }
 
-proc bump(s: Stereo) f32 {
+fn bump(s: Stereo) -> f32 {
     s.l = s.l + 1.0f32;
     return s.l + s.r;
 }
 
 // takes a pointer, mutate s
-proc bump_ref(s: *Stereo) {
+fn bump_ref(s: *Stereo) {
     s.l = s.l + 1.0f32;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let x: Stereo = Stereo { l: 1.0f32, r: 0.25f32 };
 
     // pass-by-value: x.l must stay 1.0 after the call

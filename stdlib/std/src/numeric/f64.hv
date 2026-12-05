@@ -27,42 +27,28 @@ pub const EPSILON: f64 = 2.220446049250313e-16f64;
 extend f64 {
     /// Reinterpret an IEEE 754 bit pattern without numerical conversion.
     /// Preserves signed zero, infinities, subnormals, and NaN payloads.
-    pub proc from_bits(bits: u64) f64 with [] {
-        return *ptr_cast::<*f64>(&bits);
-    }
+    pub fn from_bits(bits: u64) -> f64 with [] = *ptr_cast::<*f64>(&bits);
 
     /// Return the IEEE 754 bit pattern without numerical conversion.
     /// Preserves signed zero, infinities, subnormals, and NaN payloads.
-    pub proc to_bits(self) u64 with [] {
-        return *ptr_cast::<*u64>(&self);
-    }
+    pub fn to_bits(self) -> u64 with [] = *ptr_cast::<*u64>(&self);
 
     /// Decode an IEEE 754 bit pattern in little-endian byte order.
-    pub proc from_le_bytes(bytes: [u8; 8]) f64 with [] {
-        return f64::from_bits(u64::from_le_bytes(bytes));
-    }
+    pub fn from_le_bytes(bytes: [u8; 8]) -> f64 with [] = f64::from_bits(u64::from_le_bytes(bytes));
 
     /// Decode an IEEE 754 bit pattern in big-endian byte order.
-    pub proc from_be_bytes(bytes: [u8; 8]) f64 with [] {
-        return f64::from_bits(u64::from_be_bytes(bytes));
-    }
+    pub fn from_be_bytes(bytes: [u8; 8]) -> f64 with [] = f64::from_bits(u64::from_be_bytes(bytes));
 
     /// Encode the exact IEEE 754 bit pattern in little-endian byte order.
-    pub proc to_le_bytes(self) [u8; 8] with [] {
-        return self.to_bits().to_le_bytes();
-    }
+    pub fn to_le_bytes(self) -> [u8; 8] with [] = self.to_bits().to_le_bytes();
 
     /// Encode the exact IEEE 754 bit pattern in big-endian byte order.
-    pub proc to_be_bytes(self) [u8; 8] with [] {
-        return self.to_bits().to_be_bytes();
-    }
+    pub fn to_be_bytes(self) -> [u8; 8] with [] = self.to_bits().to_be_bytes();
 }
 
 // snprintf may allocate for large precision, even with a static output buffer.
-extern rt_f64_to_str(d: f64, precision: i32) str with Alloc;
+extern rt_f64_to_str(d: f64, precision: i32) -> str with Alloc;
 
 extend f64: Display {
-    proc display(*self) String {
-        return String::from_str(rt_f64_to_str(*self, -1));
-    }
+    fn display(*self) -> String = String::from_str(rt_f64_to_str(*self, -1));
 }

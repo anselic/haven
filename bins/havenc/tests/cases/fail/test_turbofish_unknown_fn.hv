@@ -4,7 +4,7 @@
 // not a misleading "type arguments are only valid on generic calls".
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let p: *i32 = unwrap::<i32>(0);
     return 0;
 }

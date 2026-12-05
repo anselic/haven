@@ -136,6 +136,8 @@ struct Mono<'p, 'a> {
     /// `type_args`, so `rebuild_expr` falls back to this to learn which instance
     /// the call asks for. Keyed by template node ids, same as `node_types`.
     inferred_type_args: &'p HashMap<usize, Vec<GenericArg<'a>>>,
+    /// The enum behind each `.Variant` shorthand, from the typechecker.
+    variant_enums: &'p HashMap<usize, DefId>,
     /// Every `extend T: Trait` in the program, for deciding whether a
     /// *conditional* impl covers the instance being minted — see
     /// [`Self::impl_applies`]. Only destructors consult this: they are the one
@@ -828,7 +830,34 @@ impl<'p, 'a> Mono<'p, 'a> {
         Metadata { value: node, id, span }
     }
 
+    /// `expr` with the enum of a `.Variant` shorthand written in, if it is one.
+    /// The copy keeps every node id, so the typechecker's tables still describe
+    /// it; the only change is that the name now carries the enum the typechecker
+    /// found, which makes it indistinguishable from `Enum::Variant` below.
+    fn name_shorthand(&self, expr: &Expr<'a>) -> Option<Expr<'a>> {
+        let mut out = match &expr.value {
+            ExprNode::Path(name) | ExprNode::Struct { name, .. }
+                if name.def == DefId::INFERRED => expr.clone(),
+            ExprNode::Call { func, .. }
+                if matches!(&func.value, ExprNode::Path(n) if n.def == DefId::INFERRED) => expr.clone(),
+            _ => return None,
+        };
+        match &mut out.value {
+            ExprNode::Path(name) | ExprNode::Struct { name, .. } =>
+                name.def = *self.variant_enums.get(&expr.id)?,
+            ExprNode::Call { func, .. } => {
+                let en = *self.variant_enums.get(&func.id)?;
+                if let ExprNode::Path(name) = &mut func.value { name.def = en; }
+            }
+            _ => {}
+        }
+        Some(out)
+    }
+
     fn rebuild_expr(&mut self, expr: &Expr<'a>, b: &Bindings<'a>) -> Expr<'a> {
+        if let Some(named) = self.name_shorthand(expr) {
+            return self.rebuild_expr(&named, b);
+        }
         let node = match &expr.value {
             ExprNode::Call { func, type_args, args } => {
                 let new_args: Vec<Expr<'a>> =
@@ -1251,6 +1280,7 @@ pub fn monomorphize<'a>(
     arena: &'a Bump,
     node_types: &HashMap<usize, Type<'a>>,
     inferred_type_args: &HashMap<usize, Vec<GenericArg<'a>>>,
+    variant_enums: &HashMap<usize, DefId>,
     impls: &[ImplDecl<'a>],
 ) -> Result<Vec<TopLevel<'a>>, Error> {
     // functions stay keyed by emitted name: a call site names its callee, and
@@ -1289,6 +1319,7 @@ pub fn monomorphize<'a>(
         defs,
         node_types,
         inferred_type_args,
+        variant_enums,
         impls,
     };
     let empty = Bindings::empty();

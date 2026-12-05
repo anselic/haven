@@ -10,8 +10,8 @@ enum Msg {
 }
 
 // destructure the payload with a `match`; exhaustive, so no trailing return.
-proc pitch_of(m: Msg) i32 {
-    match (m) {
+fn pitch_of(m: Msg) -> i32 {
+    match m {
         Msg::Note(p, v) -> { return numerical_cast::<i32>(p); }
         Msg::Vol(x)     -> { return x; }
         Msg::Stop       -> { return -1; }
@@ -19,15 +19,15 @@ proc pitch_of(m: Msg) i32 {
 }
 
 // take a data enum by value and return one by value (sret round-trip).
-proc bump(m: Msg) Msg {
-    match (m) {
+fn bump(m: Msg) -> Msg {
+    match m {
         Msg::Vol(x) -> { return Msg::Vol(x + 1); }
         _           -> { return m; }
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Msg = Msg::Note(60u8, 1.5f32);
     let b: Msg = Msg::Vol(7);
     let c: Msg = Msg::Stop;
@@ -41,7 +41,7 @@ proc main() i32 {
     println(pitch_of(d)); // 8
 
     // the f32 payload field round-trips; cast to int to keep output stable.
-    match (a) {
+    match a {
         Msg::Note(p, v) -> { println(numerical_cast::<i32>(v)); } // 1
         _               -> {}
     }

@@ -9,7 +9,7 @@ import std/option { Option }
 struct Pair { xs: Vec<i32>, tag: i32 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let p: Pair = Pair { xs: Vec::<i32>::new(), tag: 7 };
     p.xs.push(10);
     p.xs.push(20);

@@ -4,7 +4,7 @@
 import std/simd { simd_splat }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let v: simd<f32, 4> = simd_splat::<f32, 4>(1.0f32);
     let x: f32 = v[4u64];
     return 0;

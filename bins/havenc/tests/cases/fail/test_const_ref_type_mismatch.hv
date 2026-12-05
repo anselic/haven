@@ -6,6 +6,6 @@ const A: i32 = 5;
 const B: i64 = A;
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

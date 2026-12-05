@@ -6,11 +6,11 @@ const LIMIT: i64 = 5000000000;
 const TINY: i8 = -128;
 const RATIO: f64 = 2;
 
-proc takes_i64(v: i64) i64 {
+fn takes_i64(v: i64) -> i64 {
     return v;
 }
 
-proc takes_f64(v: f64) f64 {
+fn takes_f64(v: f64) -> f64 {
     return v;
 }
 
@@ -21,7 +21,7 @@ struct Sizes {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // annotated locals of every width
     let a: i64 = 0;
     let big: i64 = 5000000000;   // would not even lex as i32 before

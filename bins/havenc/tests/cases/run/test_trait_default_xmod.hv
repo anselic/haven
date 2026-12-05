@@ -10,12 +10,12 @@ import helpers/default_lib { Mono }
 struct Gain { g: f32 }
 
 extend Gain: Mono {
-    proc tick(*self, x: f32) f32 { return x * (*self).g; }
+    fn tick(*self, x: f32) -> f32 { return x * (*self).g; }
     // tick2 inherited; tick3 inherited and calls the inherited tick2
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let g: Gain = Gain { g: 2.0f32 };
     println(g.tick(1.0f32));    // 2
     println(g.tick2(1.0f32));   // 4

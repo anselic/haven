@@ -1,7 +1,7 @@
 //! SIMD related operations and wrappers over the compiler's SIMD intrinsics and
 //! type.
 //!
-//! Constraints shared by every proc here:
+//! Constraints shared by every fn here:
 //!   - `T` must be a numeric scalar (`iN`, `uN`, or `fN`) - the valid SIMD
 //!     element types. Structs, pointers and `bool` are rejected.
 //!   - `N` (a `u64` lane count) must be in `1..=64`.
@@ -10,7 +10,7 @@
 //!
 //! Slice and pointer loads have separate names because Haven has no overloading.
 
-// each proc is a one-line forward to the corresponding `__simd_*` intrinsic; the
+// each fn is a one-line forward to the corresponding `__simd_*` intrinsic; the
 // intrinsic is what the middle-end recognizes and lowers, the wrapper only gives
 // it a stable public name and documentation. because the const generic `N` is
 // forwarded by name into the intrinsic turbofish, mono bakes the concrete lane
@@ -20,16 +20,14 @@
 ///
 /// `simd_splat::<f32, 4>(1.0)` yields `simd<f32, 4>` = `(1.0, 1.0, 1.0, 1.0)`.
 /// `x` must have the element type `T`.
-pub proc simd_splat<T, const N: u64>(x: T) simd<T, N> {
-    return __simd_splat::<T, N>(x);
-}
+pub fn simd_splat<T, const N: u64>(x: T) -> simd<T, N> = __simd_splat::<T, N>(x);
 
 /// Load `N` contiguous elements starting at `offset` into a vector.
 ///
 /// Reads `src[offset .. offset + N]` as one `simd<T, N>`. `src` is a slice of
 /// the element type and `offset` is an element (not byte) index; the caller is
 /// responsible for keeping `offset + N` within bounds.
-pub proc simd_load<T, const N: u64>(src: [T], offset: u64) simd<T, N> {
+pub fn simd_load<T, const N: u64>(src: [T], offset: u64) -> simd<T, N> {
     return __simd_load::<T, N>(src, offset);
 }
 
@@ -38,7 +36,7 @@ pub proc simd_load<T, const N: u64>(src: [T], offset: u64) simd<T, N> {
 /// Writes `value` to `dst[offset .. offset + N]`. `dst` is a slice of the
 /// element type and `offset` is an element (not byte) index; the caller is
 /// responsible for keeping `offset + N` within bounds.
-pub proc simd_store<T, const N: u64>(dst: [T], offset: u64, value: simd<T, N>) void {
+pub fn simd_store<T, const N: u64>(dst: [T], offset: u64, value: simd<T, N>) {
     __simd_store::<T, N>(dst, offset, value);
 }
 
@@ -50,7 +48,7 @@ pub proc simd_store<T, const N: u64>(dst: [T], offset: u64, value: simd<T, N>) v
 /// byte) index and bounds are the caller's responsibility (a raw pointer carries
 /// no length).
 @noalias
-pub proc simd_load_ptr<T, const N: u64>(src: *T, offset: u64) simd<T, N> {
+pub fn simd_load_ptr<T, const N: u64>(src: *T, offset: u64) -> simd<T, N> {
     return __simd_load::<T, N>(src, offset);
 }
 
@@ -61,7 +59,7 @@ pub proc simd_load_ptr<T, const N: u64>(src: *T, offset: u64) simd<T, N> {
 /// `dst[offset .. offset + N]`; `offset` is an element (not byte) index and
 /// bounds are the caller's responsibility (a raw pointer carries no length).
 @noalias
-pub proc simd_store_ptr<T, const N: u64>(dst: *T, offset: u64, value: simd<T, N>) void {
+pub fn simd_store_ptr<T, const N: u64>(dst: *T, offset: u64, value: simd<T, N>) {
     __simd_store::<T, N>(dst, offset, value);
 }
 
@@ -73,7 +71,7 @@ pub proc simd_store_ptr<T, const N: u64>(dst: *T, offset: u64, value: simd<T, N>
 /// `M` must be even and equal to twice `N`.
 ///
 /// `simd_concat::<f32, 2, 4>(a, b)` -> `simd<f32, 4>` = `(a0, a1, b0, b1)`.
-pub proc simd_concat<T, const N: u64, const M: u64>(lo: simd<T, N>, hi: simd<T, N>) simd<T, M> {
+pub fn simd_concat<T, const N: u64, const M: u64>(lo: simd<T, N>, hi: simd<T, N>) -> simd<T, M> {
     return __simd_concat::<T, M>(lo, hi);
 }
 
@@ -83,7 +81,7 @@ pub proc simd_concat<T, const N: u64, const M: u64>(lo: simd<T, N>, hi: simd<T, 
 /// width `N` and the narrower output width `M`.
 ///
 /// `simd_low::<f32, 4, 2>(v)` -> `simd<f32, 2>` = `(v0, v1)`.
-pub proc simd_low<T, const N: u64, const M: u64>(value: simd<T, N>) simd<T, M> {
+pub fn simd_low<T, const N: u64, const M: u64>(value: simd<T, N>) -> simd<T, M> {
     return __simd_low::<T, M>(value);
 }
 
@@ -91,23 +89,23 @@ pub proc simd_low<T, const N: u64, const M: u64>(value: simd<T, N>) simd<T, M> {
 /// where `M < N`. Both must be even (preferably M = N/2).
 ///
 /// `simd_high::<f32, 4, 2>(v)` -> `simd<f32, 2>` = `(v2, v3)`.
-pub proc simd_high<T, const N: u64, const M: u64>(value: simd<T, N>) simd<T, M> {
+pub fn simd_high<T, const N: u64, const M: u64>(value: simd<T, N>) -> simd<T, M> {
     return __simd_high::<T, M>(value);
 }
 
 // Composite helpers made with the above primitives.
 
 /// Copy `count` elements from `src` to `dst`, `N` lanes at a time (slices).
-pub proc simd_copy<T, const N: u64>(dst: [T], src: [T], count: u64) void {
+pub fn simd_copy<T, const N: u64>(dst: [T], src: [T], count: u64) {
     let i: u64 = 0u64;
-    while (i + N <= count) {
+    while i + N <= count {
         let v: simd<T, N> = simd_load::<T, N>(src, i);
         simd_store::<T, N>(dst, i, v);
-        i = i + N;
+        i += N;
     }
-    while (i < count) {
+    while i < count {
         dst[i] = src[i];
-        i = i + 1u64;
+        i += 1u64;
     }
 }
 
@@ -115,30 +113,30 @@ pub proc simd_copy<T, const N: u64>(dst: [T], src: [T], count: u64) void {
 /// The buffers must not overlap. Because raw pointers carry no length, the caller
 /// is responsible for ensuring that `count` is within the bounds of both buffers.
 @noalias
-pub proc simd_copy_ptr<T, const N: u64>(dst: *T, src: *T, count: u64) void {
+pub fn simd_copy_ptr<T, const N: u64>(dst: *T, src: *T, count: u64) {
     let i: u64 = 0u64;
-    while (i + N <= count) {
+    while i + N <= count {
         let v: simd<T, N> = simd_load_ptr::<T, N>(src, i);
         simd_store_ptr::<T, N>(dst, i, v);
-        i = i + N;
+        i += N;
     }
-    while (i < count) {
+    while i < count {
         dst[i] = src[i];
-        i = i + 1u64;
+        i += 1u64;
     }
 }
 
 /// Set `count` elements of `dst` to `value`, `N` lanes at a time (slices).
-pub proc simd_fill<T, const N: u64>(dst: [T], value: T, count: u64) void {
+pub fn simd_fill<T, const N: u64>(dst: [T], value: T, count: u64) {
     let v: simd<T, N> = simd_splat::<T, N>(value);
     let i: u64 = 0u64;
-    while (i + N <= count) {
+    while i + N <= count {
         simd_store::<T, N>(dst, i, v);
-        i = i + N;
+        i += N;
     }
-    while (i < count) {
+    while i < count {
         dst[i] = value;
-        i = i + 1u64;
+        i += 1u64;
     }
 }
 
@@ -157,16 +155,14 @@ extend f64: FloatBits { type Bits = u64; }
 extend simd<T, N> where T: FloatBits {
     /// Each lane's bit pattern: `simd<u32, N>` for `f32` lanes, `simd<u64, N>`
     /// for `f64`. Preserves signed zero, infinities, subnormals and NaN payloads.
-    pub proc to_bits(self) simd<T::Bits, N> with [] {
-        return *ptr_cast::<*simd<T::Bits, N>>(&self);
-    }
+    pub fn to_bits(self) -> simd<T::Bits, N> with [] = *ptr_cast::<*simd<T::Bits, N>>(&self);
 }
 
 /// Reinterpret each lane's bit pattern as a float: the inverse of `to_bits`.
 ///
 /// `simd_from_bits::<f32, 8>(bits)` takes `simd<u32, 8>`; with `f64` it takes
 /// `simd<u64, N>`.
-pub proc simd_from_bits<T: FloatBits, const N: u64>(bits: simd<T::Bits, N>) simd<T, N> with [] {
+pub fn simd_from_bits<T: FloatBits, const N: u64>(bits: simd<T::Bits, N>) -> simd<T, N> with [] {
     return *ptr_cast::<*simd<T, N>>(&bits);
 }
 
@@ -178,34 +174,30 @@ pub proc simd_from_bits<T: FloatBits, const N: u64>(bits: simd<T::Bits, N>) simd
 ///
 /// `select(x > y, x, y)` is a lane-wise max that returns `y` when either is NaN
 /// (x86 `maxps`), unlike `math::max`.
-pub proc select<T, const N: u64>(mask: simd<bool, N>, a: simd<T, N>, b: simd<T, N>) simd<T, N> with [] {
+pub fn select<T, const N: u64>(mask: simd<bool, N>, a: simd<T, N>, b: simd<T, N>) -> simd<T, N> with [] {
     return __simd_select::<T, N>(mask, a, b);
 }
 
 @llvm_intrinsic_infer("llvm.vector.reduce.or", mask)
-extern __mask_reduce_or<const N: u64>(mask: simd<bool, N>) bool with [];
+extern __mask_reduce_or<const N: u64>(mask: simd<bool, N>) -> bool with [];
 
 @llvm_intrinsic_infer("llvm.vector.reduce.and", mask)
-extern __mask_reduce_and<const N: u64>(mask: simd<bool, N>) bool with [];
+extern __mask_reduce_and<const N: u64>(mask: simd<bool, N>) -> bool with [];
 
 /// Whether any lane of `mask` is true.
-pub proc any<const N: u64>(mask: simd<bool, N>) bool with [] {
-    return __mask_reduce_or::<N>(mask);
-}
+pub fn any<const N: u64>(mask: simd<bool, N>) -> bool with [] = __mask_reduce_or::<N>(mask);
 
 /// Whether every lane of `mask` is true.
-pub proc all<const N: u64>(mask: simd<bool, N>) bool with [] {
-    return __mask_reduce_and::<N>(mask);
-}
+pub fn all<const N: u64>(mask: simd<bool, N>) -> bool with [] = __mask_reduce_and::<N>(mask);
 
 /// A mask as integer lanes: true becomes all ones (-1, the SSE convention),
 /// false becomes 0. `T` is an integer type.
-pub proc simd_mask_to_int<T, const N: u64>(mask: simd<bool, N>) simd<T, N> with [] {
+pub fn simd_mask_to_int<T, const N: u64>(mask: simd<bool, N>) -> simd<T, N> with [] {
     return __simd_mask_to_int::<T, N>(mask);
 }
 
 /// Integer lanes as a mask: a lane is true when it is not 0. `T` is an
 /// integer type.
-pub proc simd_int_to_mask<T, const N: u64>(v: simd<T, N>) simd<bool, N> with [] {
+pub fn simd_int_to_mask<T, const N: u64>(v: simd<T, N>) -> simd<bool, N> with [] {
     return __simd_int_to_mask::<T, N>(v);
 }

@@ -1,5 +1,3 @@
 extend i16: Display {
-    proc display(*self) String {
-        return numerical_cast::<i64>(*self).display();
-    }
+    fn display(*self) -> String = numerical_cast::<i64>(*self).display();
 }

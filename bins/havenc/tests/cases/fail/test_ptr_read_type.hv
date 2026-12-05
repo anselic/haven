@@ -4,7 +4,7 @@
 import std/alloc { alloc, dealloc }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let p: *u8 = alloc::<u8>(1u64).unwrap();
     let n: i32 = ptr_read::<i32>(p);
     dealloc::<u8>(p);

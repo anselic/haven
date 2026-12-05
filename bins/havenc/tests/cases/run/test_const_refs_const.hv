@@ -16,7 +16,7 @@ const BYTES: u64 = LANES * 4u64;                               // arithmetic on 
 const MORE: u64 = BYTES + LANES;                               // a chain of three
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(DEFAULT.c.b0);       // 1
     println(NARROW.freq);        // 2000
     println(NARROW.q);           // 0.707

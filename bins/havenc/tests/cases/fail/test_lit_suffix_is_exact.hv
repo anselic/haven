@@ -2,7 +2,7 @@
 // type their context asks for.
 //@ error: expected `i64`, got `i32`
 @export
-proc main() i32 {
+fn main() -> i32 {
     let x: i64 = 0i32;
     return 0;
 }

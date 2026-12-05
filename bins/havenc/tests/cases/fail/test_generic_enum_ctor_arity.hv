@@ -2,7 +2,7 @@
 enum Option<T> { None, Some(T) }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Option<i32> = Option::Some::<i32>(5, 6);
     return 0;
 }

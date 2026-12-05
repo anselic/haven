@@ -5,7 +5,7 @@ import std/mem
 struct Pair { x: i32, y: i32 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let x: i32 = 7;
     let p: *i32 = &x;
     println(ptr_addr::<i32>(p) == mem::address::<i32>(p));

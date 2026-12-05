@@ -4,7 +4,7 @@
 import std/ring { Ring }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let s: String = String::from_str("ab");
     s.push_byte(0u8);
     s.push_byte(99u8); // 'c'

@@ -5,12 +5,12 @@
 //@ error: cannot be reached
 
 extend [T] {
-    proc make() [T] { return []; }
+    fn make() -> [T] { return []; }
 
-    proc first(self) i32 { return 0; }
+    fn first(self) -> i32 { return 0; }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

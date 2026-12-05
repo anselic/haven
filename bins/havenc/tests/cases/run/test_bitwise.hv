@@ -4,7 +4,7 @@
 // both as infix bitwise-and and prefix address-of (like `*` / Mul / Deref).
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: i32 = 12;
     let b: i32 = 10;
 

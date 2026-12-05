@@ -2,7 +2,7 @@
 //@ error: cannot convert between a scalar and a vector
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let w: simd<f32, 4> = numerical_cast::<simd<f32, 4>>(1i32);
     return 0;
 }

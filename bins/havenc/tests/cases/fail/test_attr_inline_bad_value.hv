@@ -4,6 +4,6 @@
 //@ error: expected always or never
 
 @inline(sometimes)
-proc f() i32 { return 1; }
+fn f() -> i32 { return 1; }
 
-proc main() i32 { return f(); }
+fn main() -> i32 { return f(); }

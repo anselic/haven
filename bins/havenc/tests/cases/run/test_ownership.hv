@@ -12,7 +12,7 @@ struct Buf {
     data: *i32,
     tag: i32,
 
-    proc make(n: i32) Buf {
+    fn make(n: i32) -> Buf {
         let p: *i32 = alloc::<i32>(1u64).unwrap();
         *p = n;
         return Buf { data: p, tag: n };
@@ -20,7 +20,7 @@ struct Buf {
 }
 
 extend Buf: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         print("  delete "); println(self.tag);
         dealloc::<i32>(self.data);
     }
@@ -34,31 +34,31 @@ struct Pair {
 }
 
 // a by-value owner is moved into the call, so the callee destroys it.
-proc consume(b: Buf) i32 {
+fn consume(b: Buf) -> i32 {
     print("  consume "); println(b.tag);
     return b.tag;
 }
 
 // a pointer is a borrow: nothing is transferred and nothing is destroyed.
-proc peek(b: *Buf) i32 { return b.tag; }
+fn peek(b: *Buf) -> i32 { return b.tag; }
 
 // the returned value reads the owned parameter, so it has to be computed
 // before that parameter is destroyed.
-proc weigh(b: Buf) i32 { return *b.data + b.tag; }
+fn weigh(b: Buf) -> i32 { return *b.data + b.tag; }
 
 // moved out by the `return`, so this function destroys nothing.
-proc relabel(b: Buf) Buf { return b; }
+fn relabel(b: Buf) -> Buf { return b; }
 
-proc make_pair(n: i32) Pair {
+fn make_pair(n: i32) -> Pair {
     return Pair { left: Buf::make(n), n: n };
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let one: i32 = 1;
 
     print("scope\n");
-    if (one > 0) {
+    if one > 0 {
         let a: Buf = Buf::make(1);
         print("  peek "); println(peek(&a));
     } // 1 dies here, at the end of the block that owns it

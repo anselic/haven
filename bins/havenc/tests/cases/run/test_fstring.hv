@@ -16,11 +16,11 @@ struct Point { x: i32, y: i32 }
 
 // a user type is displayable, and its own impl is written with an f-string.
 extend Point: Display {
-    proc display(*self) String { return f"({self.x}, {self.y})"; }
+    fn display(*self) -> String { return f"({self.x}, {self.y})"; }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let name: str = "haven";
     let n: i32 = 42;
     let ok: bool = true;

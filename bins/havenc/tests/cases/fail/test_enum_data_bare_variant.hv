@@ -3,7 +3,7 @@
 enum Msg { Stop, Note(u8, f32) }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let m: Msg = Msg::Note;
     return 0;
 }

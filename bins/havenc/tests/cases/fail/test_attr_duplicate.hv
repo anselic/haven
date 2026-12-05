@@ -4,6 +4,6 @@
 
 @inline(always)
 @inline(never)
-proc f() i32 { return 0; }
+fn f() -> i32 { return 0; }
 
-proc main() i32 { return f(); }
+fn main() -> i32 { return f(); }

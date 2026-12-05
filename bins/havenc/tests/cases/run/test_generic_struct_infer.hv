@@ -12,7 +12,7 @@ struct Buf<T, const N: u64> { items: [T; N] }
 struct Nest<T> { inner: Pair<T, i32> }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // one parameter per field, bound from the values
     let p = Pair { a: 1i32, b: true };
     println(p.a);       // 1

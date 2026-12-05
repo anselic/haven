@@ -5,7 +5,7 @@
 // out without moving it out of the Vec. All six owners drop automatically.
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // deep-clone a String: `a` is still usable afterwards, and `a`/`b` own
     // separate buffers (each gets its own `delete`).
     let a: String = String::from_str("hello");

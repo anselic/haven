@@ -3,8 +3,8 @@
 trait Left { type Item; }
 trait Right { type Item; }
 
-proc bad<T: Left + Right>(x: T) T::Item {
+fn bad<T: Left + Right>(x: T) -> T::Item {
     return x;
 }
 
-@export proc main() i32 { return 0; }
+@export fn main() -> i32 { return 0; }

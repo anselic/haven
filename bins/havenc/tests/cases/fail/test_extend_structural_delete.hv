@@ -9,10 +9,10 @@
 //@ error: cannot implement `Delete`
 
 extend [T]: Delete {
-    proc delete(*self) {}
+    fn delete(*self) {}
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

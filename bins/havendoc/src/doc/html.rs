@@ -572,8 +572,8 @@ mod tests {
 
     #[test]
     fn highlights_haven_signatures_and_fences() {
-        let signature = code_block("pub proc identity(value: i32) i32");
-        assert!(signature.contains("<span class=\"syntax-keyword\">proc</span>"));
+        let signature = code_block("pub fn identity(value: i32) -> i32");
+        assert!(signature.contains("<span class=\"syntax-keyword\">fn</span>"));
         assert!(signature.contains("<span class=\"syntax-type\">i32</span>"));
 
         let prose =

@@ -8,15 +8,15 @@ import helpers/secret { Secret }
 struct S {
     n: i32,
 
-    proc make() S { return S { n: 1 }; }
+    fn make() -> S { return S { n: 1 }; }
 }
 
 extend S: Secret {
-    proc secret(*self) i32 { return self.n; }
+    fn secret(*self) -> i32 { return self.n; }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let s: S = S::make();
     return s.secret();
 }

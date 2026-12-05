@@ -6,7 +6,7 @@
 import std/math
 
 @export
-proc main() i32 {
-    let f: proc(f32) f32 = math::sqrt::<f32>;
+fn main() -> i32 {
+    let f: fn(f32) -> f32 = math::sqrt::<f32>;
     return 0;
 }

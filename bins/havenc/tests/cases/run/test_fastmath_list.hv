@@ -6,19 +6,19 @@ import std/numeric/f32
 
 @inline(never)
 @fastmath(reassoc, nsz)
-proc safe_sum(buf: [f32], n: u64) f32 {
+fn safe_sum(buf: [f32], n: u64) -> f32 {
     let s = 0.0f32;
     let i = 0u64;
-    while (i < n) {
+    while i < n {
         s = s + buf[i];
         i = i + 1u64;
     }
-    if (s != s) { return -1.0f32; }
+    if s != s { return -1.0f32; }
     return s;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let ones: [f32] = [1.0f32; 64];
     println(safe_sum(ones, 64u64));          // 64
 

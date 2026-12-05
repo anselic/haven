@@ -7,7 +7,7 @@ struct Option<T> { present: bool, value: T }
 struct Box<T> { inner: T }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let n: Box<Option<i32>> = Box::<Option<i32>> {
         inner: Option::<i32> { present: true, value: 8 },
     };

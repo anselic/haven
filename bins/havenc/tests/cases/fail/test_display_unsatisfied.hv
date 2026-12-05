@@ -14,7 +14,7 @@ import std/vec { Vec }
 struct Blob { n: i32 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let v: Vec<Blob> = Vec::<Blob>::new();
     v.push(Blob { n: 1 });
     display_println::<Vec<Blob>>(&v);

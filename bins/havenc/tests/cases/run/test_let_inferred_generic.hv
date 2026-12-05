@@ -9,18 +9,18 @@
 
 struct Pair<T> { a: T, b: T }
 
-proc second_of<T>(p: Pair<T>) T {
+fn second_of<T>(p: Pair<T>) -> T {
     let picked = p.b;
     return picked;
 }
 
-proc identity<T>(x: T) T {
+fn identity<T>(x: T) -> T {
     let echoed = x;
     return echoed;
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let pi = Pair::<i32> { a: 3, b: 4 };
     let pf = Pair::<f64> { a: 1.5, b: 2.25 };
 

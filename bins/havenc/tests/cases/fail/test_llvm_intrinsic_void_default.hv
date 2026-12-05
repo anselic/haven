@@ -3,6 +3,6 @@
 //@ error: llvm.prefetch", p)
 
 @llvm_intrinsic_infer("llvm.prefetch")
-extern prefetch(p: *f32, rw: i32, locality: i32, cache: i32) void with [];
+extern prefetch(p: *f32, rw: i32, locality: i32, cache: i32) -> void with [];
 
-proc main() i32 { return 0; }
+fn main() -> i32 { return 0; }

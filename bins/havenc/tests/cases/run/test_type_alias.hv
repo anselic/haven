@@ -16,7 +16,7 @@ type Frame = [Sample];
 type Buf4<T> = Buf<T, 4>;
 
 // a function type, so a callback's shape can be named once
-type Shaper = proc(Sample) Sample;
+type Shaper = fn(Sample) -> Sample;
 
 struct Buf<T, const N: u64> { data: [T; N] }
 
@@ -26,15 +26,15 @@ struct Env {
 }
 
 // ...in a parameter, and in a return type
-proc scale(e: Env, x: Sample) Sample { return e.level * x; }
+fn scale(e: Env, x: Sample) -> Sample { return e.level * x; }
 
-proc twice(x: Sample) Sample { return x + x; }
-proc run(f: Shaper, x: Sample) Sample { return f(x); }
+fn twice(x: Sample) -> Sample { return x + x; }
+fn run(f: Shaper, x: Sample) -> Sample { return f(x); }
 
-proc total(f: Frame) Sample {
+fn total(f: Frame) -> Sample {
     let acc: Sample = 0.0f32;
     let i: u64 = 0u64;
-    while (i < 3u64) {
+    while i < 3u64 {
         acc = acc + f[i];
         i = i + 1u64;
     }
@@ -44,11 +44,11 @@ proc total(f: Frame) Sample {
 // an `extend` block may target an alias: the methods land on what it expands to,
 // so they are reachable through either spelling.
 extend Buf4<T> {
-    proc third(*self) T { return (*self).data[2u64]; }
+    fn third(*self) -> T { return (*self).data[2u64]; }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(scale(Env { level: 2.0f32 }, 1.25f32));   // 2.5
     println(total([1.0f32, 2.0f32, 3.0f32]));          // 6
 

@@ -2,8 +2,8 @@
 
 trait Value { type Item; }
 
-proc bad<T: Value>(x: T) T::Missing {
+fn bad<T: Value>(x: T) -> T::Missing {
     return x;
 }
 
-@export proc main() i32 { return 0; }
+@export fn main() -> i32 { return 0; }

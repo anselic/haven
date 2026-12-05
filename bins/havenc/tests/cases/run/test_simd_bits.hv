@@ -7,7 +7,7 @@ import std/numeric/f32
 import std/simd { simd_splat, simd_load, simd_store, simd_from_bits }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let xs: [f32] = [1.0f32, 0.5f32, 3.0f32, 1024.0f32, 0.1f32, 7.25f32, 65536.5f32, 0.001f32];
     let x: simd<f32, 8> = simd_load::<f32, 8>(xs, 0u64);
     let bits: simd<u32, 8> = x.to_bits();
@@ -21,11 +21,11 @@ proc main() i32 {
     simd_store::<f32, 8>(mo, 0u64, m);
     let same: i32 = 0;
     let k = 0u64;
-    while (k < 8u64) {
+    while k < 8u64 {
         let b: u32 = xs[k].to_bits();
         let se: u32 = (b >> 23u32) & 0xffu32;
         let sm: f32 = f32::from_bits((b & 0x007fffffu32) | 0x3f800000u32);
-        if (se == eo[k] && sm.to_bits() == mo[k].to_bits()) { same = same + 1; }
+        if se == eo[k] && sm.to_bits() == mo[k].to_bits() { same = same + 1; }
         k = k + 1u64;
     }
     println(same);                                    // 8

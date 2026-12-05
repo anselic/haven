@@ -16,16 +16,16 @@
 //@ exit: 0
 
 trait Show {
-    proc show(*self) str;
+    fn show(*self) -> str;
 }
 
-extend i32: Show { proc show(*self) str { return "i"; } }
-extend bool: Show { proc show(*self) str { return "b"; } }
+extend i32: Show { fn show(*self) -> str { return "i"; } }
+extend bool: Show { fn show(*self) -> str { return "b"; } }
 
 struct Pair<T, U> { a: T, b: U }
 
 extend Pair<T, U>: Show where T: Show, U: Show {
-    proc show(*self) str {
+    fn show(*self) -> str {
         print(self.a.show());
         return self.b.show();
     }
@@ -33,39 +33,39 @@ extend Pair<T, U>: Show where T: Show, U: Show {
 
 // the thing that has to be checked: `render` wants a `Show`, and it is being
 // handed a `Pair` whose conformance depends on a parameter of the caller.
-proc render<T: Show>(x: T) str { return x.show(); }
+fn render<T: Show>(x: T) -> str { return x.show(); }
 
 // one level: `Pair<A, i32>` is a `Show` because `A` is and `i32` is.
-proc wrap<A: Show>(a: A) str {
+fn wrap<A: Show>(a: A) -> str {
     return render::<Pair<A, i32>>(Pair::<A, i32> { a: a, b: 1 });
 }
 
 // two levels, and through a second parameter as well - the recursion has to keep
 // consulting the same scope as it descends.
-proc wrap2<A: Show, B: Show>(a: A, b: B) str {
+fn wrap2<A: Show, B: Show>(a: A, b: B) -> str {
     let inner: Pair<A, B> = Pair::<A, B> { a: a, b: b };
     return render::<Pair<Pair<A, B>, bool>>(
         Pair::<Pair<A, B>, bool> { a: inner, b: true });
 }
 
 // the bound arriving through an `extend`'s own `where` clause, rather than a
-// free proc's parameter list, on a composite built from that block's parameter.
+// free fn's parameter list, on a composite built from that block's parameter.
 struct Boxed<T> { item: T }
 
 extend Boxed<T>: Show where T: Show {
-    proc show(*self) str {
+    fn show(*self) -> str {
         return render::<Pair<T, bool>>(Pair::<T, bool> { a: self.item, b: false });
     }
 }
 
 // a concrete argument still resolves through the impl, not through any scope -
 // the ordinary path must keep working unchanged.
-proc concrete() str {
+fn concrete() -> str {
     return render::<Pair<i32, bool>>(Pair::<i32, bool> { a: 7, b: true });
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(wrap::<bool>(true));                 // b then i
     println(wrap2::<i32, bool>(3, false));       // i, b, then b
     let bx: Boxed<i32> = Boxed::<i32> { item: 5 };

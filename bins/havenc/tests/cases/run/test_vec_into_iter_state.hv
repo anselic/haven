@@ -8,20 +8,20 @@ import std/vec { Vec }
 struct Owner { value: i32 }
 
 extend Owner: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         print("drop "); println(self.value);
     }
 }
 
-proc count<C: IntoIterator>(values: C) u64 {
+fn count<C: IntoIterator>(values: C) -> u64 {
     let count: u64 = 0u64;
-    for (unused in values) {
+    for unused in values {
         count = count + 1u64;
     }
     return count;
 }
 
-proc main() i32 {
+fn main() -> i32 {
     let numbers: Vec<i32> = Vec::<i32>::new();
     numbers.push(10);
     numbers.push(20);
@@ -33,7 +33,7 @@ proc main() i32 {
     values.push(Owner { value: 2 });
     values.push(Owner { value: 3 });
 
-    for (value in values) {
+    for value in values {
         print("first "); println(value.value);
         break;
     }

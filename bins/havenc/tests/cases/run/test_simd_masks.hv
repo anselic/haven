@@ -13,13 +13,13 @@ struct Bank {
     releasing: simd<bool, 4>,   // a mask kept between samples
 }
 
-proc show_i32(v: simd<i32, 4>) {
+fn show_i32(v: simd<i32, 4>) {
     let a: [i32] = [0, 0, 0, 0];
     simd_store::<i32, 4>(a, 0u64, v);
     println(a[0]); println(a[1]); println(a[2]); println(a[3]);
 }
 
-proc tick(b: *Bank, target: simd<f32, 4>) {
+fn tick(b: *Bank, target: simd<f32, 4>) {
     let zero: simd<f32, 4> = simd_splat::<f32, 4>(0.0f32);
     let attacking: simd<bool, 4> = target < b.gr;
     let gr_att: simd<f32, 4> = target + simd_splat::<f32, 4>(0.5f32) * (b.gr - target);
@@ -35,23 +35,23 @@ proc tick(b: *Bank, target: simd<f32, 4>) {
 // the same smoother on one lane, with branches
 struct Lane { gr: f32, hold: f32, releasing: bool }
 
-proc tick_lane(l: *Lane, target: f32) {
+fn tick_lane(l: *Lane, target: f32) {
     let attacking: bool = target < l.gr;
     let gr_att: f32 = target + 0.5f32 * (l.gr - target);
     let free: bool = l.hold <= 0.0f32 && (l.releasing || target - l.gr > 1.0f32);
     let gr_rel: f32 = l.gr;
-    if (free) {
+    if free {
         let up: f32 = l.gr + 0.25f32;
         gr_rel = target;
-        if (up < target) { gr_rel = up; }
+        if up < target { gr_rel = up; }
     }
-    if (attacking) { l.gr = gr_att; } else { l.gr = gr_rel; }
+    if attacking { l.gr = gr_att; } else { l.gr = gr_rel; }
     l.releasing = !attacking && free && l.gr < target;
-    if (attacking) { l.hold = 3.0f32; } else { l.hold = l.hold - 1.0f32; if (l.hold < 0.0f32) { l.hold = 0.0f32; } }
+    if attacking { l.hold = 3.0f32; } else { l.hold = l.hold - 1.0f32; if l.hold < 0.0f32 { l.hold = 0.0f32; } }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let xs: [f32] = [1.0f32, 5.0f32, -2.0f32, 3.0f32];
     let ys: [f32] = [2.0f32, 5.0f32, -3.0f32, 9.0f32];
     let x: simd<f32, 4> = simd_load::<f32, 4>(xs, 0u64);
@@ -84,15 +84,15 @@ proc main() i32 {
                           -2.0f32, -2.0f32, 0.0f32, -5.0f32, 0.0f32, 0.0f32, 0.0f32, -1.5f32];
     let same: i32 = 0;
     let step = 0u64;
-    while (step < 30u64) {
+    while step < 30u64 {
         let t: [f32] = [0.0f32; 4];
         let k = 0u64;
-        while (k < 4u64) { t[k] = targets[(step + k * 3u64) % 16u64]; k = k + 1u64; }
+        while k < 4u64 { t[k] = targets[(step + k * 3u64) % 16u64]; k = k + 1u64; }
         tick(&b, simd_load::<f32, 4>(t, 0u64));
         k = 0u64;
-        while (k < 4u64) {
+        while k < 4u64 {
             tick_lane(&lanes[k], t[k]);
-            if (b.gr[k] == lanes[k].gr && b.hold[k] == lanes[k].hold) { same = same + 1; }
+            if b.gr[k] == lanes[k].gr && b.hold[k] == lanes[k].hold { same = same + 1; }
             k = k + 1u64;
         }
         step = step + 1u64;

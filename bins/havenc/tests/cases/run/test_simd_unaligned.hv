@@ -6,29 +6,29 @@
 import std/simd { simd_splat, simd_load, simd_store, simd_load_ptr, simd_store_ptr }
 
 @inline(never)
-proc twice(buf: [f32], off: u64) void {
+fn twice(buf: [f32], off: u64) -> void {
     let v: simd<f32, 4> = simd_load::<f32, 4>(buf, off);
     simd_store::<f32, 4>(buf, off, v + v);
 }
 
 @inline(never)
-proc add_one_ptr(p: *f64, off: u64) void {
+fn add_one_ptr(p: *f64, off: u64) -> void {
     let v: simd<f64, 2> = simd_load_ptr::<f64, 2>(p, off);
     let one: simd<f64, 2> = simd_splat::<f64, 2>(1.0f64);
     simd_store_ptr::<f64, 2>(p, off, v + one);
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let buf: [f32] = [1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32];
     let i = 0u64;
-    while (i < 5u64) {
+    while i < 5u64 {
         twice(buf, i);
         i = i + 1u64;
     }
     // element k is doubled once per window that covers it
     i = 0u64;
-    while (i < 8u64) {
+    while i < 8u64 {
         println(buf[i]);
         i = i + 1u64;
     }

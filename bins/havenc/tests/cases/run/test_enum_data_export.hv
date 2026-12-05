@@ -13,20 +13,20 @@ enum Msg { Stop, Note(u8, f32) }
 enum Ptrish { A(*i32) }
 
 @export
-proc take(m: Msg) i32 {
-    match (m) {
+fn take(m: Msg) -> i32 {
+    match m {
         Msg::Note(a, b) -> { return numerical_cast::<i32>(a) + numerical_cast::<i32>(b); }
         Msg::Stop -> { return -1; }
     }
 }
 
 @export
-proc make(v: u8, f: f32) Msg {
+fn make(v: u8, f: f32) -> Msg {
     return Msg::Note(v, f);
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // sizeof::<Ptrish>(): tag (i32, 4/4) padded up to the pointer's 8-byte
     // alignment, then the 8-byte pointer payload - 16, not the 12 a naive
     // `[8 x i8]` byte-blob placement would give.

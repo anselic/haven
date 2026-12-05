@@ -52,29 +52,29 @@ fn function_body<'a>(ir: &'a str, name: &str) -> &'a str {
 
 const BINDINGS: &str = r#"
 @llvm_intrinsic_infer("llvm.sqrt")
-extern vsqrt<T>(x: T) T with [];
+extern vsqrt<T>(x: T) -> T with [];
 
 @llvm_intrinsic_infer("llvm.fptosi.sat", return, x)
-extern sat<R, T>(x: T) R with [];
+extern sat<R, T>(x: T) -> R with [];
 
 @llvm_intrinsic_infer("llvm.vector.reduce.fadd", v)
-extern reduce_fadd<T, const N: u64>(acc: T, v: simd<T, N>) T with [];
+extern reduce_fadd<T, const N: u64>(acc: T, v: simd<T, N>) -> T with [];
 
 @llvm_intrinsic_infer("llvm.ctpop")
-extern popcount<T>(x: T) T with [];
+extern popcount<T>(x: T) -> T with [];
 
 @llvm_intrinsic_exact("llvm.fma.f64")
-extern fma64(a: f64, b: f64, c: f64) f64 with [];
+extern fma64(a: f64, b: f64, c: f64) -> f64 with [];
 
 @llvm_intrinsic_infer("llvm.prefetch", p)
-extern prefetch(p: *f32, rw: i32, locality: i32, cache: i32) void with [];
+extern prefetch(p: *f32, rw: i32, locality: i32, cache: i32) with [];
 
 @llvm_intrinsic_infer("llvm.cos")
-extern never_called<T>(x: T) T with [];
+extern never_called<T>(x: T) -> T with [];
 "#;
 
 fn bindings_program(body: &str) -> String {
-    format!("{BINDINGS}\nproc main() i32 {{\n{body}\n    return 0;\n}}\n")
+    format!("{BINDINGS}\nfn main() -> i32 {{\n{body}\n    return 0;\n}}\n")
 }
 
 #[test]
@@ -159,14 +159,14 @@ fn float_intrinsic_calls_carry_the_callers_fastmath_flags() {
     let dir = tempfile::tempdir().unwrap();
     let source = format!("{BINDINGS}
 @fastmath(reassoc, nsz, afn)
-proc flagged(v: simd<f32, 4>) f32 {{ return reduce_fadd::<f32, 4>(0.0f32, vsqrt(v)); }}
+fn flagged(v: simd<f32, 4>) -> f32 {{ return reduce_fadd::<f32, 4>(0.0f32, vsqrt(v)); }}
 
 @fastmath(fast)
-proc count(x: i64) i64 {{ return popcount(x); }}
+fn count(x: i64) -> i64 {{ return popcount(x); }}
 
-proc plain(v: simd<f32, 4>) f32 {{ return reduce_fadd::<f32, 4>(0.0f32, vsqrt(v)); }}
+fn plain(v: simd<f32, 4>) -> f32 {{ return reduce_fadd::<f32, 4>(0.0f32, vsqrt(v)); }}
 
-proc main() i32 {{
+fn main() -> i32 {{
     let v: simd<f32, 4> = __simd_splat::<f32, 4>(4.0f32);
     let a: f32 = flagged(v) + plain(v);
     let b: i64 = count(7i64);
@@ -192,15 +192,15 @@ fn a_sqrt_loop_vectorizes_through_the_intrinsic() {
     let dir = tempfile::tempdir().unwrap();
     let source = format!("{BINDINGS}
 @inline(never)
-proc roots(buf: *f32, n: u64) void {{
+fn roots(buf: *f32, n: u64) {{
     let i: u64 = 0u64;
-    while (i < n) {{
+    while i < n {{
         buf[i] = vsqrt(buf[i]);
         i = i + 1u64;
     }}
 }}
 
-proc main() i32 {{
+fn main() -> i32 {{
     let buf: [f32; 64] = [4.0f32; 64];
     roots(&buf[0], 64u64);
     return 0;
@@ -219,9 +219,9 @@ fn a_binding_in_a_library_is_instantiated_by_its_consumer() {
     let lib = tempfile::tempdir().unwrap();
     std::fs::write(lib.path().join("lib.hv"), r#"
 @llvm_intrinsic_infer("llvm.sqrt")
-extern llvm_sqrt<T>(x: T) T with [];
+extern llvm_sqrt<T>(x: T) -> T with [];
 
-pub proc root<T>(x: T) T without Alloc { return llvm_sqrt(x); }
+pub fn root<T>(x: T) -> T without Alloc { return llvm_sqrt(x); }
 "#).unwrap();
     let meta = lib.path().join("dspmath.hvmeta");
     let o = common::havenc_cmd()
@@ -235,10 +235,10 @@ pub proc root<T>(x: T) T without Alloc { return llvm_sqrt(x); }
 import dspmath { root }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: f32 = root(16.0f32);
     let b: f64 = root(81.0f64);
-    if (a == 4.0f32 && b == 9.0f64) { return 0; }
+    if a == 4.0f32 && b == 9.0f64 { return 0; }
     return 1;
 }
 "#).unwrap();
@@ -283,12 +283,12 @@ fn std_math_calls_take_the_callers_fastmath_flags() {
 import std/math
 
 @fastmath(afn, nsz)
-proc fast(x: f32) f32 { return math::sin(x) + math::max(x, 0.0f32); }
+fn fast(x: f32) -> f32 { return math::sin(x) + math::max(x, 0.0f32); }
 
-proc exact(x: f32) f32 { return math::sin(x); }
+fn exact(x: f32) -> f32 { return math::sin(x); }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(fast(0.5f32) + exact(0.5f32));
     return 0;
 }
@@ -311,16 +311,16 @@ fn a_std_math_loop_vectorizes() {
 import std/math
 
 @inline(never)
-proc process(buf: *f32, n: u64) void {
+fn process(buf: *f32, n: u64) {
     let i: u64 = 0u64;
-    while (i < n) {
+    while i < n {
         buf[i] = math::sqrt(math::abs(buf[i]));
         i = i + 1u64;
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let buf: [f32; 64] = [-4.0f32; 64];
     process(&buf[0], 64u64);
     println(buf[63]);

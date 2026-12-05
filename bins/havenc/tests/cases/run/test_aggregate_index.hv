@@ -16,10 +16,10 @@ import std/alloc { realloc, dealloc }
 // wider than a pointer, so a word-sized stride would overlap elements
 struct V3 { x: i32, y: i32, z: i32 }
 
-proc sum(v: V3) i32 { return v.x + v.y + v.z; }
+fn sum(v: V3) -> i32 { return v.x + v.y + v.z; }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // --- stack array of structs
     let arr: [V3; 3] = [
         V3 { x: 1, y: 2, z: 3 },
@@ -56,7 +56,7 @@ proc main() i32 {
     // --- a raw heap buffer: inline elements, same as the stack ones
     let buf: *V3 = realloc::<V3>(null::<*V3>(), 4u64).unwrap();
     let i: u64 = 0u64;
-    while (i < 4u64) {
+    while i < 4u64 {
         let n: i32 = numerical_cast::<i32>(i);
         buf[i] = V3 { x: n, y: n * 10, z: n * 100 };
         i = i + 1u64;

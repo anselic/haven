@@ -8,7 +8,7 @@ struct p_i32 { a: i32, b: i32 }
 struct Wrap<T> { inner: T }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let x: i32 = 5;
     let w1: Wrap<*i32> = Wrap::<*i32> { inner: &x };
     println(*w1.inner);                // 5

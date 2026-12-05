@@ -1,12 +1,12 @@
-// item visibility is item-level and default-private. a proc without `pub` is
+// item visibility is item-level and default-private. a fn without `pub` is
 // module-private, but a module always sees all of its *own* items, so calling a
 // private helper from within the same file is fine. (cross-module privacy is
 // exercised by the fail/ cases.)
 
-proc dbl(x: i32) i32 { return x + x; }   // no `pub`: private to this module
+fn dbl(x: i32) -> i32 { return x + x; }   // no `pub`: private to this module
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(dbl(21)); // 42
     return 0;
 }

@@ -6,4 +6,4 @@
 import helpers/reexport_mid { base_only }
 
 @export
-proc main() i32 { return base_only(); }
+fn main() -> i32 { return base_only(); }

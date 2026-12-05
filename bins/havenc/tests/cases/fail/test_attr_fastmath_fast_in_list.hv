@@ -2,6 +2,6 @@
 //@ error: `fast` already turns on every fast-math flag
 
 @fastmath(fast, nsz)
-proc sum(a: f32, b: f32) f32 { return a + b; }
+fn sum(a: f32, b: f32) -> f32 { return a + b; }
 
-proc main() i32 { return 0; }
+fn main() -> i32 { return 0; }

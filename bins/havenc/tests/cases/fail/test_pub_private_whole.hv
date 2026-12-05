@@ -7,7 +7,7 @@
 import std/alloc
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let p: *void = alloc::rt_alloc(8u64);
     return 0;
 }

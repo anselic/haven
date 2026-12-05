@@ -1,1 +1,1 @@
-pub extern effect_probe() i32 with [];
+pub extern effect_probe() -> i32 with [];

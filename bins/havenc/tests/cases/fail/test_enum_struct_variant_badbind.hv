@@ -3,9 +3,9 @@
 enum Msg { Stop, Cc { id: u32, val: i32 } }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let m: Msg = Msg::Cc { id: 5u32, val: 10 };
-    match (m) {
+    match m {
         Msg::Cc { id, nope } -> { return numerical_cast::<i32>(id); }
         Msg::Stop            -> { return 0; }
     }

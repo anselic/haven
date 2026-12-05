@@ -4,4 +4,4 @@
 enum E { A, B }
 
 @export
-proc main() i32 { return 0; }
+fn main() -> i32 { return 0; }

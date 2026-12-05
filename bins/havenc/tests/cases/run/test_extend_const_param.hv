@@ -15,24 +15,24 @@ struct Buf<T, const N: u64> {
     data: [T; N],
 
     // an inherent method sees the same parameters an out-of-line block infers.
-    proc capacity(*self) u64 { return N; }
+    fn capacity(*self) -> u64 { return N; }
 }
 
 extend Buf<T, N> {
-    proc count(*self) u64 { return N; }
+    fn count(*self) -> u64 { return N; }
     // the const param in arithmetic, and indexing derived from it
-    proc last(*self) T { return (*self).data[N - 1u64]; }
-    proc half(*self) u64 { return N / 2u64; }
+    fn last(*self) -> T { return (*self).data[N - 1u64]; }
+    fn half(*self) -> u64 { return N / 2u64; }
 }
 
-// a plain generic proc forwarding a const param into a struct type - the same
+// a plain generic fn forwarding a const param into a struct type - the same
 // symbolic forwarding, reached from a written binder rather than an `extend`.
-proc first_of<T, const N: u64>(b: *Buf<T, N>) T {
+fn first_of<T, const N: u64>(b: *Buf<T, N>) -> T {
     return (*b).data[0u64];
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let b: Buf<i32, 4> = Buf::<i32, 4> { data: [10, 20, 30, 40] };
     println(b.capacity());  // 4
     println(b.count());     // 4

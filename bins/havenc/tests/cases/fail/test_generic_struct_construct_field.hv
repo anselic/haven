@@ -6,7 +6,7 @@
 struct Option<T> { present: bool, value: T }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let o: bool = Option::<i32> { present: true, value: 3.0f32 }.present;
     return 0;
 }

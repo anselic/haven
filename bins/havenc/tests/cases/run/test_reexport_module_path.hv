@@ -10,9 +10,9 @@ import facade/bridge/thing
 import facade2/thing { double }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let t: Thing = Thing::new(7);
-    if (t.value() == 7 && double(4) == 8 && area(2, 3) == 6
-        && thing::double(5) == 10) { return 0; }
+    if t.value() == 7 && double(4) == 8 && area(2, 3) == 6
+        && thing::double(5) == 10 { return 0; }
     return 1;
 }

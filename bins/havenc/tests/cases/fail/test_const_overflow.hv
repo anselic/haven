@@ -11,6 +11,6 @@ pub const NEG: i8 = -(-127i8 - 1i8);
 pub const DIV: i8 = (-127i8 - 1i8) / -1i8;
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

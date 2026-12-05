@@ -8,12 +8,12 @@
 import helpers/alias_lib { Amp, Level, Sample }
 import helpers/alias_lib
 
-proc apply(a: *Amp, x: Level) Sample {
+fn apply(a: *Amp, x: Level) -> Sample {
     return (*a).tick(x);
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Amp = Amp { g: 3.0f32 };
     println(apply(&a, 2.0f32));       // 6
 

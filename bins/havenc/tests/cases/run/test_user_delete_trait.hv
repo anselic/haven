@@ -12,7 +12,7 @@
 // `fail/test_delete_explicit.hv`. One `explicit` in the output, not two.
 
 trait Delete {
-    proc delete(*self);
+    fn delete(*self);
 }
 
 struct Token {
@@ -20,13 +20,13 @@ struct Token {
 }
 
 extend Token: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         println("explicit");
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let t: Token = Token { id: 7 };
     t.delete();
     println(t.id);

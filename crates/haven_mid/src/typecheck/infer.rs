@@ -83,7 +83,7 @@ fn method_signature<'a>(
     // function declares past the impl's own list.
     let own = &sig.generics[sig.generics.len().min(m.generics.len())..];
 
-    // no turbofish: infer them from the value arguments, like a free proc. The
+    // no turbofish: infer them from the value arguments, like a free fn. The
     // impl's parameters are already known from the receiver, so substitute them
     // first and leave only the method's own free. An arity mismatch is left for
     // the caller's check, which reports it better than a failed inference would.
@@ -724,12 +724,12 @@ fn intrinsic_as_value(span: Span, name: &str) -> Error {
     let name = source_name(name);
     Error::new(span, format!("`{name}` is bound to an LLVM intrinsic and cannot be used as a value"))
         .with_label(span, "an intrinsic has no address")
-        .with_note(format!("call it directly, or wrap the call in a proc: \
-            `proc f(x: f32) f32 {{ return {name}(x); }}`"))
+        .with_note(format!("call it directly, or wrap the call in a fn: \
+            `fn f(x: f32) -> f32 {{ return {name}(x); }}`"))
 }
 
 /// The name an intrinsic extern was declared with. It is namespaced like a
-/// proc (`core.math$sqrt`) so it cannot take a C extern's symbol; a message
+/// fn (`core.math$sqrt`) -> so it cannot take a C extern's symbol; a message
 /// that suggests code to write wants the name that code would use.
 fn source_name(symbol: &str) -> &str {
     symbol.rsplit('$').next().unwrap_or(symbol)
@@ -960,6 +960,59 @@ fn check_enum_unit_path<'a>(
     Ok(Type::Named { def: ename, args: resolved_args })
 }
 
+/// The name of a `.Variant` shorthand and the id of the node carrying it, if
+/// `expr` is one: `.V`, `.V(args)` or `.V { fields }`.
+fn shorthand_ctor<'e, 'a>(expr: &'e Expr<'a>) -> Option<(&'e NameRef<'a>, usize)> {
+    match &expr.value {
+        ExprNode::Path(name) if name.def == DefId::INFERRED => Some((name, expr.id)),
+        ExprNode::Struct { name, .. } if name.def == DefId::INFERRED => Some((name, expr.id)),
+        ExprNode::Call { func, .. } => match &func.value {
+            ExprNode::Path(name) if name.def == DefId::INFERRED => Some((name, func.id)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A `.Variant` shorthand in a position that expects `expected`: the enum is
+/// read off the expected type, recorded for monomorphization, and the
+/// constructor is then checked exactly as if it had been written in full.
+fn check_shorthand_ctor<'a>(
+    cx: &mut Context<'a>,
+    expected: &Type<'a>,
+    expr: &Expr<'a>,
+    name: &NameRef<'a>,
+    name_id: usize,
+) -> Result<Type<'a>, Error> {
+    let span = expr.span;
+    let variant = name.variant();
+    let expected = cx.normalize_type(expected).map_err(|msg| Error::new(span, msg))?;
+    let (want, hint) = match &expected {
+        Type::Named { def, args } if cx.enums.contains_key(def) => (*def, args),
+        other => return Err(Error::new(span, format!(
+            "`.{}` is an enum variant, but a value of type `{}` is expected here",
+            variant, cx.show(other)))),
+    };
+    let full = NameRef { def: want, path: name.path.clone() };
+    if !cx.enums[&want].variants.contains_key(variant) {
+        return Err(Error::new(span, format!(
+            "enum '{}' has no variant '{}'", cx.name_of(want), variant)));
+    }
+    cx.variant_enums.insert(name_id, want);
+    let hint = cx.generic_enums.contains_key(&want).then_some(hint.as_slice());
+    match &expr.value {
+        ExprNode::Call { type_args, args, .. } => {
+            let payload_tys = enum_variant_ctor(cx, &full).map(|(_, tys)| tys).unwrap_or_default();
+            check_enum_call_ctor(cx, expr, &full, want, &payload_tys, type_args, args, hint, &span)
+        }
+        ExprNode::Struct { type_args, fields, .. } => {
+            let (_, vkey) = split_enum_variant(cx, &full).expect("variant checked above");
+            check_enum_struct_ctor(cx, expr, &full, want, vkey, type_args, fields, hint, &span)
+        }
+        _ => check_enum_unit_path(cx, expr, &full, want, hint, &span),
+    }
+}
+
 /// A generic enum's constructor, written without a turbofish, in a position
 /// that expects that very enum: the expected type's arguments are the
 /// constructor's, so `Option::None` under `let x: Option<i32>` is
@@ -1106,6 +1159,10 @@ pub(crate) fn check_expr<'a>(
             }
         },
 
+        // `.Variant`: the enum is whatever this position expects.
+        _ if let Some((name, name_id)) = shorthand_ctor(expr) =>
+            check_shorthand_ctor(cx, expected, expr, name, name_id)?,
+
         // a generic enum's constructor in a position that already knows which
         // instance it wants takes its type arguments from there, which is what
         // lets `let x: Option<i32> = Option::None;` say nothing twice. Anything
@@ -1153,6 +1210,15 @@ pub(crate) fn infer<'a>(
     let metadata = expr;
     let value = &metadata.value;
     let span = metadata.span;
+
+    // a `.Variant` shorthand only means something where a type is expected;
+    // reaching here means nothing said which enum it belongs to.
+    if let Some((name, _)) = shorthand_ctor(expr) {
+        return Err(Error::new(span, format!(
+            "cannot tell which enum `.{}` belongs to here", name.variant()))
+            .with_note(format!(
+                "write the enum out, `Enum::{}`, or give the expression a type", name.variant())));
+    }
 
     let ty = match value {
         ExprNode::Bool(_)    => Type::Bool,
@@ -1258,7 +1324,7 @@ pub(crate) fn infer<'a>(
         },
 
         // `[value; N]` -> `[T; N]`, where `T` is the element's own type. `N` is
-        // either a literal or a const generic parameter of the enclosing proc;
+        // either a literal or a const generic parameter of the enclosing fn;
         // an identifier that names neither is caught here rather than surviving
         // to monomorphization as an unresolvable length.
         ExprNode::Repeat { value, count } => {
@@ -1267,7 +1333,7 @@ pub(crate) fn infer<'a>(
                     return Err(Error::new(span, format!(
                         "unknown const parameter '{}' as a repeat count", n))
                         .with_note("a repeat count must be an integer literal or a \
-                                    `const` generic parameter of the enclosing proc"));
+                                    `const` generic parameter of the enclosing fn"));
                 }
             if let ConstVal::Lit(0) = count {
                 return Err(Error::new(span, "a repeat count must be at least 1")
@@ -1634,7 +1700,7 @@ pub(crate) fn infer<'a>(
                 if let Some(((target, params, return_type), inferred)) = resolved {
                     // a call with its method generics inferred keeps an empty
                     // turbofish on the node; record them for mono, the same
-                    // channel a bare generic free-proc call uses.
+                    // channel a bare generic free-fn call uses.
                     if let Some(targs) = inferred {
                         cx.inferred_type_args.insert(metadata.id, targs);
                     }
@@ -2101,12 +2167,12 @@ pub(crate) fn check_stmt<'a>(
             check_expr(cx, return_ty, expr)?;
         },
 
-        // `return;` carries nothing out, so it only means anything in a proc that
+        // `return;` carries nothing out, so it only means anything in a fn that
         // returns nothing. Anywhere else the value the caller is owed is missing.
         StmtNode::Return(None) => {
             if *return_ty != Type::Void {
                 return Err(Error::new(stmt.span,
-                    format!("this proc returns '{}', so `return` needs a value", return_ty))
+                    format!("this fn returns '{}', so `return` needs a value", return_ty))
                     .with_label(stmt.span, "expected `return <value>;`"));
             }
         },

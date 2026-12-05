@@ -4,7 +4,7 @@
 // single high bit, a full word and a 32/64-bit boundary.
 import std/numeric
 
-proc show(x: u64) void {
+fn show(x: u64) -> void {
     println(x.count_ones());
     println(x.leading_zeros());
     println(x.trailing_zeros());
@@ -32,7 +32,7 @@ proc show(x: u64) void {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     show(0u64); show(1u64); show(2u64); show(255u64); show(1024u64);
     show(1023u64); show(0x8000000000000000u64); show(0xffffffffffffffffu64);
     show(0x123456789abcdef0u64); show(4294967296u64); show(3u64); show(0x80000000u64);

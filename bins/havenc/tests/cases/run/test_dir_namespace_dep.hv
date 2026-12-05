@@ -10,11 +10,11 @@
 import geom/shapes
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // walk the `shapes/` namespace to a free function of `rect`, then to an
     // associated function of a type one level deeper still.
     let r: shapes::rect::Rect = shapes::rect::unit();
     let c: shapes::circle::Circle = shapes::circle::Circle::make(2.0f64);
-    if (r.area() == 1 && c.diameter() == 4.0f64) { return 0; }
+    if r.area() == 1 && c.diameter() == 4.0f64 { return 0; }
     return 1;
 }

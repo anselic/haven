@@ -19,7 +19,7 @@ struct Pair<K, V> {
 struct Vec2 { x: f32, y: f32 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // no generic struct is instantiated here; the templates above are dropped.
     let v: Vec2 = Vec2 { x: 3.0f32, y: 4.0f32 };
     println(v.x); // 3.0

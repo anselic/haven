@@ -9,28 +9,28 @@
 //@ error: type `Pair<A, i32>` does not implement trait `Show`
 
 trait Show {
-    proc show(*self) str;
+    fn show(*self) -> str;
 }
 
-extend i32: Show { proc show(*self) str { return "i"; } }
+extend i32: Show { fn show(*self) -> str { return "i"; } }
 
 struct Pair<T, U> { a: T, b: U }
 
 extend Pair<T, U>: Show where T: Show, U: Show {
-    proc show(*self) str {
+    fn show(*self) -> str {
         print(self.a.show());
         return self.b.show();
     }
 }
 
-proc render<T: Show>(x: T) str { return x.show(); }
+fn render<T: Show>(x: T) -> str { return x.show(); }
 
-proc wrap<A>(a: A) str {
+fn wrap<A>(a: A) -> str {
     return render::<Pair<A, i32>>(Pair::<A, i32> { a: a, b: 1 });
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(wrap::<i32>(3));
     return 0;
 }

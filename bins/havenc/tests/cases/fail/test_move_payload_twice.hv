@@ -9,11 +9,11 @@ import std/alloc { dealloc }
 enum Maybe<T> { Nothing, Just(T) }
 
 struct Owner { cell: *i32 }
-extend Owner: Delete { proc delete(*self) { dealloc::<i32>((*self).cell); } }
+extend Owner: Delete { fn delete(*self) { dealloc::<i32>((*self).cell); } }
 
 extend Maybe<T> {
-    proc bad(self) T {
-        match (self) {
+    fn bad(self) -> T {
+        match self {
             Maybe::Just(v) -> {
                 let a: T = v;   // move the payload out
                 let b: T = v;   // ERROR: v's value is already gone
@@ -25,7 +25,7 @@ extend Maybe<T> {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let o: Maybe<Owner> = Maybe::Nothing::<Owner>();
     let x: Owner = o.bad();
     return 0;

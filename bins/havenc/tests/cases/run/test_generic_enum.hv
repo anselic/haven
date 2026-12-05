@@ -9,15 +9,15 @@
 enum Option<T> { None, Some(T) }
 enum Result<T, E> { Ok(T), Err(E) }
 
-proc unwrap_or(o: Option<i32>, default: i32) i32 {
-    match (o) {
+fn unwrap_or(o: Option<i32>, default: i32) -> i32 {
+    match o {
         Option::Some(v) -> { return v; }
         Option::None -> { return default; }
     }
 }
 
-proc describe(r: Result<i32, i32>) i32 {
-    match (r) {
+fn describe(r: Result<i32, i32>) -> i32 {
+    match r {
         Result::Ok(v) -> { return v; }
         Result::Err(e) -> { return 0 - e; }
     }
@@ -27,15 +27,15 @@ proc describe(r: Result<i32, i32>) i32 {
 // substituting the enum's own `Param` payload type with the caller's bound `T`,
 // and resolving the match pattern's qualifier against the monomorphized instance
 // name (`Option$i32`/`Option$f32`), not the pattern's own unmangled text.
-proc pick<T>(o: Option<T>, default: T) T {
-    match (o) {
+fn pick<T>(o: Option<T>, default: T) -> T {
+    match o {
         Option::Some(v) -> { return v; }
         Option::None -> { return default; }
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Option<i32> = Option::Some::<i32>(42);
     let b: Option<i32> = Option::None::<i32>();
     println(unwrap_or(a, -1)); // 42
@@ -56,9 +56,9 @@ proc main() i32 {
 
     // nesting one instance inside another.
     let nested: Option<Option<i32>> = Option::Some::<Option<i32>>(Option::Some::<i32>(99));
-    match (nested) {
+    match nested {
         Option::Some(inner) -> {
-            match (inner) {
+            match inner {
                 Option::Some(v) -> { println(v); } // 99
                 Option::None -> { println(-1); }
             }

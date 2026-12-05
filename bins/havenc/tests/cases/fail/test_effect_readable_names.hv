@@ -7,13 +7,13 @@
 struct Pool { items: Vec<i32> }
 
 extend Pool {
-    proc fill(*self) without Alloc {
+    fn fill(*self) without Alloc {
         self.items.push(1);
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let p = Pool { items: Vec::<i32>::new() };
     p.fill();
     return 0;

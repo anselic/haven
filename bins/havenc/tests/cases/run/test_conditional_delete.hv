@@ -19,17 +19,17 @@ import std/vec { Vec }
 struct Res { id: i32 }
 
 extend Res: Delete {
-    proc delete(*self) { print("drop res "); println(self.id); }
+    fn delete(*self) { print("drop res "); println(self.id); }
 }
 
 struct Holder<T> { item: T, tag: i32 }
 
 extend Holder<T>: Delete where T: Delete {
-    proc delete(*self) { print("drop holder "); println(self.tag); }
+    fn delete(*self) { print("drop holder "); println(self.tag); }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // the clause does not hold at `i32`, so this instance has no destructor and
     // stays `Copy` - the copy below would be a move error if it were covered.
     let plain: Holder<i32> = Holder::<i32> { item: 7, tag: 1 };

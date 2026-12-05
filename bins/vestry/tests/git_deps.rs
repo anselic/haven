@@ -36,7 +36,7 @@ fn make_lib_repo(dir: &Path) -> (String, String) {
             "[project]\nname = \"example_lib\"\nversion = \"0.1.0\"\nkind = [\"lib\"]\n"),
         ("src/lib.hv",
             "import std/math { square }\n\
-             pub proc sumsq(a: i32, b: i32) i32 {\n\
+             pub fn sumsq(a: i32, b: i32) -> i32 {\n\
              \x20   return numerical_cast::<i32>(square(numerical_cast::<f64>(a)) \
              + square(numerical_cast::<f64>(b)));\n\
              }\n"),
@@ -61,7 +61,7 @@ fn make_app(dir: &Path, dep_line: &str) {
              [dependencies]\nexample_lib = {dep_line}\n")),
         ("src/main.hv",
             "import example_lib { sumsq }\n\
-             proc main() i32 {\n\
+             fn main() -> i32 {\n\
              \x20   println(sumsq(5, 3));\n\
              \x20   return 0;\n\
              }\n"),

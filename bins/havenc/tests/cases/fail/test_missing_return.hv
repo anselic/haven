@@ -3,13 +3,13 @@
 // its body, so this function doesn't return on all paths.
 //@ error: not all paths return a value
 
-proc maybe(cond: bool) i32 {
-    if (cond) {
+fn maybe(cond: bool) -> i32 {
+    if cond {
         return 1;
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return maybe(true);
 }

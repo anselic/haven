@@ -3,7 +3,7 @@
 //@ error: does not fit in u8
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let mask: u8 = 0x100u8;
     return 0;
 }

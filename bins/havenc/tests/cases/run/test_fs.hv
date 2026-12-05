@@ -9,41 +9,41 @@ import std/result { Result }
 import std/string { String }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let path: str = "hv_fs_probe.tmp";
     let dst:  str = "hv_fs_probe_copy.tmp";
     let dir:  str = "hv_fs_probe_dir";
 
     let content: String = String::from_str("fs probe payload");
 
-    match (fs::write(path, &content)) {
+    match fs::write(path, &content) {
         Result::Ok(n)  -> { print("wrote "); println(numerical_cast::<i32>(n)); }
         Result::Err(e) -> { print("write err: "); println(e.message()); }
     }
 
-    if (fs::exists(path)) { println("exists"); } else { println("missing"); }
+    if fs::exists(path) { println("exists"); } else { println("missing"); }
 
-    match (fs::read(path)) {
+    match fs::read(path) {
         Result::Ok(s)  -> {
             print("read "); println(numerical_cast::<i32>(s.len()));
-            if (s.eq(&content)) { println("match"); } else { println("differ"); }
+            if s.eq(&content) { println("match"); } else { println("differ"); }
         }
         Result::Err(e) -> { print("read err: "); println(e.message()); }
     }
 
-    match (fs::copy(path, dst)) {
+    match fs::copy(path, dst) {
         Result::Ok(n)  -> { print("copied "); println(numerical_cast::<i32>(n)); }
         Result::Err(e) -> { print("copy err: "); println(e.message()); }
     }
 
-    match (fs::mkdir(dir)) {
+    match fs::mkdir(dir) {
         Result::Ok(_)  -> { println("mkdir"); }
         Result::Err(e) -> { print("mkdir err: "); println(e.message()); }
     }
-    if (fs::is_dir(dir)) { println("isdir"); } else { println("notdir"); }
+    if fs::is_dir(dir) { println("isdir"); } else { println("notdir"); }
 
     // reading a path that does not exist surfaces as Err, not a crash.
-    match (fs::read("hv_fs_does_not_exist.tmp")) {
+    match fs::read("hv_fs_does_not_exist.tmp") {
         Result::Ok(_)  -> { println("unexpected ok"); }
         Result::Err(_) -> { println("read missing -> err"); }
     }
@@ -53,7 +53,7 @@ proc main() i32 {
     fs::remove(dst);
     fs::remove(dir);
 
-    if (fs::exists(path)) { println("leftover"); } else { println("cleaned"); }
+    if fs::exists(path) { println("leftover"); } else { println("cleaned"); }
 
     return 0;
 }

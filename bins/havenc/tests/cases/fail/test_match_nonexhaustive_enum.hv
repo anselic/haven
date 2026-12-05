@@ -2,9 +2,9 @@
 enum S { A, B, C }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let s: S = S::A;
-    match (s) {
+    match s {
         S::A -> { return 1; }
         S::B -> { return 2; }
     }

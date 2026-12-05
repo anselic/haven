@@ -5,7 +5,7 @@ import std/fs
 import std/string { String }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let plain: String = fs::join("dist", "VERSION");
     println(plain.as_str());                        // dist/VERSION
 

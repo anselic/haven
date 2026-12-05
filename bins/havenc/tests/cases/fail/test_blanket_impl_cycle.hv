@@ -8,9 +8,9 @@ trait B {}
 extend I: A where I: B {}
 extend I: B where I: A {}
 
-proc needs_a<T: A>(value: T) void {}
+fn needs_a<T: A>(value: T) -> void {}
 
-proc main() i32 {
+fn main() -> i32 {
     needs_a::<i32>(1);
     return 0;
 }

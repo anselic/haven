@@ -15,62 +15,60 @@ pub enum Option<T> {
     Some(T),
 
     /// Whether the `Option` holds a value. Borrows, so the `Option` is untouched.
-    pub proc is_some(*self) bool {
-        match (*self) {
-            Option::Some(_) -> { return true; }
-            Option::None    -> { return false; }
+    pub fn is_some(*self) -> bool {
+        match *self {
+            .Some(_) -> { return true; }
+            .None    -> { return false; }
         }
     }
 
     /// Whether the `Option` is empty. Borrows, so the `Option` is untouched.
-    pub proc is_none(*self) bool {
-        return !self.is_some();
-    }
+    pub fn is_none(*self) -> bool = !self.is_some();
 
     /// The contained value, consuming the `Option`. Aborts if it is `None`, so
     /// only call it where `None` is impossible (or guard with `is_some` first).
-    pub proc unwrap(self) T {
-        match (self) {
-            Option::Some(v) -> { return v; }
-            Option::None    -> { abort("called `unwrap` on a `None` value"); }
+    pub fn unwrap(self) -> T {
+        match self {
+            .Some(v) -> { return v; }
+            .None    -> { abort("called `unwrap` on a `None` value"); }
         }
     }
 
     /// The contained value, consuming the `Option`. Aborts with `msg` if it is
     /// `None` - like `unwrap`, but with a message that says what was expected.
-    pub proc expect(self, msg: str) T {
-        match (self) {
-            Option::Some(v) -> { return v; }
-            Option::None    -> { abort(msg); }
+    pub fn expect(self, msg: str) -> T {
+        match self {
+            .Some(v) -> { return v; }
+            .None    -> { abort(msg); }
         }
     }
 
     /// The contained value, or `default` when the `Option` is empty. Consumes the
     /// `Option` and, on the `Some` path, destroys the unused `default`.
-    pub proc unwrap_or(self, default: T) T {
-        match (self) {
-            Option::Some(v) -> { return v; }
-            Option::None    -> { return default; }
+    pub fn unwrap_or(self, default: T) -> T {
+        match self {
+            .Some(v) -> { return v; }
+            .None    -> { return default; }
         }
     }
 
     /// Map `Some(v)` to `Some(f(v))` and `None` to `None`, consuming the `Option`
     /// and moving the value into `f`. `U` is the method's own parameter (the
     /// receiver fixes `T`), so write it as a turbofish: `o.map::<U>(f)`.
-    pub proc map<U>(self, f: proc(T) U) Option<U> {
-        match (self) {
-            Option::Some(v) -> { return Option::Some(f(v)); }
-            Option::None    -> { return Option::None; }
+    pub fn map<U>(self, f: fn(T) -> U) -> Option<U> {
+        match self {
+            .Some(v) -> { return .Some(f(v)); }
+            .None    -> { return .None; }
         }
     }
 
     /// Chain another fallible step: `Some(v)` becomes `f(v)` (itself an `Option`)
     /// and `None` stays `None`. Consumes the `Option` and moves the value into
     /// `f`. Written with a turbofish like `map`: `o.and_then::<U>(f)`.
-    pub proc and_then<U>(self, f: proc(T) Option<U>) Option<U> {
-        match (self) {
-            Option::Some(v) -> { return f(v); }
-            Option::None    -> { return Option::None; }
+    pub fn and_then<U>(self, f: fn(T) -> Option<U>) -> Option<U> {
+        match self {
+            .Some(v) -> { return f(v); }
+            .None    -> { return .None; }
         }
     }
 }

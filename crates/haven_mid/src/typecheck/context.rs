@@ -105,6 +105,11 @@ pub struct Context<'a> {
     /// from here - exactly as it reads receiver types from `node_types` - to know
     /// which instance a bare generic call asks for.
     pub inferred_type_args: HashMap<usize, Vec<GenericArg<'a>>>,
+    /// The enum each `.Variant` shorthand turned out to name, keyed by the id
+    /// of the node that carries the name: the path itself, the struct literal,
+    /// or - for `.Variant(args)` - the call's callee. Monomorphization writes
+    /// these back into the tree, so no later pass meets an unnamed enum.
+    pub variant_enums: HashMap<usize, DefId>,
     /// Name resolution: maps each `Var` use's node id to the specific param/local
     /// binding it refers to. Globals are absent (they fall back to the global
     /// namespace). Consumed by MIL lowering to key variable storage, which makes
@@ -126,11 +131,11 @@ pub struct Context<'a> {
     /// rewrites a concrete use to a flat instance before codegen.
     pub generic_structs: std::collections::HashMap<DefId, Vec<GenericParam<'a>>>,
     /// Type-param names in scope for the function being checked, e.g. `["T"]`
-    /// inside `proc id<T>(...)`. used to resolve a bare `Type::Struct(name)` into
+    /// inside `fn id<T>(...)`. used to resolve a bare `Type::Struct(name)` into
     /// a `Type::Param(name)`. empty outside generics.
     pub generics: Vec<&'a str>,
     /// Const-param names in scope for the function being checked, e.g. `["N"]`
-    /// inside `proc f<const N: u32>(...)`. Used to validate that a `ConstVal::Param`
+    /// inside `fn f<const N: u32>(...)`. Used to validate that a `ConstVal::Param`
     /// in a type position names a declared const param. Empty outside generics.
     pub const_generics: Vec<&'a str>,
     /// Generic function signatures, by name. NOT callable via the ordinary
@@ -181,7 +186,7 @@ pub struct Context<'a> {
     /// covers a given type takes unification, not a lookup.
     pub impls: Vec<ImplDecl<'a>>,
     /// Trait bounds on the type params of the function currently being checked,
-    /// e.g. `{"T": ["Display"]}` inside `proc show<T: Display>(...)`. Lets a
+    /// e.g. `{"T": ["Display"]}` inside `fn show<T: Display>(...)`. Lets a
     /// method call on a `T`-typed receiver resolve through the bound trait. Empty
     /// outside a bounded generic.
     pub generic_bounds: HashMap<&'a str, Vec<DefId>>,
@@ -251,6 +256,7 @@ impl<'a> Context<'a> {
             scopes: vec![HashMap::new()], // global scope
             node_types: HashMap::new(),
             inferred_type_args: HashMap::new(),
+            variant_enums: HashMap::new(),
             resolved: HashMap::new(),
             types: TypeTable::new(),
             generic_structs: std::collections::HashMap::new(),
@@ -499,7 +505,7 @@ impl<'a> Context<'a> {
             Type::Simd(i, n) => format!("simd[{}, {}]", self.show(i), n),
             Type::Function { params, return_type } => {
                 let ps = params.iter().map(|p| self.show(p)).collect::<Vec<_>>().join(", ");
-                format!("proc({}) {}", ps, self.show(return_type))
+                format!("fn({}) -> {}", ps, self.show(return_type))
             }
             // primitives, type params, and the backend's symbol-named forms all
             // print themselves.

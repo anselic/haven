@@ -14,7 +14,7 @@
 import helpers/geo
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let r: geo::shapes::Rect = geo::shapes::Rect::make(3, 4);
     let half: geo::units::angle::Turn = geo::units::angle::Turn::Half;
     // 12 + 180 - 150

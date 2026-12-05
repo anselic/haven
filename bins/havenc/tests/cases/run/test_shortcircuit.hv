@@ -1,18 +1,18 @@
 //@ exit: any
-proc foo() i32 {
+fn foo() -> i32 {
     println(42);
     return 42;
 }
 
 @export
-proc main() {
-    if (true || foo() == 42) {
+fn main() {
+    if true || foo() == 42 {
         println(1);
     } else {
         println(0);
     }
 
-    if (false && foo() == 42) {
+    if false && foo() == 42 {
         println(1);
     } else {
         println(0);

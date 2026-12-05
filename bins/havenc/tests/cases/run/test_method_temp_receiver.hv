@@ -13,15 +13,15 @@
 //@ exit: 0
 
 trait MyDisplay {
-    proc my_display(*self) str;
+    fn my_display(*self) -> str;
 }
 
 extend i32: MyDisplay {
-    proc my_display(*self) str { return "int"; }
+    fn my_display(*self) -> str { return "int"; }
 }
 
 extend f64: MyDisplay {
-    proc my_display(*self) str { return "float"; }
+    fn my_display(*self) -> str { return "float"; }
 }
 
 const G: i32 = 9;
@@ -30,19 +30,19 @@ struct Point {
     x: i32,
     y: i32,
 
-    proc sum(*self) i32 { return self.x + self.y; }
+    fn sum(*self) -> i32 { return self.x + self.y; }
     /// returns another temporary, to be the receiver of a further call.
-    proc doubled(*self) Point { return Point { x: self.x * 2, y: self.y * 2 }; }
-    proc bump(*self) void { self.x = self.x + 100; }
+    fn doubled(*self) -> Point { return Point { x: self.x * 2, y: self.y * 2 }; }
+    fn bump(*self) -> void { self.x = self.x + 100; }
 }
 
 const GP: Point = Point { x: 1, y: 2 };
 
-proc five() i32 { return 5; }
-proc origin() Point { return Point { x: 3, y: 4 }; }
+fn five() -> i32 { return 5; }
+fn origin() -> Point { return Point { x: 3, y: 4 }; }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // literal, operator result, call result, float literal
     println(7.my_display());
     println((1 + 2).my_display());

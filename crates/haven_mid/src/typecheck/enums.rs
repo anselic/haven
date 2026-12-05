@@ -111,8 +111,11 @@ pub(crate) fn check_variant_pattern<'a>(cx: &Context<'a>, en: DefId, r: &NameRef
     //
     // So the pattern's enum matches if it *is* `en`, or if `en` is an instance
     // that mono recorded as specializing it.
+    //
+    // A `.Variant` shorthand names no enum at all, so there is nothing to
+    // compare: it means a variant of whatever is being matched.
     let is_instance = cx.instances.get(&en).is_some_and(|i| i.template == r.def);
-    if r.def != en && !is_instance {
+    if r.def != DefId::INFERRED && r.def != en && !is_instance {
         return Err(Error::new(*span, format!(
             "pattern `{}` is not a variant of enum '{}'", r, cx.name_of(en))));
     }

@@ -5,7 +5,7 @@
 //@ error: must be a variable, field access, or literal
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let x: i32 = 1;
     print(f"{x + 1}".as_str());
     return 0;

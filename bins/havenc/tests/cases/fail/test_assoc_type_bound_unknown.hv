@@ -4,4 +4,4 @@ trait Broken {
     type Item: Missing;
 }
 
-@export proc main() i32 { return 0; }
+@export fn main() -> i32 { return 0; }

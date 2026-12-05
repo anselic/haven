@@ -6,4 +6,4 @@
 import facade/bridge/shapes
 
 @export
-proc main() i32 { return 0; }
+fn main() -> i32 { return 0; }

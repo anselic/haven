@@ -5,6 +5,6 @@
 pub struct Counter { n: i32 }
 
 extend Counter {
-    pub proc make() Counter { return Counter { n: 0 }; }
-    proc bump(*self) i32 { self.n = self.n + 1; return self.n; }
+    pub fn make() -> Counter { return Counter { n: 0 }; }
+    fn bump(*self) -> i32 { self.n = self.n + 1; return self.n; }
 }

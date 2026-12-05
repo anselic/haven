@@ -20,20 +20,20 @@ enum ProcessStatus {
     Sleep = 100u32,
 }
 
-proc step(s: Status) i32 {
-    if (s == Status::Error) { return -1; }
-    if (s == Status::Sleep) { return 0; }
+fn step(s: Status) -> i32 {
+    if s == Status::Error { return -1; }
+    if s == Status::Sleep { return 0; }
     return 1;
 }
 
 // an enum crosses @export as its integer repr.
 @export
-proc classify(p: ProcessStatus) u32 {
+fn classify(p: ProcessStatus) -> u32 {
     return numerical_cast::<u32>(p);
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(step(Status::Continue)); // 1
     println(step(Status::Error));    // -1
     println(step(Status::Sleep));    // 0

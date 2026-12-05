@@ -193,7 +193,7 @@ mod tests {
         let uri = Url::parse("file:///client/spelling/main.hv").unwrap();
 
         let mut files = Files::new();
-        let src = "// é\nproc main() i32 { return 0; }\n";
+        let src = "// é\nfn main() -> i32 { return 0; }\n";
         let file = files.add(entry.to_string_lossy().into_owned(), src);
         let mut docs = Docs::new();
         docs.insert(entry.clone(), (uri.clone(), src.to_string()));
@@ -202,8 +202,8 @@ mod tests {
         let d = diag::Diagnostic::at("Typecheck error", "boom", Span::new(file, start, start + 4));
         let (got_uri, got) = convert(&d, &files, &docs, &uri);
         assert_eq!(got_uri, uri);
-        assert_eq!(got.range.start, Position { line: 1, character: 5 });
-        assert_eq!(got.range.end, Position { line: 1, character: 9 });
+        assert_eq!(got.range.start, Position { line: 1, character: 3 });
+        assert_eq!(got.range.end, Position { line: 1, character: 7 });
         assert_eq!(got.message, "boom");
     }
 

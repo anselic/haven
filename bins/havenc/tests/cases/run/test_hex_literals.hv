@@ -4,7 +4,7 @@
 // point is only that a bit pattern can be written as a bit pattern.
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println(0x2A);        // 42  - unsuffixed, width from context
     println(0x2a);        // 42  - lower-case digits
     println(0X2A);        // 42  - upper-case prefix

@@ -7,7 +7,7 @@
 // fill a buffer with distinct values, and it is not one.
 //
 // `N` takes the same shape as the length in a `[T; N]` *type*: an integer literal
-// or a `const` generic parameter of the enclosing proc. It has to be known by
+// or a `const` generic parameter of the enclosing fn. It has to be known by
 // monomorphization, so there is no runtime-length form - `zeros` below forwards
 // its own const param into the literal, which is what makes a fixed-capacity
 // container's constructor writable.
@@ -20,19 +20,19 @@ import std/simd { simd_fill }
 
 struct P { x: f32, y: f32 }
 
-proc sum(xs: [i32], n: u64) i32 {
+fn sum(xs: [i32], n: u64) -> i32 {
     let t: i32 = 0; let i: u64 = 0u64;
-    while (i < n) { t = t + xs[i]; i = i + 1u64; }
+    while i < n { t = t + xs[i]; i = i + 1u64; }
     return t;
 }
 
-// N forwarded from the enclosing proc's const param into the literal
-proc zeros<const N: u64>() [f32; N] { return [0.0f32; N]; }
+// N forwarded from the enclosing fn's const param into the literal
+fn zeros<const N: u64>() -> [f32; N] { return [0.0f32; N]; }
 
-proc count_calls() i32 { println("called"); return 7; }
+fn count_calls() -> i32 { println("called"); return 7; }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: [i32; 8] = [3; 8];
     println(a[0]); println(a[7]);
 
@@ -49,7 +49,7 @@ proc main() i32 {
     let d: [P; 3] = [P { x: 1.5, y: 2.5 }; 3];
     println(d[0u64].x); println(d[2u64].y);
 
-    // const generic count, forwarded through a generic proc
+    // const generic count, forwarded through a generic fn
     let z: [f32; 16] = zeros::<16>();
     println(z[0]); println(z[15]);
 

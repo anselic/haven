@@ -10,7 +10,7 @@
 import helpers/reexport_top { Tag, tag_of, mid_double }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let t: Tag = tag_of(42);
     return mid_double(&t);
 }

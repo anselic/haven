@@ -9,7 +9,7 @@ struct Box<T> {
     value: T,
 
     // inherent, on a generic type: `self` is a `*Box<T>`, not a `*Box`.
-    proc get(*self) T {
+    fn get(*self) -> T {
         return self.value;
     }
 }
@@ -17,19 +17,19 @@ struct Box<T> {
 // the same type extended out of line. `T` is inferred from the target: it
 // appears as an argument of `Box<...>` and names no type in scope.
 extend Box<T> {
-    proc replace(*self, v: T) T {
+    fn replace(*self, v: T) -> T {
         let old: T = self.get();
         self.value = v;
         return old;
     }
 }
 
-proc box_of<T>(v: T) Box<T> {
+fn box_of<T>(v: T) -> Box<T> {
     return Box::<T> { value: v };
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: Box<i32> = box_of::<i32>(4);
     // two instances of `Box`, so two instances of each of its methods.
     let b: Box<u64> = box_of::<u64>(100u64);

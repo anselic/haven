@@ -475,7 +475,7 @@ fn resolve_bound_defs<'a>(generics: &[GenericParam<'a>], scopes: &Scopes<'a>) ->
 
 /// Whichever binder a `where` clause is attached to. Only the diagnostic differs:
 /// an `extend` block's parameters are *inferred from its target*, so an unbound
-/// name means the target does not mention it, while a `proc` writes its
+/// name means the target does not mention it, while a `fn` writes its
 /// parameters out and an unbound name means they simply do not include it.
 enum WhereOwner<'x, 'a> {
     Extend(&'x Type<'a>),
@@ -515,10 +515,10 @@ fn apply_where_bounds<'a>(
                                  here",
                                 target)),
                         WhereOwner::Proc(pname) => (
-                            format!("`proc {}` declares no type parameter '{}'", pname, wname),
+                            format!("`fn {}` declares no type parameter '{}'", pname, wname),
                             format!(
                                 "a `where` clause bounds a parameter the binder already \
-                                 declares; write `proc {}<{}>(..)` if it was meant to be one",
+                                 declares; write `fn {}<{}>(..)` if it was meant to be one",
                                 pname, wname)),
                     };
                     errs.push(Error::new(*span,
@@ -808,7 +808,7 @@ fn target_key(ty: &Type<'_>) -> String {
         Type::Array(inner, _) => format!("array_{}", target_key(inner)),
         Type::Tuple(fields) => format!("tuple{}_{}", fields.len(), fields.iter().map(target_key).collect::<Vec<_>>().join("_")),
         Type::Simd(inner, _) => format!("simd_{}", target_key(inner)),
-        Type::Function { .. } => "proc".to_string(),
+        Type::Function { .. } => "fn".to_string(),
         // a scalar prints as its own keyword (`i32`, `bool`, `str`), which is
         // already identifier-safe.
         scalar => scalar.to_string(),
@@ -1582,6 +1582,8 @@ impl<'x, 'a> Rewriter<'x, 'a> {
     /// any one of them and the enum's name has to stay globally unique, which is
     /// exactly the constraint this lifts.
     fn variant_path(&mut self, r: &mut NameRef<'a>) -> bool {
+        // a `.Variant` shorthand names no enum; typecheck supplies it.
+        if r.def == DefId::INFERRED { return true; }
         let Some(sym) = self.scopes.types.get(r.path.segments[0]) else { return false };
         r.def = sym.def;
         true
@@ -2097,7 +2099,7 @@ impl<'x, 'a> Rewriter<'x, 'a> {
         }
         self.push(Error::new(*span,
             format!("no associated function '{}' on built-in type '{}'", sym, ty))
-            .with_note(format!("declare one with `extend {} {{ proc {}(...) ... }}`", ty, sym)));
+            .with_note(format!("declare one with `extend {} {{ fn {}(...) ... }}`", ty, sym)));
         sym
     }
 
@@ -2107,7 +2109,9 @@ impl<'x, 'a> Rewriter<'x, 'a> {
             ExprNode::Call { func, type_args, args } => {
                 if let ExprNode::Path(path) = &mut func.value {
                     let span = func.span;
-                    if let Some(name) = self.value_path(path, &span, true, gparams) {
+                    // `.Variant(args)`: nothing to look up, typecheck fills it in.
+                    if path.def != DefId::INFERRED
+                        && let Some(name) = self.value_path(path, &span, true, gparams) {
                         func.value = ExprNode::Var(name);
                     }
                 } else {
@@ -2119,7 +2123,7 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                 for a in args { self.expr(a, gparams); }
             }
             // a generic fn taken by value: resolve the name like a callee (so an
-            // imported/module-qualified generic proc collapses to its mangled
+            // imported/module-qualified generic fn collapses to its mangled
             // template name, which typecheck/mono key on) and resolve the
             // turbofish types. The name lives in `name.path`, rewritten in place.
             ExprNode::FnRef { name, type_args } => {
@@ -2130,6 +2134,11 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                 for ga in type_args {
                     if let GenericArg::Type(t) = ga { self.ty(t, gparams); }
                 }
+            }
+            // `.Variant { field: value }`: the enum comes from the expected
+            // type, so only the field values have anything to resolve.
+            ExprNode::Struct { name, fields, .. } if name.def == DefId::INFERRED => {
+                for (_, fe) in fields { self.expr(fe, gparams); }
             }
             ExprNode::Struct { name, type_args, fields } => {
                 if let Some(one) = name.path.as_single() {
@@ -2182,6 +2191,7 @@ impl<'x, 'a> Rewriter<'x, 'a> {
             // or it names an enum variant (which stays a `Path`). taking a
             // *generic* fn by value has no type args to monomorphize with; that's
             // handled (or rejected) downstream, not here.
+            ExprNode::Path(path) if path.def == DefId::INFERRED => {}
             ExprNode::Path(path) => {
                 let span = e.span;
                 if let Some(name) = self.value_path(path, &span, false, gparams) {
@@ -2323,7 +2333,7 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                 }
             }
             // a trait's method signatures carry types (params + return) that must
-            // be rewritten like any other - a `String` in `proc display(*self)
+            // be rewritten like any other - a `String` in `fn display(*self)
             // String` resolves to the imported struct's mangled name. `Self` is
             // left untouched (typecheck substitutes it per implementing type).
             // `Self::Item` in a signature becomes a first-class projection tied
@@ -3811,7 +3821,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
 
         // the impl's parameters lead the method's own, so `self`'s type resolves
         // against them and a turbofish on the desugared function stays in source
-        // order (`extend [T] { proc map<U>(...) }` -> `<T, U>`).
+        // order (`extend [T] { fn map<U>(...) }` -> `<T, U>`).
         let mut by_fn: HashMap<&'a str, &RawMethod<'a>> =
             m.methods.iter().map(|rm| (rm.fn_name, rm)).collect();
         for tl in m.items.iter_mut() {
@@ -3821,7 +3831,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
             let fn_name = *name;
             let own_where = std::mem::take(where_bounds);
             let Some(rm) = by_fn.remove(fn_name) else {
-                // a plain top-level `proc`: its binder is written out, so its
+                // a plain top-level `fn`: its binder is written out, so its
                 // clause has only that to merge onto.
                 apply_where_bounds(
                     generics, &own_where, WhereOwner::Proc(fn_name), &span,

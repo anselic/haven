@@ -1,0 +1,6 @@
+// `.Variant` with nothing to say which enum it belongs to.
+//@ error: cannot tell which enum `.None` belongs to here
+fn main() -> i32 {
+    let b = .None;
+    return 0;
+}

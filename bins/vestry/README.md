@@ -34,7 +34,7 @@ post-build = "package.hv"
 `build.hv` can contribute native linker configuration by printing directives:
 
 ```hv
-proc main() i32 {
+fn main() -> i32 {
     println("vestry::link-search=native=path/to/lib");
     println("vestry::link-lib=SDL3");
     println("vestry::link-archive=path/to/libhelper.a");

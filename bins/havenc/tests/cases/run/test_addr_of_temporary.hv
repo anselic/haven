@@ -17,11 +17,11 @@ struct Point { x: i32, y: i32 }
 
 const G: i32 = 9;
 
-proc five() i32 { return 5; }
-proc origin() Point { return Point { x: 3, y: 4 }; }
+fn five() -> i32 { return 5; }
+fn origin() -> Point { return Point { x: 3, y: 4 }; }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let a: *i32 = &42;            // literal
     let b: *i32 = &(20 + 22);     // operator result
     let c: *i32 = &five();        // call result

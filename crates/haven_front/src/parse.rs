@@ -264,7 +264,7 @@ fn lexer<'a> (
         "for"      => Token::For,
         "break"    => Token::Break,
         "continue" => Token::Continue,
-        "proc"     => Token::Proc,
+        "fn"       => Token::Proc,
         "extern"   => Token::Extern,
         "const"    => Token::Const,
         "struct"   => Token::Struct,
@@ -300,6 +300,22 @@ fn lexer<'a> (
         just('&').to(Token::BinaryOp(BinaryOp::BitAnd)),
     ));
 
+    // compound assignment: an arithmetic or bitwise operator fused to `=`.
+    // Tried before `math`, whose single-character operators would otherwise
+    // take the first half. The shifts are absent on purpose: `<<`/`>>` are not
+    // tokens (see `shift!` in the expression parser), so `>>=` lexes as `>`
+    // then `>=` and the statement parser reassembles it.
+    let op_assign = choice((
+        just("+=").to(BinaryOp::Add),
+        just("-=").to(BinaryOp::Sub),
+        just("*=").to(BinaryOp::Mul),
+        just("/=").to(BinaryOp::Div),
+        just("%=").to(BinaryOp::Mod),
+        just("&=").to(BinaryOp::BitAnd),
+        just("|=").to(BinaryOp::BitOr),
+        just("^=").to(BinaryOp::BitXor),
+    )).map(Token::OpAssign);
+
     let delim = choice((
         just('(').to(Token::LParen),
         just(')').to(Token::RParen),
@@ -323,6 +339,7 @@ fn lexer<'a> (
         .or(str_)
         .or(fstr)
         .or(ident)
+        .or(op_assign)
         .or(math)
         .or(delim);
 
@@ -584,9 +601,55 @@ fn build_interp<'src>(inner: &'src str, span: Span) -> Result<Expr<'src>, String
     }
 }
 
+/// A full expression.
 fn parse_expr<'tks, 'src: 'tks>() -> P<'tks, 'src, Expr<'src>> {
-    recursive(|expr| {
+    recursive(|expr| build_expr(expr.boxed(), true)).boxed()
+}
+
+/// An expression in *head position*: the condition of an `if`/`while`, the
+/// scrutinee of a `match`, the iterand of a `for`. These are followed directly
+/// by the `{` of a block, so a struct literal is not allowed at the top level -
+/// `if x == Limit { ... }` has to read as a comparison and a block, not as a
+/// comparison against the literal `Limit { ... }`. Anything bracketed is a full
+/// expression again, so `if x == (Limit { n: 1 }) { ... }` is how to write one.
+fn parse_head_expr<'tks, 'src: 'tks>() -> P<'tks, 'src, Expr<'src>> {
+    build_expr(parse_expr(), false)
+}
+
+/// The expression grammar over `expr`, the parser to use for every nested
+/// *bracketed* sub-expression. `allow_struct` says whether a struct literal may
+/// appear outside brackets; see [`parse_head_expr`].
+fn build_expr<'tks, 'src: 'tks>(
+    expr: P<'tks, 'src, Expr<'src>>,
+    allow_struct: bool,
+) -> P<'tks, 'src, Expr<'src>> {
+    {
         let var = select_ref! { Token::Var(ident) => ident };
+
+        // `{ field: value, field, ... }` - a struct literal's body, shared by
+        // the named form and the `.Variant { ... }` shorthand. `field` alone is
+        // `field: field`, a variable of the same name in scope.
+        let struct_body = var.map_with(|s, e| (*s, e.span()))
+            .then(just(Token::Colon).ignore_then(expr.clone()).or_not())
+            .map(|((name, span), value)| {
+                let value = value.unwrap_or_else(|| Metadata::new(
+                    ExprNode::Path(NameRef::new(Path { segments: vec![name] })),
+                    span,
+                ));
+                (name, value)
+            })
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .collect::<Vec<_>>()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace))
+            .boxed();
+        // In head position the body is never tried, so `Name {` and `.Name {`
+        // fall through to the plain-name alternatives and leave the `{` alone.
+        let struct_body: P<'tks, 'src, Vec<(&'src str, Expr<'src>)>> = if allow_struct {
+            struct_body
+        } else {
+            select_ref! { Token::LBrace if false => Vec::new() }.boxed()
+        };
 
         // `::<T, N>` — the turbofish, shared by every site that takes one. The
         // leading `::` is what disambiguates the angle brackets from the `<`/`>`
@@ -711,27 +774,29 @@ fn parse_expr<'tks, 'src: 'tks>() -> P<'tks, 'src, Expr<'src>> {
             // and backtracks, so the turbofish still sees it.
             path_of()
                 .then(turbofish.clone().or_not().map(|t| t.unwrap_or_default()))
-                .then(
-                    // `field: value`, or the shorthand `field` (equivalent to
-                    // `field: field` - a variable of the same name in scope).
-                    var.map_with(|s, e| (*s, e.span()))
-                        .then(just(Token::Colon).ignore_then(expr.clone()).or_not())
-                        .map(|((name, span), value)| {
-                            let value = value.unwrap_or_else(|| Metadata::new(
-                                ExprNode::Path(NameRef::new(Path { segments: vec![name] })),
-                                span,
-                            ));
-                            (name, value)
-                        })
-                        .separated_by(just(Token::Comma))
-                        .allow_trailing()
-                        .collect::<Vec<_>>()
-                        .delimited_by(just(Token::LBrace), just(Token::RBrace))
-                )
+                .then(struct_body.clone())
                 .map(|((name, type_args), fields)| ExprNode::Struct {
                     name: NameRef::new(name),
                     type_args,
                     fields,
+                })
+                .boxed(),
+
+            // `.Variant`, `.Variant(args)` or `.Variant { field: value }`: an
+            // enum variant whose enum is left to the expected type. A leading
+            // dot can only start an expression here - field access is a postfix
+            // on something already parsed - so the two never compete. The call
+            // form needs nothing of its own: the postfix call below wraps this
+            // path exactly as it wraps `Enum::Variant`.
+            just(Token::Dot)
+                .ignore_then(var.map(|s| *s))
+                .then(struct_body.clone().or_not())
+                .map(|(variant, fields)| {
+                    let name = NameRef { def: DefId::INFERRED, path: Path::single(variant) };
+                    match fields {
+                        Some(fields) => ExprNode::Struct { name, type_args: Vec::new(), fields },
+                        None => ExprNode::Path(name),
+                    }
                 })
                 .boxed(),
 
@@ -934,8 +999,42 @@ fn parse_expr<'tks, 'src: 'tks>() -> P<'tks, 'src, Expr<'src>> {
             bin!(BinaryOp::And, 130),
             bin!(BinaryOp::Or,  120),
         ))
-    })
-    .boxed()
+        .boxed()
+    }
+}
+
+/// A fresh copy of an assignment target, for the read half of a compound
+/// assignment (`a.b[i] += x` reads `a.b[i]` and writes `a.b[i]`). `None` if the
+/// target contains anything whose evaluation could have an effect - in practice
+/// a call - since evaluating that twice would change the program.
+///
+/// Every node is rebuilt rather than cloned so that each gets its own id: the
+/// typechecker keys its tables on node ids, and two nodes sharing one would be
+/// typed as each other.
+fn dup_place<'src>(e: &Expr<'src>) -> Option<Expr<'src>> {
+    let node = match &e.value {
+        ExprNode::Path(p) => ExprNode::Path(p.clone()),
+        ExprNode::Access { base, field } =>
+            ExprNode::Access { base: Box::new(dup_place(base)?), field },
+        ExprNode::Index { slice, index } => ExprNode::Index {
+            slice: Box::new(dup_place(slice)?),
+            index: Box::new(dup_place(index)?),
+        },
+        ExprNode::Unary { op, operand } =>
+            ExprNode::Unary { op: *op, operand: Box::new(dup_place(operand)?) },
+        ExprNode::Binary { op, left, right } => ExprNode::Binary {
+            op: *op,
+            left: Box::new(dup_place(left)?),
+            right: Box::new(dup_place(right)?),
+        },
+        lit @ (ExprNode::Bool(_)
+            | ExprNode::Int8(_) | ExprNode::Int16(_) | ExprNode::Int32(_) | ExprNode::Int64(_)
+            | ExprNode::Uint8(_) | ExprNode::Uint16(_) | ExprNode::Uint32(_) | ExprNode::Uint64(_)
+            | ExprNode::Float32(_) | ExprNode::Float64(_)
+            | ExprNode::IntLit(_) | ExprNode::FloatLit(_)) => lit.clone(),
+        _ => return None,
+    };
+    Some(Metadata::new(node, e.span))
 }
 
 /// A size in a `[T; N]` / `simd<T, N>` type position, before it's validated into
@@ -965,11 +1064,11 @@ enum GenArg<'a> {
 fn parse_type<'tks, 'src: 'tks>() -> P<'tks, 'src, Type<'src>> {
     recursive(|ty| {
         choice([
-            // `!` - the never/bottom type, as a return type of a diverging proc
-            // (`proc panic() ! { abort(...) }`). The `!` token starts no other
+            // `!` - the never/bottom type, as a return type of a diverging fn
+            // (`fn panic() -> ! { abort(...) }`). The `!` token starts no other
             // type, so this alternative is unambiguous.
             just(Token::UnaryOp(UnaryOp::Not)).to(Type::Never).boxed(),
-            // proc(T1, T2) R
+            // fn(T1, T2) -> R
             // starts no other type, so this alternative is unambiguous
             just(Token::Proc)
                 .ignore_then(
@@ -979,7 +1078,7 @@ fn parse_type<'tks, 'src: 'tks>() -> P<'tks, 'src, Type<'src>> {
                         .collect::<Vec<_>>()
                         .delimited_by(just(Token::LParen), just(Token::RParen))
                 )
-                .then(ty.clone().or_not())
+                .then(just(Token::Arrow).ignore_then(ty.clone()).or_not())
                 .map(|(params, ret)| Type::Function {
                     params,
                     return_type: Box::new(ret.unwrap_or(Type::Void)),
@@ -1111,7 +1210,8 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
     recursive(|stmt| {
         let var = select_ref! { Token::Var(ident) => ident };
 
-        let single_stmt_or_block = stmt.clone()
+        // `{ statements }`
+        let block = stmt.clone()
             .repeated()
             .collect::<Vec<_>>()
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
@@ -1119,8 +1219,16 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
                 StmtNode::Block(node),
                 e.span(),
             ))
+            .boxed();
+
+        // a match arm's body: a block, or one statement.
+        let single_stmt_or_block = block.clone()
             .or(stmt.clone())
             .boxed();
+
+        // the condition of an `if`/`while`, the scrutinee of a `match`, the
+        // iterand of a `for`: no parentheses, so no bare struct literal either.
+        let head = parse_head_expr();
 
         // `let x: T = e;` or, with the type left to the initializer, `let x = e;`
         let declare = just(Token::Let)
@@ -1135,62 +1243,84 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
                 value,
             });
 
+        // `place = value;`, `place += value;`, or a bare `expr;`.
+        //
+        // A compound assignment is sugar: `a += b` becomes `a = a + b` right
+        // here, so no later pass has a node for it. That writes the place twice,
+        // which is only the same program when evaluating the place has no
+        // effects - so a place that calls something is rejected rather than
+        // silently run twice (see `dup_place`).
+        let assign_op = choice((
+            just(Token::Assign).to(None),
+            select_ref! { Token::OpAssign(op) => Some(*op) },
+            // `<<=` and `>>=` arrive as `<` `<=` and `>` `>=`.
+            just(Token::BinaryOp(BinaryOp::Lt))
+                .then(just(Token::BinaryOp(BinaryOp::Le)))
+                .to(Some(BinaryOp::Shl)),
+            just(Token::BinaryOp(BinaryOp::Gt))
+                .then(just(Token::BinaryOp(BinaryOp::Ge)))
+                .to(Some(BinaryOp::Shr)),
+        ));
         let assign_or_expr = parse_expr()
-            .then(just(Token::Assign)
-                .ignore_then(parse_expr())
-                .or_not())
+            .then(assign_op.then(parse_expr()).or_not())
             .then_ignore(just(Token::Semicolon))
-            .map(|(left, value)| match value {
-                Some(value) => StmtNode::Assign { left, value },
+            .try_map(|(left, rest), span| Ok(match rest {
                 None => StmtNode::Expr(left),
-            });
+                Some((None, value)) => StmtNode::Assign { left, value },
+                Some((Some(op), value)) => {
+                    let Some(read) = dup_place(&left) else {
+                        return Err(Rich::custom(left.span, format!(
+                            "the target of `{op}=` is evaluated twice, so it cannot contain a call - \
+                             bind the call's result to a `let` first")));
+                    };
+                    let value = Metadata::new(ExprNode::Binary {
+                        op,
+                        left: Box::new(read),
+                        right: Box::new(value),
+                    }, span);
+                    StmtNode::Assign { left, value }
+                }
+            }));
 
+        // `if cond { ... }`, optionally followed by `else { ... }` or `else if`.
+        // Both branches are blocks: with no parentheses to end the condition,
+        // the `{` is what does.
+        let else_branch = just(Token::Else).ignore_then(choice((
+            block.clone(),
+            stmt.clone().try_map(|s: Stmt<'src>, span| match s.value {
+                StmtNode::If { .. } => Ok(s),
+                _ => Err(Rich::custom(span, "`else` must be followed by a block `{ ... }` or another `if`")),
+            }),
+        )));
         let if_ = just(Token::If)
-            .ignore_then(parse_expr()
-                .delimited_by(just(Token::LParen), just(Token::RParen)))
-            .then(single_stmt_or_block.clone())
-            .map(|(condition, then_branch)| StmtNode::If {
-                condition,
-                then_branch: Box::new(then_branch),
-                else_branch: None,
-            });
-
-        let if_else = just(Token::If)
-            .ignore_then(parse_expr()
-                .delimited_by(just(Token::LParen), just(Token::RParen)))
-            .then(single_stmt_or_block.clone())
-            .then(just(Token::Else)
-                .ignore_then(single_stmt_or_block.clone())
-            )
+            .ignore_then(head.clone())
+            .then(block.clone())
+            .then(else_branch.or_not())
             .map(|((condition, then_branch), else_branch)| StmtNode::If {
                 condition,
                 then_branch: Box::new(then_branch),
-                else_branch: Some(Box::new(else_branch)),
+                else_branch: else_branch.map(Box::new),
             });
 
         let while_ = just(Token::While)
-            .ignore_then(parse_expr()
-                .delimited_by(just(Token::LParen), just(Token::RParen)))
-            .then(single_stmt_or_block.clone())
+            .ignore_then(head.clone())
+            .then(block.clone())
             .map(|(condition, body)| StmtNode::While {
                 condition,
                 body: Box::new(body),
             });
 
-        // `for (x in <expr>) <body>`. The iterand is a full expression, evaluated
+        // `for x in <expr> { body }`. The iterand is a head expression, evaluated
         // *once* by converting it into a hidden `$for_iter` local before the
-        // loop; the loop then advances that one iterator. Parenthesizing
-        // `x in <expr>` mirrors
-        // `if`/`while`/`match` and dodges the `Name { ... }` struct-literal reading
-        // of the iterand, so it needs no grammatical restriction — a call like
-        // `xs.iter()` is fine, since it is evaluated exactly once.
+        // loop; the loop then advances that one iterator, so a call like
+        // `xs.iter()` is fine.
         //
         // Desugars through the `IntoIterator` and `Iterator` protocols:
         //
         //     {
         //         let $for_iter = <expr>.into_iter();
-        //         while (true) {
-        //             match ($for_iter.next()) {
+        //         while true {
+        //             match $for_iter.next() {
         //                 Option::Some(x) -> <body>
         //                 Option::None    -> break;
         //             }
@@ -1206,10 +1336,9 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
             .ignore_then(
                 var.map(|s| *s)
                     .then_ignore(select_ref! { Token::Var(s) if *s == "in" => () })
-                    .then(parse_expr())
-                    .delimited_by(just(Token::LParen), just(Token::RParen))
+                    .then(head.clone())
             )
-            .then(single_stmt_or_block.clone())
+            .then(block.clone())
             .map_with(|((loop_var, iter), body), e| {
                 const FOR_ITER: &str = "$for_iter";
                 let span = e.span();
@@ -1321,14 +1450,22 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
             .delimited_by(just(Token::LBrace), just(Token::RBrace));
         // after `Enum::Variant`, a `(...)` tail destructures positionally, a `{...}`
         // tail destructures by field name, and neither is a field-less `Path`.
-        let path_pat = path_of()
-            .filter(|p: &Path| p.segments.len() >= 2)
+        //
+        // The enum may be left out: `.Variant` takes it from the scrutinee, whose
+        // type a pattern always has to hand.
+        let path_pat = choice((
+                path_of()
+                    .filter(|p: &Path| p.segments.len() >= 2)
+                    .map(NameRef::new),
+                just(Token::Dot)
+                    .ignore_then(var.map(|s| *s))
+                    .map(|variant| NameRef { def: DefId::INFERRED, path: Path::single(variant) }),
+            ))
             .then(choice([
                 variant_tail.map(PatTail::Tuple).boxed(),
                 struct_variant_tail.map(PatTail::Struct).boxed(),
             ]).or_not())
             .map(|(path, tail)| {
-                let path = NameRef::new(path);
                 match tail {
                     Some(PatTail::Tuple(fields))  => PatternNode::Variant { path, fields },
                     Some(PatTail::Struct(fields)) => PatternNode::StructVariant { path, fields },
@@ -1338,7 +1475,7 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
         let wild_pat = var.try_map(|s, span| if *s == "_" {
             Ok(PatternNode::Wildcard)
         } else {
-            Err(Rich::custom(span, "expected `_`, an enum variant `Enum::Variant`, or an integer literal in a match pattern"))
+            Err(Rich::custom(span, "expected `_`, an enum variant `Enum::Variant` or `.Variant`, or an integer literal in a match pattern"))
         });
         let pattern = recursive(|pattern| {
             let tuple = pattern.clone().then_ignore(just(Token::Comma))
@@ -1353,10 +1490,10 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
                 .boxed()
         }).boxed();
 
-        // `match (scrutinee) { pattern => body ... }`. Parens on the scrutinee
-        // mirror `if`/`while` and avoid the `Name { ... }` struct-literal ambiguity.
+        // `match scrutinee { pattern -> body ... }`. The scrutinee is a head
+        // expression, like an `if` condition.
         let match_ = just(Token::Match)
-            .ignore_then(parse_expr().delimited_by(just(Token::LParen), just(Token::RParen)))
+            .ignore_then(head.clone())
             .then(
                 pattern
                     .then_ignore(just(Token::Arrow))
@@ -1373,7 +1510,7 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
             just(Token::Break).to(StmtNode::Break),
         )).then_ignore(just(Token::Semicolon));
 
-        // the expression is optional: `return;` leaves a `void` proc early.
+        // the expression is optional: `return;` leaves a `void` fn early.
         let return_ = just(Token::Return)
             .ignore_then(parse_expr().or_not())
             .then_ignore(just(Token::Semicolon))
@@ -1387,7 +1524,6 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
         choice([
             declare.boxed(),
             assign_or_expr.boxed(),
-            if_else.boxed(),
             if_.boxed(),
             while_.boxed(),
             for_.boxed(),
@@ -1520,7 +1656,7 @@ fn parse_mod_attribute<'tks, 'src: 'tks>() -> P<'tks, 'src, Attribute<'src>> {
         .boxed()
 }
 
-/// One `name: Type` pair. The same production spells a proc parameter, a struct
+/// One `name: Type` pair. The same production spells a fn parameter, a struct
 /// field and a struct-style enum variant's payload field, so all three share it.
 fn parse_named_type<'tks, 'src: 'tks>() -> P<'tks, 'src, (&'src str, Type<'src>)> {
     let var = select_ref! { Token::Var(ident) => ident };
@@ -1549,9 +1685,9 @@ fn parse_trait_bounds<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<NameRef<'src>>> {
 /// a node of its own: a clause entry and a binder entry mean the same thing, and
 /// [`apply_where_bounds`] merges the former onto the latter.
 ///
-/// Shared by `extend`, top-level `proc`s and methods. An `extend` block has no
+/// Shared by `extend`, top-level `fn`s and methods. An `extend` block has no
 /// binder to write bounds in, so a clause is its *only* way to state one; a
-/// `proc` can write either `<T: Bound>` or a clause, and the two are equivalent.
+/// `fn` can write either `<T: Bound>` or a clause, and the two are equivalent.
 fn parse_where_bounds<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<GenericParam<'src>>> {
     let var = select_ref! { Token::Var(ident) => ident };
     select_ref! { Token::Var(s) if *s == "where" => () }
@@ -1593,21 +1729,61 @@ fn parse_effect_clause<'tks, 'src: 'tks>() -> P<'tks, 'src, Option<Metadata<Effe
         .boxed()
 }
 
-/// A signature's optional return type. Effect words must not be consumed as
-/// named return types when the return type is absent.
+/// A signature's optional return type, `-> T`. Absent means `void`.
 fn parse_return_type<'tks, 'src: 'tks>() -> P<'tks, 'src, Type<'src>> {
-    choice((
-        select_ref! { Token::Var("with") => () },
-        select_ref! { Token::Var("without") => () },
-    )).not()
+    just(Token::Arrow)
         .ignore_then(parse_type())
         .or_not()
         .map(|t| t.unwrap_or(Type::Void))
         .boxed()
 }
 
+/// A function body as written: a block, or `= expr` for a body that is one
+/// expression.
+enum Body<'a> {
+    Block(Vec<Stmt<'a>>),
+    Expr(Expr<'a>),
+}
+
+/// `{ statements }`, or `= expr` with an optional closing `;`.
+///
+/// The `;` is optional because nothing that can follow a body can continue an
+/// expression: the next token is an item keyword, an attribute's `@`, a soft
+/// keyword such as `extend`, or the `}` of the enclosing block.
+fn parse_body<'tks, 'src: 'tks>() -> P<'tks, 'src, Body<'src>> {
+    choice((
+        parse_stmt()
+            .repeated()
+            .collect::<Vec<_>>()
+            .delimited_by(just(Token::LBrace), just(Token::RBrace))
+            .map(Body::Block),
+        just(Token::Assign)
+            .ignore_then(parse_expr())
+            .then_ignore(just(Token::Semicolon).or_not())
+            .map(Body::Expr),
+    ))
+    .boxed()
+}
+
+/// Turn a parsed body into statements. `= expr` is `{ return expr; }`, except
+/// where there is no value to return - a `void` function, or one that never
+/// returns - and the expression is simply evaluated.
+fn finish_body<'src>(body: Body<'src>, return_type: &Type<'src>) -> Vec<Stmt<'src>> {
+    match body {
+        Body::Block(stmts) => stmts,
+        Body::Expr(expr) => {
+            let span = expr.span;
+            let node = match return_type {
+                Type::Void | Type::Never => StmtNode::Expr(expr),
+                _ => StmtNode::Return(Some(expr)),
+            };
+            vec![Metadata::new(node, span)]
+        }
+    }
+}
+
 /// An optional `<T, const N: u32, ...>` binder following a name, empty when
-/// absent. Shared by everything that can be generic - procs, externs, structs,
+/// absent. Shared by everything that can be generic - fns, externs, structs,
 /// enums, methods - so the spellings cannot drift apart.
 fn parse_generics<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<GenericParam<'src>>> {
     let var = select_ref! { Token::Var(ident) => ident };
@@ -1640,7 +1816,7 @@ fn parse_generics<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<GenericParam<'src>>> 
 }
 
 /// `(name: T, ...)` - a plain parameter list with no receiver, as a top-level
-/// `proc` or `extern` declares it.
+/// `fn` or `extern` declares it.
 fn parse_param_list<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<(&'src str, Type<'src>)>> {
     parse_named_type()
         .separated_by(just(Token::Comma))
@@ -1681,10 +1857,10 @@ fn parse_params<'tks, 'src: 'tks>()
 }
 
 /// A method inside a struct/enum body or an `extend` block:
-/// `[attrs] [pub] proc name[<generics>](receiver?, params...) [RetType]
+/// `[attrs] [pub] fn name[<generics>](receiver?, params...) [-> RetType]
 /// [where ...] [with/without effects] { body }`.
 /// The receiver is `self` (by value), `*self` (by pointer), or absent (an
-/// associated function). `proc` heads every method, so it cleanly delimits methods
+/// associated function). `fn` heads every method, so it cleanly delimits methods
 /// from the comma-separated fields/variants that precede them in a type body.
 fn parse_method<'tks, 'src: 'tks>() -> P<'tks, 'src, Method<'src>> {
     let var = select_ref! { Token::Var(ident) => ident };
@@ -1699,13 +1875,9 @@ fn parse_method<'tks, 'src: 'tks>() -> P<'tks, 'src, Method<'src>> {
         .then(parse_return_type())
         .then(parse_where_bounds())
         .then(parse_effect_clause())
-        .then(
-            parse_stmt()
-                .repeated()
-                .collect::<Vec<_>>()
-                .delimited_by(just(Token::LBrace), just(Token::RBrace))
-        )
+        .then(parse_body())
         .map_with(|((((((((attributes, is_pub), name), generics), (receiver, params)), return_type), where_bounds), effect_clause), body), e| {
+            let body = finish_body(body, &return_type);
             Metadata::new(
                 MethodNode { is_pub, attributes, effect_clause, receiver, name, generics, where_bounds, params, return_type, body },
                 e.span(),
@@ -1715,7 +1887,7 @@ fn parse_method<'tks, 'src: 'tks>() -> P<'tks, 'src, Method<'src>> {
 }
 
 /// One method inside a `trait` declaration:
-/// `proc name(receiver?, params...) [RetType] [with/without effects];` for a required one, or the same
+/// `fn name(receiver?, params...) [-> RetType] [with/without effects];` for a required one, or the same
 /// header followed by `{ body }` for one with a default. Mirrors `parse_method`'s
 /// receiver/param shapes but omits attributes, `pub` and generics (a trait method
 /// is public with the trait, and declares no parameters of its own).
@@ -1725,12 +1897,8 @@ fn parse_trait_method<'tks, 'src: 'tks>() -> P<'tks, 'src, TraitMethod<'src>> {
     // `;` or a body, in that order: a required method is the common case, and
     // `{` cannot start a statement, so the two never compete for a token.
     let tail = choice((
-        just(Token::Semicolon).to(None),
-        parse_stmt()
-            .repeated()
-            .collect::<Vec<_>>()
-            .delimited_by(just(Token::LBrace), just(Token::RBrace))
-            .map(Some),
+        just(Token::Semicolon).map(|_| None),
+        parse_body().map(Some),
     ));
 
     just(Token::Proc)
@@ -1739,8 +1907,10 @@ fn parse_trait_method<'tks, 'src: 'tks>() -> P<'tks, 'src, TraitMethod<'src>> {
         .then(parse_return_type())
         .then(parse_effect_clause())
         .then(tail)
-        .map(|((((name, (receiver, params)), return_type), effect_clause), body)|
-            TraitMethod { receiver, name, params, return_type, effect_clause, body })
+        .map(|((((name, (receiver, params)), return_type), effect_clause), body)| {
+            let body = body.map(|b| finish_body(b, &return_type));
+            TraitMethod { receiver, name, params, return_type, effect_clause, body }
+        })
         .boxed()
 }
 
@@ -1784,16 +1954,9 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
         .then(parse_return_type())
         .then(parse_where_bounds())
         .then(parse_effect_clause())
-        .then(
-            parse_stmt()
-                // .separated_by(just(Token::Semicolon))
-                // .allow_leading()
-                // .allow_trailing()
-                .repeated()
-                .collect::<Vec<_>>()
-                .delimited_by(just(Token::LBrace), just(Token::RBrace))
-        )
+        .then(parse_body())
         .map(|((((((((attributes, is_pub), name), generics), params), return_type), where_bounds), effect_clause), body)| {
+            let body = finish_body(body, &return_type);
             (TopLevelNode::Function {
                 name,
                 def: DefId::UNRESOLVED,
@@ -1829,7 +1992,7 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
             }, Vec::new())
         });
 
-    // struct body: comma-separated fields first, then zero or more methods. `proc`
+    // struct body: comma-separated fields first, then zero or more methods. `fn`
     // starts every method and can't start a field, so it's an unambiguous delimiter
     // (methods must follow all fields - the roadmap's "fields first, then methods").
     let struct_ = item_header.clone()
@@ -1942,7 +2105,7 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
         .boxed();
 
     // enum body: comma-separated variants first, then zero or more methods, same
-    // `proc`-delimits-methods rule as structs.
+    // `fn`-delimits-methods rule as structs.
     let enum_ = item_header.clone()
         .then_ignore(just(Token::Enum))
         .then(var.map(|s| *s))
@@ -2011,7 +2174,7 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
             (TopLevelNode::Extend { target, trait_, where_bounds, assoc_bindings, methods }, Vec::new())
         });
 
-    // `[attrs] [pub] trait Name { proc m(...) Ret; ... }`. Like `extend`, `trait`
+    // `[attrs] [pub] trait Name { fn m(...) -> Ret; ... }`. Like `extend`, `trait`
     // lexes as a `Var` (not a reserved keyword), so it is matched by text rather
     // than by a token - but the header before it is the same one every other item
     // has, so `item_header` covers it. `pub` is real: trait names are
@@ -2211,17 +2374,17 @@ mod effect_syntax_tests {
     #[test]
     fn bare_effects_and_explicit_empty_clauses() {
         for clause in ["with Alloc", "with Alloc, IO", "without IO, Alloc", "with IO,", "with []", "without []"] {
-            assert!(accepts(&format!("proc f() {clause} {{}}")), "{clause}");
-            assert!(accepts(&format!("extern f() i32 {clause};")), "{clause}");
-            assert!(accepts(&format!("struct S {{ proc f(*self) {clause} {{}} }}")), "{clause}");
+            assert!(accepts(&format!("fn f() {clause} {{}}")), "{clause}");
+            assert!(accepts(&format!("extern f() -> i32 {clause};")), "{clause}");
+            assert!(accepts(&format!("struct S {{ fn f(*self) {clause} {{}} }}")), "{clause}");
         }
-        assert!(accepts("proc f<T, U>(x: T, y: U,) U where T: Display, U: Display with Alloc, IO { return y; }"));
+        assert!(accepts("fn f<T, U>(x: T, y: U,) -> U where T: Display, U: Display with Alloc, IO { return y; }"));
     }
 
     #[test]
     fn malformed_effect_clauses_are_rejected() {
         for clause in ["with", "without", "with [Alloc]", "without [IO]", "with Unknown", "with Alloc IO", "with ,", "with Alloc,, IO"] {
-            assert!(!accepts(&format!("proc f() {clause} {{}}")), "{clause}");
+            assert!(!accepts(&format!("fn f() {clause} {{}}")), "{clause}");
         }
     }
 }

@@ -3,7 +3,7 @@
 // from the context rather than defaulting and then overflowing.
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let n: i64 = 3;
 
     // a literal on the right, and on the left

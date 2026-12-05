@@ -40,7 +40,7 @@ pub(super) fn haven(code: &str) -> String {
             let class = match word {
                 "true" | "false" => Some("constant"),
                 "let" | "if" | "else" | "return" | "while" | "for" | "break" | "continue"
-                | "proc" | "extern" | "const" | "struct" | "enum" | "import" | "pub" | "match"
+                | "fn" | "extern" | "const" | "struct" | "enum" | "import" | "pub" | "match"
                 | "extend" | "trait" | "where" | "type" => Some("keyword"),
                 "void" | "bool" | "str" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32"
                 | "u64" | "f32" | "f64" => Some("type"),
@@ -85,8 +85,8 @@ mod tests {
 
     #[test]
     fn highlights_tokens_and_escapes_source() {
-        let html = haven("pub proc f(x: i32) bool { return x < 3; } // <unsafe>\n\"a&b\"");
-        assert!(html.contains("<span class=\"syntax-keyword\">proc</span>"));
+        let html = haven("pub fn f(x: i32) -> bool { return x < 3; } // <unsafe>\n\"a&b\"");
+        assert!(html.contains("<span class=\"syntax-keyword\">fn</span>"));
         assert!(html.contains("<span class=\"syntax-type\">i32</span>"));
         assert!(html.contains("<span class=\"syntax-number\">3</span>"));
         assert!(html.contains("<span class=\"syntax-comment\">// &lt;unsafe&gt;</span>"));

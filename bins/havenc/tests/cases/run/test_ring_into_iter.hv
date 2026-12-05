@@ -7,12 +7,12 @@ import std/ring { Ring }
 struct Owner { value: i32 }
 
 extend Owner: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         print("drop "); println(self.value);
     }
 }
 
-proc main() i32 {
+fn main() -> i32 {
     let wrapped: Ring<i32> = Ring::<i32>::with_capacity(4u64);
     wrapped.push(1);
     wrapped.push(2);
@@ -20,7 +20,7 @@ proc main() i32 {
     wrapped.pop();
     wrapped.push(4);
     wrapped.push(5);
-    for (value in wrapped) {
+    for value in wrapped {
         print(value); print(" ");
     }
     println("");
@@ -29,7 +29,7 @@ proc main() i32 {
     owners.push(Owner { value: 6 });
     owners.push(Owner { value: 7 });
     owners.push(Owner { value: 8 });
-    for (owner in owners) {
+    for owner in owners {
         print("first "); println(owner.value);
         break;
     }

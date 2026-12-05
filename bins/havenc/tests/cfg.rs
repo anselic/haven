@@ -31,11 +31,11 @@ type word = i32;
 type word = i64;
 
 @cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))
-proc excluded(x: ThisTypeMustNotResolve) ThisTypeMustNotResolve { return x; }
+fn excluded(x: ThisTypeMustNotResolve) -> ThisTypeMustNotResolve { return x; }
 
 @export
-proc identity(x: word) word { return x; }
-proc main() i32 { return 0; }
+fn identity(x: word) -> word { return x; }
+fn main() -> i32 { return 0; }
 "#);
     assert!(output.status.success(), "compile failed:\n{}",
         String::from_utf8_lossy(&output.stderr));
@@ -54,8 +54,8 @@ fn cfg_rejects_unknown_predicates_instead_of_disabling_silently() {
     let dir = tempfile::tempdir().unwrap();
     let output = compile(dir.path(), r#"
 @cfg(target_c_lnog_width = "32")
-proc typo() {}
-proc main() i32 { return 0; }
+fn typo() {}
+fn main() -> i32 { return 0; }
 "#);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -68,8 +68,8 @@ fn cfg_rejects_unknown_values_instead_of_disabling_silently() {
     let dir = tempfile::tempdir().unwrap();
     let output = compile(dir.path(), r#"
 @cfg(target_c_long_width = "banana")
-proc typo() {}
-proc main() i32 { return 0; }
+fn typo() {}
+fn main() -> i32 { return 0; }
 "#);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);

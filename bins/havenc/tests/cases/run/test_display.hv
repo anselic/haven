@@ -20,7 +20,7 @@ import std/vec { Vec }
 struct Point { x: i32, y: i32 }
 
 extend Point: Display {
-    proc display(*self) String {
+    fn display(*self) -> String {
         let s: String = String::from_str("(");
         let xs: String = self.x.display();
         s.push_str(xs.as_str());
@@ -33,7 +33,7 @@ extend Point: Display {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // --- primitives
     let a: i32 = 42;                        display_println::<i32>(&a);   // 42
     let b: i32 = -7;                        display_println::<i32>(&b);   // -7

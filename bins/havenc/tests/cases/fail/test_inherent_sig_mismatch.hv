@@ -4,13 +4,13 @@
 // `extend` is rejected instead of quietly admitting the wrong signature.
 //@ error: signature mismatch on
 
-trait Step { proc step(*self, x: f32) f32; }
+trait Step { fn step(*self, x: f32) -> f32; }
 
 struct Wide { k: f64 }
 extend Wide {
-    proc step(*self, x: f32) f64 { return numerical_cast::<f64>(x) * self.k; }
+    fn step(*self, x: f32) -> f64 { return numerical_cast::<f64>(x) * self.k; }
 }
 extend Wide: Step {}
 
 @export
-proc main() i32 { return 0; }
+fn main() -> i32 { return 0; }

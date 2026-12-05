@@ -47,7 +47,14 @@ impl DefId {
     /// Placeholder used before name resolution. [`Defs::get`] rejects it.
     pub const UNRESOLVED: DefId = DefId(u32::MAX);
 
-    pub fn is_resolved(self) -> bool { self != DefId::UNRESOLVED }
+    /// Placeholder for the enum of a `.Variant` shorthand: the parser cannot
+    /// know it, name resolution has nothing to look up, and the typechecker
+    /// reads it off the scrutinee (a pattern) or the expected type (an
+    /// expression). Monomorphization then writes the real id into expression
+    /// sites, so nothing after it sees this value outside a pattern.
+    pub const INFERRED: DefId = DefId(u32::MAX - 1);
+
+    pub fn is_resolved(self) -> bool { self != DefId::UNRESOLVED && self != DefId::INFERRED }
 }
 
 /// Identity of one loaded module.
@@ -196,7 +203,7 @@ impl TyHead {
             TyHead::Str => "str",
             TyHead::Pointer => "ptr", TyHead::Slice => "slice",
             TyHead::Array => "array", TyHead::Tuple => "tuple", TyHead::Simd => "simd",
-            TyHead::Function => "proc",
+            TyHead::Function => "fn",
         }
     }
 }

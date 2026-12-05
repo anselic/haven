@@ -8,7 +8,7 @@ import std/numeric/f32
 import std/numeric/f64
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println((1e-3f64).to_bits() == (0.001f64).to_bits());              // true
     println((1e-20f32).to_bits());                                     // 507307272
     println((2.5E+9f32).to_bits() == (2500000000.0f32).to_bits());     // true

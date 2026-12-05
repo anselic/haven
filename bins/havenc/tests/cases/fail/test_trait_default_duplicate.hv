@@ -7,7 +7,7 @@
 //@ error: inherits 'opt' as a default from trait 'T3'
 
 trait T3 {
-    proc opt(*self) i32 { return 1; }
+    fn opt(*self) -> i32 { return 1; }
 }
 
 struct S { x: i32 }
@@ -15,10 +15,10 @@ struct S { x: i32 }
 extend S: T3 {}
 
 extend S {
-    proc opt(*self) i32 { return 2; }
+    fn opt(*self) -> i32 { return 2; }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

@@ -13,7 +13,7 @@
 @!prelude
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     println("unreachable");
     return 0;
 }

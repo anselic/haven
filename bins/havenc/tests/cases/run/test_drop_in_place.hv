@@ -28,7 +28,7 @@ import std/string { String }
 struct Owner { data: *i32 }
 
 extend Owner: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         print("  drop owner "); println(*self.data);
         dealloc::<i32>(self.data);
     }
@@ -38,7 +38,7 @@ extend Owner: Delete {
 struct Wide { a: i32, b: i32, c: i32, owned: Owner }
 
 extend Wide: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         print("  drop wide "); println(self.a);
         // its own field is this method's business, so destroy it by hand here.
         drop_in_place::<Owner>(&self.owned, 1u64);
@@ -52,21 +52,21 @@ struct Nested { tag: i32, held: Owner }
 struct Bag<T> { data: *T, len: u64, cap: u64 }
 
 extend Bag<T>: Delete {
-    proc delete(*self) {
+    fn delete(*self) {
         print("bag of "); println(self.len);
         drop_in_place::<T>(self.data, self.len);
-        if (self.cap != 0u64) { dealloc::<T>(self.data); }
+        if self.cap != 0u64 { dealloc::<T>(self.data); }
     }
 }
 
-proc bag_new<T>() Bag<T> {
+fn bag_new<T>() -> Bag<T> {
     return Bag::<T> { data: null::<*T>(), len: 0u64, cap: 0u64 };
 }
 
-proc bag_push<T>(b: *Bag<T>, value: T) {
-    if (b.cap < b.len + 1u64) {
+fn bag_push<T>(b: *Bag<T>, value: T) {
+    if b.cap < b.len + 1u64 {
         let grown: u64 = b.cap * 2u64;
-        if (grown == 0u64) { grown = 4u64; }
+        if grown == 0u64 { grown = 4u64; }
         b.data = realloc::<T>(b.data, grown).unwrap();
         b.cap = grown;
     }
@@ -75,14 +75,14 @@ proc bag_push<T>(b: *Bag<T>, value: T) {
     b.len = b.len + 1u64;
 }
 
-proc owner(n: i32) Owner {
+fn owner(n: i32) -> Owner {
     let p: *i32 = realloc::<i32>(null::<*i32>(), 1u64).unwrap();
     ptr_write::<i32>(p, n);
     return Owner { data: p };
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // `T` owns nothing: the element pass expands to nothing, and the bag still
     // frees its buffer.
     let nums: Bag<i32> = bag_new::<i32>();

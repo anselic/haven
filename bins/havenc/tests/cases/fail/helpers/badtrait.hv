@@ -8,5 +8,5 @@
 // silently left as-is and only surfaced much later as a mismatch against the
 // *importing* module's mangled `Buf`.
 pub trait Show {
-    proc show(*self) Buf;
+    fn show(*self) -> Buf;
 }

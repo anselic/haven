@@ -9,7 +9,7 @@ struct Buf<T, const N: u32> {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let b: Buf<i32, 4> = Buf::<i32, 4> { data: [10, 20, 30, 40], len: 4u32 };
     println(b.data[0]);             // 10
     println(b.data[3]);             // 40

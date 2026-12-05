@@ -5,6 +5,6 @@
 struct Point { x: i32, y: i32 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }

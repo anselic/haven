@@ -18,48 +18,48 @@ enum Res<T> { Ok { val: T }, Err { code: i32 } }
 
 struct Holder { slot: Option<i32> }
 
-proc unwrap_or(o: Option<i32>, default: i32) i32 {
-    match (o) {
+fn unwrap_or(o: Option<i32>, default: i32) -> i32 {
+    match o {
         Option::Some(v) -> { return v; }
         Option::None -> { return default; }
     }
 }
 
-proc unwrap_or64(o: Option<i64>, default: i64) i64 {
-    match (o) {
+fn unwrap_or64(o: Option<i64>, default: i64) -> i64 {
+    match o {
         Option::Some(v) -> { return v; }
         Option::None -> { return default; }
     }
 }
 
-proc pick<T>(o: Option<T>, default: T) T {
-    match (o) {
+fn pick<T>(o: Option<T>, default: T) -> T {
+    match o {
         Option::Some(v) -> { return v; }
         Option::None -> { return default; }
     }
 }
 
-proc show_res(r: Res<i32>) i32 {
-    match (r) {
+fn show_res(r: Res<i32>) -> i32 {
+    match r {
         Res::Ok { val } -> { return val; }
         Res::Err { code } -> { return 0 - code; }
     }
 }
 
-// return position: the proc's return type is the expectation, for both the
+// return position: the fn's return type is the expectation, for both the
 // tuple variant and the bare unit one.
-proc find(x: i32) Option<i32> {
-    if (x > 0) { return Option::Some(x); }
+fn find(x: i32) -> Option<i32> {
+    if x > 0 { return Option::Some(x); }
     return Option::None;
 }
 
 // inside a generic body the expectation is `Option<T>`, `T` being the
-// enclosing proc's own parameter; mono substitutes it exactly as it would a
+// enclosing fn's own parameter; mono substitutes it exactly as it would a
 // forwarded turbofish `Option::Some::<T>(x)`.
-proc wrap<T>(x: T) Option<T> { return Option::Some(x); }
+fn wrap<T>(x: T) -> Option<T> { return Option::Some(x); }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     // the annotation supplies the arguments; `None` in both spellings.
     let a: Option<i32> = Option::Some(42);
     let b: Option<i32> = Option::None;
@@ -99,7 +99,7 @@ proc main() i32 {
     // nested: the outer expectation reaches the inner constructor through the
     // substituted payload type (`Option<Option<i32>>` asks `Option<i32>` of it).
     let n: Option<Option<i32>> = Option::Some(Option::Some(99));
-    match (n) {
+    match n {
         Option::Some(inner) -> { println(unwrap_or(inner, -1)); } // 99
         Option::None -> { println(-2); }
     }

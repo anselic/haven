@@ -7,23 +7,23 @@
 
 struct P { arr: [f32; 2] }
 
-proc make() [f32; 3] { return [1.0f32, 2.0f32, 3.0f32]; }
+fn make() -> [f32; 3] { return [1.0f32, 2.0f32, 3.0f32]; }
 
 /// the parameter is the callee's own copy; a copy of it must not write it either
-proc from_param(x: [f32; 3]) f32 {
+fn from_param(x: [f32; 3]) -> f32 {
     let y: [f32; 3] = x;
     y[0u64] = 9.0f32;
     return x[0u64];
 }
 
-proc from_ptr_elem(rows: *[f32; 2]) f32 {
+fn from_ptr_elem(rows: *[f32; 2]) -> f32 {
     let r: [f32; 2] = rows[1u64];
     r[0u64] = 9.0f32;
     return rows[1u64][0u64];
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let audio: [f32; 3] = make();
     let det: [f32; 3] = audio;
     det[0u64] = 9.0f32;
@@ -53,7 +53,7 @@ proc main() i32 {
     // a copy made in a loop: each pass gets the source as it is now
     let src: [i32; 2] = [0, 0];
     let i: i32 = 0;
-    while (i < 3) {
+    while i < 3 {
         let c: [i32; 2] = src;
         c[0u64] = 100;
         src[1u64] = src[1u64] + c[1u64] + 1;

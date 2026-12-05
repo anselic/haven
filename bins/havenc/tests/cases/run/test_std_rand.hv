@@ -5,16 +5,16 @@
 // use from a `without Alloc` callback, which is what the module exists for.
 import std/rand { Rng }
 
-proc noise_block(rng: *Rng, out: *f32, n: u64) void without Alloc {
+fn noise_block(rng: *Rng, out: *f32, n: u64) -> void without Alloc {
     let i: u64 = 0u64;
-    while (i < n) {
+    while i < n {
         out[i] = rng.bipolar_f32();
         i = i + 1u64;
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let r: Rng = Rng::new(42u64);
     println(r.next_u32());
     println(r.next_u32());

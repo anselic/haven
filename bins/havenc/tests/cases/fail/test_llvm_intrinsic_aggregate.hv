@@ -5,9 +5,9 @@
 //@ error: `(i32, bool)` cannot be passed to or returned from an LLVM intrinsic
 
 @llvm_intrinsic_exact("llvm.sadd.with.overflow.i32")
-extern sadd(a: i32, b: i32) (i32, bool) with [];
+extern sadd(a: i32, b: i32) -> (i32, bool) with [];
 
-proc main() i32 {
+fn main() -> i32 {
     let r = sadd(1, 2);
     return 0;
 }

@@ -11,21 +11,21 @@
 import helpers/slot { Slot, slot_or }
 
 // matched from a module that does not own the enum.
-proc unwrap_slot(s: Slot<i32>, default: i32) i32 {
-    match (s) {
+fn unwrap_slot(s: Slot<i32>, default: i32) -> i32 {
+    match s {
         Slot::Full(v) -> { return v; }
         Slot::Empty -> { return default; }
     }
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let full: Slot<i32> = Slot::Full::<i32>(30);
     let empty: Slot<i32> = Slot::Empty::<i32>();
 
     // matched in the entry module...
     let a: i32 = unwrap_slot(full, 0);   // 30
-    // ...and in the owning module, through its own generic proc.
+    // ...and in the owning module, through its own generic fn.
     let b: i32 = slot_or::<i32>(empty, 7); // 7
 
     // a second instance of the same template at a different type argument: it
@@ -33,6 +33,6 @@ proc main() i32 {
     let flag: Slot<bool> = Slot::Full::<bool>(true);
     let c: bool = slot_or::<bool>(flag, false);
 
-    if (c) { return a + b; }
+    if c { return a + b; }
     return 0;
 }

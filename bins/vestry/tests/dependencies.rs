@@ -16,7 +16,7 @@ fn workspace(root: &Path) {
             "[project]\nname = \"example_lib\"\nversion = \"0.1.0\"\nkind = [\"lib\"]\n"),
         ("example_lib/src/lib.hv",
             "import std/math { square }\n\
-             pub proc sumsq(a: i32, b: i32) i32 {\n\
+             pub fn sumsq(a: i32, b: i32) -> i32 {\n\
              \x20   return numerical_cast::<i32>(square(numerical_cast::<f64>(a)) \
              + square(numerical_cast::<f64>(b)));\n\
              }\n"),
@@ -25,7 +25,7 @@ fn workspace(root: &Path) {
              [dependencies]\nexample_lib = { path = \"../example_lib\" }\n"),
         ("app/src/main.hv",
             "import example_lib { sumsq }\n\
-             proc main() i32 {\n\
+             fn main() -> i32 {\n\
              \x20   println(sumsq(5, 3));\n\
              \x20   return 0;\n\
              }\n"),
@@ -75,7 +75,7 @@ fn resolves_transitive_dependency() {
     scaffold(dir.path(), &[
         ("deep/vestry.toml",
             "[project]\nname = \"deep\"\nversion = \"0.1.0\"\nkind = [\"lib\"]\n"),
-        ("deep/src/lib.hv", "pub proc bonus() i32 { return 100; }\n"),
+        ("deep/src/lib.hv", "pub fn bonus() -> i32 { return 100; }\n"),
     ]);
     // `example_lib` now depends on `deep` and uses its symbol, so `deep` must be
     // bound when `example_lib` compiles *and* when `app` (the leaf) re-resolves
@@ -85,7 +85,7 @@ fn resolves_transitive_dependency() {
          [dependencies]\ndeep = { path = \"../deep\" }\n").unwrap();
     std::fs::write(dir.path().join("example_lib/src/lib.hv"),
         "import deep { bonus }\n\
-         pub proc sumsq(a: i32, b: i32) i32 { return a * a + b * b + bonus(); }\n").unwrap();
+         pub fn sumsq(a: i32, b: i32) -> i32 { return a * a + b * b + bonus(); }\n").unwrap();
 
     let res = vestry(&dir.path().join("app"), &["run"]);
     assert!(res.status.success(), "transitive build/run failed: {}", err(&res));
@@ -110,9 +110,9 @@ fn scoped_workspace(root: &Path) {
         ("app/src/main.hv", "import facade { square }\n\
              import facade\n\
              import facade/option { Option }\n\
-             proc main() i32 {\n\
+             fn main() -> i32 {\n\
              \x20   let o: Option<i32> = Option::Some(7);\n\
-             \x20   if (o.unwrap() == 7 && square(4.0f64) == 16.0f64) { return 0; }\n\
+             \x20   if o.unwrap() == 7 && square(4.0f64) == 16.0f64 { return 0; }\n\
              \x20   return 1;\n\
              }\n"),
     ]);
@@ -129,13 +129,13 @@ fn rejects_distinct_packages_with_the_same_name() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
         ("left/vestry.toml", "[project]\nname = \"shared\"\nkind = [\"lib\"]\n"),
-        ("left/src/lib.hv", "pub proc left() i32 { return 1; }\n"),
+        ("left/src/lib.hv", "pub fn left() -> i32 { return 1; }\n"),
         ("right/vestry.toml", "[project]\nname = \"shared\"\nkind = [\"lib\"]\n"),
-        ("right/src/lib.hv", "pub proc right() i32 { return 2; }\n"),
+        ("right/src/lib.hv", "pub fn right() -> i32 { return 2; }\n"),
         ("facade/vestry.toml", "[project]\nname = \"facade\"\nkind = [\"lib\"]\n\n[dependencies]\nshared = { path = \"../right\" }\n"),
-        ("facade/src/lib.hv", "import shared { right }\npub proc value() i32 { return right(); }\n"),
+        ("facade/src/lib.hv", "import shared { right }\npub fn value() -> i32 { return right(); }\n"),
         ("app/vestry.toml", "[project]\nname = \"app\"\nkind = [\"bin\"]\n\n[dependencies]\nshared = { path = \"../left\" }\nfacade = { path = \"../facade\" }\n"),
-        ("app/src/main.hv", "proc main() i32 { return 0; }\n"),
+        ("app/src/main.hv", "fn main() -> i32 { return 0; }\n"),
     ]);
     let res = vestry(&dir.path().join("app"), &["build"]);
     assert!(!res.status.success(), "two distinct 'shared' packages must conflict");
@@ -154,7 +154,7 @@ fn direct_dependency_scope_preserves_public_reexports() {
     assert_eq!(facade_meta.direct_deps, ["core"]);
 
     std::fs::write(app.join("src/main.hv"),
-        "import core/option { Option }\nproc main() i32 { return 0; }\n").unwrap();
+        "import core/option { Option }\nfn main() -> i32 { return 0; }\n").unwrap();
     let res = vestry(&app, &["build"]);
     assert!(!res.status.success(), "app must not import transitive core");
     assert!(err(&res).contains("package 'core' is not a direct dependency of 'app'"),
@@ -169,7 +169,7 @@ fn direct_dependency_scope_preserves_public_reexports() {
     assert!(res.status.success(), "direct core import should work: {}", err(&res));
 
     std::fs::write(app.join("src/main.hv"),
-        "import core/option { Option }\nproc main() i32 { println(1); return 0; }\n").unwrap();
+        "import core/option { Option }\nfn main() -> i32 { println(1); return 0; }\n").unwrap();
     let res = vestry(&app, &["run"]);
     assert!(res.status.success(), "direct core should retain std's default prelude: {}", err(&res));
 }
@@ -185,9 +185,9 @@ fn chained_reexports_do_not_expose_intermediate_packages() {
     std::fs::write(app.join("src/main.hv"),
         "import facade2 { square }\n\
          import facade2/option { Option }\n\
-         proc main() i32 {\n\
+         fn main() -> i32 {\n\
          \x20   let o: Option<i32> = Option::Some(3);\n\
-         \x20   if (o.unwrap() == 3 && square(4.0f64) == 16.0f64) { return 0; }\n\
+         \x20   if o.unwrap() == 3 && square(4.0f64) == 16.0f64 { return 0; }\n\
          \x20   return 1;\n\
          }\n").unwrap();
     let res = vestry(&app, &["run"]);
@@ -195,7 +195,7 @@ fn chained_reexports_do_not_expose_intermediate_packages() {
 
     for hidden in ["facade", "core"] {
         std::fs::write(app.join("src/main.hv"), format!(
-            "import {hidden}/option\nproc main() i32 {{ return 0; }}\n")).unwrap();
+            "import {hidden}/option\nfn main() -> i32 {{ return 0; }}\n")).unwrap();
         let res = vestry(&app, &["build"]);
         assert!(!res.status.success(), "{hidden} must stay transitive");
         assert!(err(&res).contains(&format!(
@@ -211,9 +211,9 @@ fn core_can_compile_without_std() {
     let executable = dir.path().join(if cfg!(windows) { "app.exe" } else { "app" });
     std::fs::write(&source, "import core/option { Option }\n\
         import core/math { square }\n\
-        proc main() i32 {\n\
+        fn main() -> i32 {\n\
         \x20 let x: Option<i32> = Option::Some(5);\n\
-        \x20 if (x.unwrap() == 5 && square(3.0f64) == 9.0f64) { return 0; }\n\
+        \x20 if x.unwrap() == 5 && square(3.0f64) == 9.0f64 { return 0; }\n\
         \x20 return 1;\n\
         }\n").unwrap();
     let core = common::std_meta().with_file_name("core.hvmeta");
@@ -305,8 +305,8 @@ fn binary_with_c_table_builds_and_runs() {
         ("app/c/glue.c",
             "#include <math.h>\ndouble glue_hypot(double a, double b) { return hypot(a, b); }\n"),
         ("app/src/main.hv",
-            "extern glue_hypot(a: f64, b: f64) f64;\n\
-             proc main() i32 {\n\
+            "extern glue_hypot(a: f64, b: f64) -> f64;\n\
+             fn main() -> i32 {\n\
              \x20   println(numerical_cast::<i32>(glue_hypot(3.0f64, 4.0f64)));\n\
              \x20   return 0;\n\
              }\n"),

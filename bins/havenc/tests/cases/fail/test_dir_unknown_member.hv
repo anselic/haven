@@ -5,6 +5,6 @@
 import geom/shapes
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return shapes::rect::no_such_thing();
 }

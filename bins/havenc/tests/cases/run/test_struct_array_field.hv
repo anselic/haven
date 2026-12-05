@@ -9,7 +9,7 @@ struct Grid {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let s: Grid = Grid { data: [100, 200, 300], tag: 9 };
     println(s.data[0]);  // 100
     println(s.data[2]);  // 300

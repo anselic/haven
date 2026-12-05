@@ -8,23 +8,23 @@ struct Point {
     y: i32,
 
     // associated function (no receiver), called as `Point::new(...)`
-    proc new(x: i32, y: i32) Point {
+    fn new(x: i32, y: i32) -> Point {
         return Point { x: x, y: y };
     }
 
     // pointer receiver: `self.x` auto-derefs `*self`
-    proc sum(*self) i32 {
+    fn sum(*self) -> i32 {
         return self.x + self.y;
     }
 
-    proc shifted(*self, dx: i32, dy: i32) Point {
+    fn shifted(*self, dx: i32, dy: i32) -> Point {
         return Point { x: self.x + dx, y: self.y + dy };
     }
 }
 
 // methods added out-of-body; `doubled` calls `sum` on the same `*self`
 extend Point {
-    proc doubled(*self) i32 {
+    fn doubled(*self) -> i32 {
         return self.sum() * 2;
     }
 }
@@ -37,8 +37,8 @@ enum Dir {
     West,
 
     // value receiver: `match (self)` scrutinizes the enum by value
-    proc turn_cost(self) i32 {
-        match (self) {
+    fn turn_cost(self) -> i32 {
+        match self {
             Dir::North -> { return 1; }
             Dir::East  -> { return 2; }
             Dir::South -> { return 3; }
@@ -48,7 +48,7 @@ enum Dir {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let p: Point = Point::new(3, 4);
     println(p.sum());       // 7   (autoref: &p)
     println(p.doubled());   // 14

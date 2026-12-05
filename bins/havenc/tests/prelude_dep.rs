@@ -74,18 +74,18 @@ fn mini_lib() -> Vec<(&'static str, &'static str)> {
         ("mini/lib.hv",
          "@!prelude\n\
           import text { shout }\n\
-          extern rt_puts(s: str) void;\n\
+          extern rt_puts(s: str) -> void;\n\
           @lang(delete)\n\
           pub trait Delete {\n\
-          \x20   proc delete(*self);\n\
+          \x20   fn delete(*self);\n\
           }\n\
-          pub proc say(s: str) void { rt_puts(s); rt_puts(\"\\n\"); }\n\
-          pub proc yell(s: str) void { say(shout(s)); }\n\
-          pub proc double(x: i32) i32 { return x * 2; }\n"),
+          pub fn say(s: str) -> void { rt_puts(s); rt_puts(\"\\n\"); }\n\
+          pub fn yell(s: str) -> void { say(shout(s)); }\n\
+          pub fn double(x: i32) -> i32 { return x * 2; }\n"),
         // no import of `lib` here: `shout` calls `say`, which is in scope only
         // because this module's own package supplies the prelude.
         ("mini/text.hv",
-         "pub proc shout(s: str) str { say(\"(shouting)\"); return s; }\n"),
+         "pub fn shout(s: str) -> str { say(\"(shouting)\"); return s; }\n"),
         ("mini/rt.c", RT_STUB_C),
     ]
 }
@@ -101,7 +101,7 @@ fn build_mini(dir: &Path) -> std::process::Output {
 fn delegated_lang_item_must_be_publicly_reexported() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("base/lib.hv", "@!prelude\n@lang(delete)\npub trait Delete { proc delete(*self); }\n"),
+        ("base/lib.hv", "@!prelude\n@lang(delete)\npub trait Delete { fn delete(*self); }\n"),
         ("outer/lib.hv", "@!prelude\nimport base { Delete }\n"),
     ]);
     let base = dir.path().join("base.hvmeta");
@@ -134,7 +134,7 @@ fn prelude_comes_from_the_nominated_package() {
         "a package that supplies its own prelude must build: {}", stderr_of(&built));
 
     std::fs::write(dir.path().join("main.hv"),
-        "proc main() i32 {\n\
+        "fn main() -> i32 {\n\
          \x20   yell(\"hello from mini\");\n\
          \x20   return double(21);\n\
          }\n").unwrap();
@@ -159,7 +159,7 @@ fn nominating_a_prelude_displaces_the_embedded_one() {
     assert!(build_mini(dir.path()).status.success());
 
     std::fs::write(dir.path().join("main.hv"),
-        "proc main() i32 { println(1); return 0; }\n").unwrap();
+        "fn main() -> i32 { println(1); return 0; }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv",
@@ -180,7 +180,7 @@ fn a_dependency_prelude_is_discovered_without_a_flag() {
     assert!(build_mini(dir.path()).status.success());
 
     std::fs::write(dir.path().join("main.hv"),
-        "proc main() i32 { yell(\"hi\"); return double(21); }\n").unwrap();
+        "fn main() -> i32 { yell(\"hi\"); return double(21); }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", &["--dep", "mini=mini.hvmeta"], &app);
@@ -203,7 +203,7 @@ fn leaf_cannot_declare_a_prelude_when_a_dependency_supplies_one() {
 
     std::fs::write(dir.path().join("main.hv"),
         "@!prelude\n\
-         proc main() i32 { return double(0); }\n").unwrap();
+         fn main() -> i32 { return double(0); }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", &["--dep", "mini=mini.hvmeta"], &app);
@@ -226,18 +226,18 @@ fn two_prelude_dependencies_conflict_until_one_is_nominated() {
     scaffold(dir.path(), &[
         ("mini2/lib.hv",
          "@!prelude\n\
-          extern rt_puts(s: str) void;\n\
+          extern rt_puts(s: str) -> void;\n\
           @lang(delete)\n\
           pub trait Delete {\n\
-          \x20   proc delete(*self);\n\
+          \x20   fn delete(*self);\n\
           }\n\
-          pub proc hush(s: str) void { rt_puts(s); }\n"),
+          pub fn hush(s: str) -> void { rt_puts(s); }\n"),
     ]);
     assert!(build_lib(dir.path(), "mini2/lib.hv", "mini2", &["--prelude", "mini2"],
                       &dir.path().join("mini2")).status.success());
 
     std::fs::write(dir.path().join("main.hv"),
-        "proc main() i32 { return double(21); }\n").unwrap();
+        "fn main() -> i32 { return double(21); }\n").unwrap();
 
     // both provide a prelude, no `--prelude`: ambiguous, and it says so.
     let app = dir.path().join("app");
@@ -261,7 +261,7 @@ fn two_prelude_dependencies_conflict_until_one_is_nominated() {
 #[test]
 fn prelude_flag_requires_a_bound_package() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("main.hv"), "proc main() i32 { return 0; }\n").unwrap();
+    std::fs::write(dir.path().join("main.hv"), "fn main() -> i32 { return 0; }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", &["--prelude", "ghost"], &app);
@@ -277,11 +277,11 @@ fn prelude_flag_requires_a_bound_package() {
 fn nominated_package_must_claim_to_be_a_prelude() {
     let dir = tempfile::tempdir().unwrap();
     scaffold(dir.path(), &[
-        ("plain/lib.hv", "pub proc thing() i32 { return 1; }\n"),
+        ("plain/lib.hv", "pub fn thing() -> i32 { return 1; }\n"),
     ]);
     assert!(build_lib(dir.path(), "plain/lib.hv", "plain", &[],
                       &dir.path().join("plain")).status.success());
-    std::fs::write(dir.path().join("main.hv"), "proc main() i32 { return 0; }\n").unwrap();
+    std::fs::write(dir.path().join("main.hv"), "fn main() -> i32 { return 0; }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv",
@@ -301,7 +301,7 @@ fn a_prelude_package_must_supply_the_lang_items() {
     scaffold(dir.path(), &[
         ("half/lib.hv",
          "@!prelude\n\
-          pub proc thing() i32 { return 1; }\n"),
+          pub fn thing() -> i32 { return 1; }\n"),
     ]);
     // half nominates itself the prelude but declares no `@lang(delete)`.
     let res = build_lib(dir.path(), "half/lib.hv", "half", &["--prelude", "half"],
@@ -315,7 +315,7 @@ fn a_prelude_package_must_supply_the_lang_items() {
 #[test]
 fn no_prelude_and_prelude_are_exclusive() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("main.hv"), "proc main() i32 { return 0; }\n").unwrap();
+    std::fs::write(dir.path().join("main.hv"), "fn main() -> i32 { return 0; }\n").unwrap();
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", &["--no-prelude", "--prelude", "mini"], &app);
     assert!(!res.status.success());
@@ -332,15 +332,15 @@ fn std_stub() -> Vec<(&'static str, &'static str)> {
         ("stdsrc/lib.hv",
          "@!prelude\n\
           import text { shout }\n\
-          extern rt_puts(s: str) void;\n\
+          extern rt_puts(s: str) -> void;\n\
           @lang(delete)\n\
           pub trait Delete {\n\
-          \x20   proc delete(*self);\n\
+          \x20   fn delete(*self);\n\
           }\n\
-          pub proc say(s: str) void { rt_puts(s); rt_puts(\"\\n\"); }\n\
-          pub proc double(x: i32) i32 { return x * 2; }\n"),
+          pub fn say(s: str) -> void { rt_puts(s); rt_puts(\"\\n\"); }\n\
+          pub fn double(x: i32) -> i32 { return x * 2; }\n"),
         ("stdsrc/text.hv",
-         "pub proc shout(s: str) str { say(\"(shouting)\"); return s; }\n"),
+         "pub fn shout(s: str) -> str { say(\"(shouting)\"); return s; }\n"),
         ("stdsrc/rt.c", RT_STUB_C),
     ]
 }
@@ -369,7 +369,7 @@ fn std_can_be_supplied_by_a_dependency() {
 
     std::fs::write(dir.path().join("main.hv"),
         "import std/text { shout }\n\
-         proc main() i32 {\n\
+         fn main() -> i32 {\n\
          \x20   say(shout(\"world\"));\n\
          \x20   return double(21);\n\
          }\n").unwrap();
@@ -400,7 +400,7 @@ fn binding_std_moves_the_default_prelude_and_does_not_double_load() {
 
     std::fs::write(dir.path().join("main.hv"),
         "import std/text { shout }\n\
-         proc main() i32 {\n\
+         fn main() -> i32 {\n\
          \x20   say(shout(\"hi\"));\n\
          \x20   return double(0);\n\
          }\n").unwrap();
@@ -418,7 +418,7 @@ fn binding_std_moves_the_default_prelude_and_does_not_double_load() {
     assert!(res.status.success(),
         "default prelude should follow std to the dep: {}", stderr_of(&res));
 
-    // exactly one definition of the imported std proc: a second (fnv1a-suffixed)
+    // exactly one definition of the imported std fn: a second (fnv1a-suffixed)
     // copy would mean the embedded tree was loaded alongside the dep.
     let ll = std::fs::read_to_string(app.with_extension("ll")).unwrap();
     let defs = ll.lines()
@@ -449,7 +449,7 @@ fn dep_supplied_runtime_replaces_the_embedded_runtime() {
     assert!(built.status.success(), "std stub shipping C must build: {}", stderr_of(&built));
 
     std::fs::write(dir.path().join("main.hv"),
-        "proc main() i32 { say(\"from dep runtime\"); return double(0); }\n").unwrap();
+        "fn main() -> i32 { say(\"from dep runtime\"); return double(0); }\n").unwrap();
 
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv",
@@ -491,9 +491,9 @@ fn a_lang_item_needs_a_prelude_to_belong_to() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("main.hv"),
         "@lang(delete)\n\
-         pub trait Delete { proc delete(*self); }\n\
+         pub trait Delete { fn delete(*self); }\n\
          \n\
-         proc main() i32 { return 0; }\n").unwrap();
+         fn main() -> i32 { return 0; }\n").unwrap();
     let app = dir.path().join("app");
     let res = build_app(dir.path(), "main.hv", &["--no-prelude"], &app);
 

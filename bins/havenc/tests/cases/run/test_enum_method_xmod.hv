@@ -8,12 +8,12 @@
 
 import helpers/shapes { Kind, Ranked }
 
-proc via_bound<T: Ranked>(x: *T) i32 {
+fn via_bound<T: Ranked>(x: *T) -> i32 {
     return x.ranked();
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let k: Kind = Kind::Large;
     // 9 (direct receiver call) + 18 (through the trait bound) = 27... minus 7.
     return k.rank() + via_bound::<Kind>(&k) - 7;

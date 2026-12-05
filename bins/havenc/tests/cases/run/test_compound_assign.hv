@@ -1,0 +1,42 @@
+// Compound assignment: `a op= b` is `a = a op b`, for every arithmetic and
+// bitwise operator, on locals, fields, indexed elements and through pointers.
+
+struct Acc { total: i32, hits: u64 }
+
+fn bump(a: *Acc, by: i32) {
+    a.total += by;
+    a.hits += 1u64;
+}
+
+fn main() -> i32 {
+    let x = 10;
+    x += 5;   println(x);   // 15
+    x -= 3;   println(x);   // 12
+    x *= 4;   println(x);   // 48
+    x /= 5;   println(x);   // 9
+    x %= 4;   println(x);   // 1
+    x <<= 6;  println(x);   // 64
+    x >>= 2;  println(x);   // 16
+    x |= 3;   println(x);   // 19
+    x &= 6;   println(x);   // 2
+    x ^= 7;   println(x);   // 5
+
+    let xs: [i32; 3] = [1, 2, 3];
+    let i = 0u64;
+    while i < 3u64 {
+        xs[i] *= 10;
+        i += 1u64;
+    }
+    println(xs[0] + xs[1] + xs[2]);   // 60
+
+    let a = Acc { total: 0, hits: 0u64 };
+    bump(&a, 4);
+    bump(&a, 6);
+    println(a.total);   // 10
+    println(a.hits);    // 2
+
+    let f = 1.5f64;
+    f *= 2.0f64;
+    println(f);         // 3
+    return 0;
+}

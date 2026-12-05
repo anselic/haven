@@ -1,8 +1,8 @@
 //@ error: non-exhaustive match on an integer type
 @export
-proc main() i32 {
+fn main() -> i32 {
     let n: i32 = 3;
-    match (n) {
+    match n {
         0 -> { return 1; }
         1 -> { return 2; }
     }

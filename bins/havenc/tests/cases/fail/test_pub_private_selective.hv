@@ -6,7 +6,7 @@
 import std/alloc { rt_alloc }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     return 0;
 }
 

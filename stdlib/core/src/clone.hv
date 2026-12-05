@@ -10,12 +10,12 @@
 //! custom types that support duplication:
 //! ```hv
 //! extend Point: Clone {
-//!     proc clone(*self) Point { return Point { x: self.x, y: self.y }; }
+//!     fn clone(*self) -> Point { return Point { x: self.x, y: self.y }; }
 //! }
 //! ```
 
 pub trait Clone {
-    proc clone(*self) Self;
+    fn clone(*self) -> Self;
 }
 
 // --- scalars
@@ -24,22 +24,20 @@ pub trait Clone {
 // view (also `Copy`), and cloning it yields the same view - copying the *text*
 // into an owned buffer is `String::from_str`, a different operation.
 
-extend u8:  Clone { proc clone(*self) u8  { return *self; } }
-extend u16: Clone { proc clone(*self) u16 { return *self; } }
-extend u32: Clone { proc clone(*self) u32 { return *self; } }
-extend u64: Clone { proc clone(*self) u64 { return *self; } }
-extend i16: Clone { proc clone(*self) i16 { return *self; } }
-extend i32: Clone { proc clone(*self) i32 { return *self; } }
-extend i64: Clone { proc clone(*self) i64 { return *self; } }
-extend f32: Clone { proc clone(*self) f32 { return *self; } }
-extend f64: Clone { proc clone(*self) f64 { return *self; } }
-extend bool: Clone { proc clone(*self) bool { return *self; } }
-extend str: Clone { proc clone(*self) str { return *self; } }
+extend u8:  Clone { fn clone(*self) -> u8  { return *self; } }
+extend u16: Clone { fn clone(*self) -> u16 { return *self; } }
+extend u32: Clone { fn clone(*self) -> u32 { return *self; } }
+extend u64: Clone { fn clone(*self) -> u64 { return *self; } }
+extend i16: Clone { fn clone(*self) -> i16 { return *self; } }
+extend i32: Clone { fn clone(*self) -> i32 { return *self; } }
+extend i64: Clone { fn clone(*self) -> i64 { return *self; } }
+extend f32: Clone { fn clone(*self) -> f32 { return *self; } }
+extend f64: Clone { fn clone(*self) -> f64 { return *self; } }
+extend bool: Clone { fn clone(*self) -> bool { return *self; } }
+extend str: Clone { fn clone(*self) -> str { return *self; } }
 
 // --- containers
 
 extend [T]: Clone {
-    proc clone(*self) [T] {
-        return *self;
-    }
+    fn clone(*self) -> [T] = *self;
 }

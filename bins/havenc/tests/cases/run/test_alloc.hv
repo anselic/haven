@@ -5,14 +5,14 @@ struct Vec2 {
     y: f32,
 }
 
-proc new_vec2_heap(x: f32, y: f32) *Vec2 {
+fn new_vec2_heap(x: f32, y: f32) -> *Vec2 {
     let ptr: *Vec2 = alloc::<Vec2>(1u64).unwrap();
     ptr.x = x;
     ptr.y = y;
     return ptr;
 }
 
-proc vec2_add(a: *Vec2, b: *Vec2) *Vec2 {
+fn vec2_add(a: *Vec2, b: *Vec2) -> *Vec2 {
     let ptr: *Vec2 = alloc::<Vec2>(1u64).unwrap();
     ptr.x = a.x + b.x;
     ptr.y = a.y + b.y;
@@ -20,7 +20,7 @@ proc vec2_add(a: *Vec2, b: *Vec2) *Vec2 {
 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let v: *Vec2 = new_vec2_heap(1.0, 2.0);
     let u: *Vec2 = new_vec2_heap(3.0, 4.0);
 

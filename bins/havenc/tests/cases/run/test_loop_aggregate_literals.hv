@@ -7,11 +7,11 @@
 struct Vec2 { x: f32, y: f32 }
 
 @export
-proc main() i32 {
+fn main() -> i32 {
     let i: i32 = 0;
     let acc: f32 = 0.0f32;
     let sum: i32 = 0;
-    while (i < 4) {
+    while i < 4 {
         // struct literal whose fields depend on the loop var -> must be
         // recomputed into the same slot every iteration
         let v: Vec2 = Vec2 { x: 1.0f32, y: 2.0f32 };
