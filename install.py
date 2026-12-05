@@ -2,15 +2,86 @@
 
 import os
 import sys
+import stat
 import shutil
 import platform
 import argparse
 import subprocess
+import time
 from pathlib import Path
 
 LIB_ARTIFACTS = ("core.hvmeta", "std.hvmeta")
 
 DEFAULT_DEST = Path.home() / ".vestry"
+
+# Library sources are installed under `<dest>/src/<package>/`, mirroring each
+# package's `src/` tree, so `<dest>/src/std/vec.hv` is the module `std/vec`.
+# Tools that need to show library code (the language server's go-to-definition)
+# open these files rather than digging the source back out of the `.hvmeta`.
+SRC_DIR = "src"
+
+def remove_tree(path):
+    """Delete `path`, including the read-only files `install_sources` leaves."""
+    def make_writable_and_retry(func, target, _exc):
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        func(target)
+    shutil.rmtree(path, onerror=make_writable_and_retry)
+
+def stale_binaries(dest_dir, bin_name):
+    """Old copies `install_binary` renamed aside: `<bin>.<stamp>.old`."""
+    return dest_dir.glob(f"{bin_name}.*.old")
+
+def install_binary(src_file, dest_file):
+    """Copy `src_file` over `dest_file`, even while `dest_file` is running.
+
+    Windows refuses to overwrite a running executable - `haven-lsp` stays up as
+    long as an editor has a haven file open - but it does allow renaming one.
+    So when the copy is refused, the running binary is renamed aside to
+    `<bin>.<stamp>.old` and the new one copied into its place; the process
+    keeps running from the renamed file until it exits. Leftovers from earlier
+    installs are deleted first, and any still in use are left for next time.
+    """
+    for stale in stale_binaries(dest_file.parent, dest_file.name):
+        try:
+            stale.unlink()
+        except OSError:
+            pass  # still running; a later install will get it
+    try:
+        shutil.copy2(src_file, dest_file)
+        return None
+    except PermissionError:
+        if not dest_file.exists():
+            raise
+    aside = dest_file.with_name(f"{dest_file.name}.{time.time_ns()}.old")
+    dest_file.rename(aside)
+    try:
+        shutil.copy2(src_file, dest_file)
+    except Exception:
+        aside.rename(dest_file)  # put the working binary back
+        raise
+    return aside
+
+def install_sources(dest_dir, pkg):
+    """Replace `<dest>/src/<pkg>/` with a fresh copy of `stdlib/<pkg>/src/`.
+
+    The old copy is removed first so a module deleted from the library does not
+    linger. The files are made read-only: they are what the editor jumps to for
+    library code, and an edit there would change nothing the compiler sees.
+    """
+    src = Path("stdlib") / pkg / "src"
+    out = dest_dir / SRC_DIR / pkg
+    try:
+        if out.exists():
+            remove_tree(out)
+        shutil.copytree(src, out)
+        for f in out.rglob("*"):
+            if f.is_file():
+                os.chmod(f, stat.S_IREAD)
+        print(f"Installed {pkg} sources to {out}")
+        return True
+    except Exception as e:
+        print(f"Failed to install {pkg} sources: {e}")
+        return False
 
 def build_lib(source_dir, dest_dir, pkg, artifact, env=None):
     exe_ext = ".exe" if platform.system() == "Windows" else ""
@@ -80,6 +151,27 @@ def main():
                         removed_any = True
                     except Exception as e:
                         print(f"Failed to delete {target_file}: {e}")
+            for bin_name in binaries:
+                for stale in stale_binaries(d, bin_name):
+                    try:
+                        stale.unlink()
+                        print(f"Deleted {stale}")
+                        removed_any = True
+                    except Exception as e:
+                        print(f"Failed to delete {stale}: {e}")
+
+        src_root = dest_dir / SRC_DIR
+        for package in ("core", "std"):
+            target_dir = src_root / package
+            if target_dir.is_dir():
+                try:
+                    remove_tree(target_dir)
+                    print(f"Deleted {target_dir}")
+                    removed_any = True
+                except Exception as e:
+                    print(f"Failed to delete {target_dir}: {e}")
+        if src_root.is_dir() and not any(src_root.iterdir()):
+            src_root.rmdir()
 
         if not removed_any:
             print("No binaries found to remove.")
@@ -122,15 +214,23 @@ def main():
             if src_file.exists():
                 dest_file = dest_dir / bin_name
                 try:
-                    shutil.copy2(src_file, dest_file)
+                    aside = install_binary(src_file, dest_file)
                     print(f"Copied {bin_name} to {dest_file}")
+                    if aside is not None:
+                        print(f"  (the old {bin_name} is still running; it was moved to "
+                              f"{aside.name} and is deleted on a later install. "
+                              f"Restart whatever runs it to pick up the new one.)")
                 except Exception as e:
                     print(f"Failed to copy {bin_name}: {e}")
             else:
                 print(f"Warning: {src_file} not found in {source_dir}. Skipping.")
 
+        # Each package's sources go in only once its artifact built, so the
+        # installed sources always match the installed `.hvmeta`.
         for package, artifact in (("core", LIB_ARTIFACTS[0]), ("std", LIB_ARTIFACTS[1])):
             if not build_lib(source_dir, dest_dir, package, artifact):
+                sys.exit(1)
+            if not install_sources(dest_dir, package):
                 sys.exit(1)
 
         # `~/.vestry` is not on `PATH` by default; nudge the user to add it.

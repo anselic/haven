@@ -8,6 +8,7 @@ mod context;
 mod generics;
 mod enums;
 mod infer;
+mod query;
 
 // Public surface re-exported for the rest of the crate (mil.rs) and the driver.
 pub use context::{Context, EnumDef, GenericFnSig, MethodCall, RecvAdjust, TraitDef, TraitMethodSig, ENUM_TAG_FIELD, ENUM_PAYLOAD_FIELD};

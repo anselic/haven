@@ -59,7 +59,7 @@ fn main() {
         args.input.file_stem().map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "pkg".to_string())
     });
-    let haven_check::deps::Bound { deps, direct: direct_deps, default_std } =
+    let haven_check::deps::Bound { deps, direct: direct_deps, default_std, .. } =
         haven_check::deps::bind(&args.dep, &args.available_dep,
             args.prelude.as_deref() != Some(self_pkg.as_str()))
         .unwrap_or_else(|e| fatal(e));

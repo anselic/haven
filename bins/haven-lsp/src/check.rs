@@ -15,6 +15,7 @@ use lsp_types::{
     Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, Position, Range, Url,
 };
 
+use crate::index;
 use crate::project::Plan;
 
 /// What the editor has open: canonical path -> the URI the client knows the
@@ -27,7 +28,18 @@ pub type ByFile = HashMap<Url, Vec<Diagnostic>>;
 /// The name diagnostics are attributed to in the editor.
 const SOURCE: &str = "haven";
 
-/// Check the program `plan` describes and add what is found to `out`.
+/// What one check leaves behind besides diagnostics.
+#[derive(Default)]
+pub struct Found {
+    /// The hover and definition index of the package's files.
+    pub index: index::Index,
+    /// The directories of installed library sources this check's dependencies
+    /// point into (see [`index::Sources::library_roots`]).
+    pub library_roots: Vec<PathBuf>,
+}
+
+/// Check the program `plan` describes, add its diagnostics to `out`, and add
+/// what the editor can ask about its files to `found`.
 ///
 /// `anchor` is the document that takes any diagnostic with no place of its own:
 /// a failure before any source is read, or one inside a dependency's source,
@@ -35,13 +47,15 @@ const SOURCE: &str = "haven";
 ///
 /// A panic inside the compiler is caught and reported as a diagnostic, so one
 /// compiler bug costs one check and not the server.
-pub fn run(plan: &Plan, docs: &Docs, anchor: &Url, out: &mut ByFile) {
+pub fn run(plan: &Plan, docs: &Docs, anchor: &Url, out: &mut ByFile, found: &mut Found) {
     let checked = catch_unwind(AssertUnwindSafe(|| check(plan, docs, anchor)));
     match checked {
-        Ok(found) => {
-            for (uri, diag) in found {
+        Ok((diags, this)) => {
+            for (uri, diag) in diags {
                 out.entry(uri).or_default().push(diag);
             }
+            found.index.extend(this.index);
+            found.library_roots.extend(this.library_roots);
         }
         Err(payload) => {
             let what = payload.downcast_ref::<&str>().map(|s| s.to_string())
@@ -54,8 +68,8 @@ pub fn run(plan: &Plan, docs: &Docs, anchor: &Url, out: &mut ByFile) {
     }
 }
 
-fn check(plan: &Plan, docs: &Docs, anchor: &Url) -> Vec<(Url, Diagnostic)> {
-    let fail = |msg: String| vec![(anchor.clone(), unplaced(msg))];
+fn check(plan: &Plan, docs: &Docs, anchor: &Url) -> (Vec<(Url, Diagnostic)>, Found) {
+    let fail = |msg: String| (vec![(anchor.clone(), unplaced(msg))], Found::default());
 
     let bound = match deps::bind(&plan.direct, &plan.available, !plan.provides_prelude) {
         Ok(b) => b,
@@ -76,7 +90,7 @@ fn check(plan: &Plan, docs: &Docs, anchor: &Url) -> Vec<(Url, Diagnostic)> {
     };
 
     let arena = Bump::new();
-    let Checked { files, diags, .. } = haven_check::check(&CheckInput {
+    let Checked { files, diags, program } = haven_check::check(&CheckInput {
         entry: &plan.entry,
         package: plan.package.as_deref(),
         prelude,
@@ -87,7 +101,12 @@ fn check(plan: &Plan, docs: &Docs, anchor: &Url) -> Vec<(Url, Diagnostic)> {
         read: &read,
     }, &arena);
 
-    diags.iter().map(|d| convert(d, &files, docs, anchor)).collect()
+    let sources = index::Sources::new(bound.artifacts.clone());
+    let found = Found {
+        index: program.as_ref().map(|p| index::build(p, &files, &sources)).unwrap_or_default(),
+        library_roots: sources.library_roots(),
+    };
+    (diags.iter().map(|d| convert(d, &files, docs, anchor)).collect(), found)
 }
 
 /// A diagnostic with no source location, shown at the top of its document.
@@ -169,7 +188,7 @@ fn locate(span: &Span, files: &Files, docs: &Docs) -> Option<(Url, Range)> {
 
 /// A `file:` URI for a canonical path. On Windows a canonical path carries the
 /// `\\?\` verbatim prefix, which is not part of any URI an editor would use.
-fn path_to_uri(path: &Path) -> Option<Url> {
+pub fn path_to_uri(path: &Path) -> Option<Url> {
     let text = path.to_string_lossy();
     let plain = match text.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => Path::new(rest),

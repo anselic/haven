@@ -21,6 +21,9 @@ pub struct Bound {
     /// rather than one the caller bound, which makes it the fallback-priority
     /// prelude provider.
     pub default_std: Option<&'static str>,
+    /// Where each artifact in `deps` was read from, by package name. A tool
+    /// that shows library code finds the sources beside it.
+    pub artifacts: HashMap<String, PathBuf>,
 }
 
 /// Load every bound dependency, then the default `std`, then whatever those
@@ -42,8 +45,8 @@ pub fn bind(direct: &[String], available: &[String], discover_default_std: bool)
             artifact_paths.push(("std".to_string(), path));
             default_std = Some("std");
         }
-    load_adjacent_deps(&mut deps, artifact_paths)?;
-    Ok(Bound { deps, direct, default_std })
+    let artifacts = load_adjacent_deps(&mut deps, artifact_paths)?;
+    Ok(Bound { deps, direct, default_std, artifacts })
 }
 
 /// Find the default `std` library on disk, the compiler having none embedded.
@@ -133,10 +136,12 @@ fn load_deps(direct: &[String], available: &[String])
 /// Load dependencies installed beside an artifact, recursively. Explicit
 /// bindings take priority, as Vestry may keep artifacts in separate directories.
 /// These sidecars only make definitions available; they never enter the root
-/// package's direct import scope.
+/// package's direct import scope. Returns the path of every artifact loaded,
+/// the given ones included, by package name.
 fn load_adjacent_deps(deps: &mut HashMap<String, HavenMeta>, paths: Vec<(String, PathBuf)>)
-    -> Result<(), String>
+    -> Result<HashMap<String, PathBuf>, String>
 {
+    let mut artifacts: HashMap<String, PathBuf> = paths.iter().cloned().collect();
     let mut pending = paths;
     while let Some((provider, path)) = pending.pop() {
         let Some(meta) = deps.get(&provider) else { continue };
@@ -163,8 +168,9 @@ fn load_adjacent_deps(deps: &mut HashMap<String, HavenMeta>, paths: Vec<(String,
                     sidecar.display(), dep.header.package_name, name));
             }
             deps.insert(name.clone(), dep);
+            artifacts.insert(name.clone(), sidecar.clone());
             pending.push((name, sidecar));
         }
     }
-    Ok(())
+    Ok(artifacts)
 }
