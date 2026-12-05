@@ -46,29 +46,23 @@ fn main() {
     // as a clean diagnostic before compilation rather than mid-resolution. The
     // parsed source travels into `load_and_merge`, which resolves an `import
     // name/...` against it exactly the way it resolves `std/...`.
-    let (mut deps, direct_deps, mut artifact_paths) = load_deps(&args.dep, &args.available_dep);
-
+    //
     // The compiler embeds no std of its own: it discovers the `std` library on
-    // disk (see `discover_std`) and binds it exactly like a `--dep std=...` would,
-    // so `import std/...` resolves to it and its `@!prelude` becomes the program's
-    // prelude. Skipped when the user already bound their own `std`, or when the
-    // package being compiled *is* std - a package cannot depend on itself, and
-    // this is how std itself is built. `default_std` marks the binding as the
-    // compiler's own fallback-priority one, so a user's prelude-bearing dep still
-    // wins prelude discovery. Discovery failing is not fatal *yet*: the embedded
-    // tree remains the fallback until it is removed.
+    // disk (see `haven_check::deps::discover_std`) and binds it exactly like a
+    // `--dep std=...` would, so `import std/...` resolves to it and its
+    // `@!prelude` becomes the program's prelude. Skipped when the user already
+    // bound their own `std`, or when the package being compiled *is* std - a
+    // package cannot depend on itself, and this is how std itself is built.
+    // `default_std` marks the binding as the compiler's own fallback-priority
+    // one, so a user's prelude-bearing dep still wins prelude discovery.
     let self_pkg = args.package_name.clone().unwrap_or_else(|| {
         args.input.file_stem().map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "pkg".to_string())
     });
-    let mut default_std: Option<&str> = None;
-    if args.prelude.as_deref() != Some(self_pkg.as_str()) && !deps.contains_key("std")
-        && let Some((std_meta, path)) = discover_std() {
-            deps.insert("std".to_string(), std_meta);
-            artifact_paths.push(("std".to_string(), path));
-            default_std = Some("std");
-        }
-    load_adjacent_deps(&mut deps, artifact_paths);
+    let haven_check::deps::Bound { deps, direct: direct_deps, default_std } =
+        haven_check::deps::bind(&args.dep, &args.available_dep,
+            args.prelude.as_deref() != Some(self_pkg.as_str()))
+        .unwrap_or_else(|e| fatal(e));
 
     // where the prelude comes from. `--no-prelude` and `--prelude <name>` are
     // mutually exclusive at the CLI, so the three cases are disjoint.
@@ -567,147 +561,6 @@ fn temp_file(suffix: &str) -> tempfile::NamedTempFile {
         .suffix(suffix)
         .tempfile()
         .unwrap_or_else(|e| fatal(format!("cannot create a temporary `{}` file: {}", suffix, e)))
-}
-
-/// Find the default `std` library on disk, the compiler having none embedded.
-/// Precedence:
-///   1. `$HAVEN_STD` - an explicit path (or empty, meaning "no std, don't
-///      discover"; the escape hatch for freestanding builds and the test harness).
-///      Set-but-unusable is a hard error: the operator meant to supply std.
-///   2. a path relative to the `havenc` binary: `<dir>/std.hvmeta`, then
-///      `<dir>/../lib/haven/std.hvmeta` for an installed `bin`/`lib` layout.
-/// Returns `None` when nothing is set and no sibling artifact exists, letting the
-/// caller fall back to the (soon-to-be-removed) embedded tree. A found-but-wrong
-/// artifact is a hard error rather than a silent fallback.
-fn discover_std() -> Option<(haven_meta::HavenMeta, std::path::PathBuf)> {
-    if let Some(val) = std::env::var_os("HAVEN_STD") {
-        if val.is_empty() {
-            return None; // explicit opt-out
-        }
-        let path = std::path::PathBuf::from(val);
-        return Some((load_std_from(&path, "$HAVEN_STD"), path));
-    }
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    for rel in ["std.hvmeta", "../lib/haven/std.hvmeta"] {
-        let cand = dir.join(rel);
-        if cand.is_file() {
-            return Some((load_std_from(&cand, "the compiler's sysroot"), cand));
-        }
-    }
-    None
-}
-
-/// Read a `std.hvmeta` from `path` and insist it really is package `std`. `whence`
-/// names where the path came from, for the diagnostic. Exits the process on any
-/// failure - a std the operator pointed at that cannot be used is fatal, never a
-/// quiet fallback.
-fn load_std_from(path: &std::path::Path, whence: &str) -> haven_meta::HavenMeta {
-    let meta = match haven_meta::read(path) {
-        Ok(m) => m,
-        Err(e) => {
-            diag::report_plain("Error", &format!(
-                "cannot load the std library from '{}' ({}): {}", path.display(), whence, e));
-            std::process::exit(1);
-        }
-    };
-    if meta.header.package_name != "std" {
-        diag::report_plain("Error", &format!(
-            "the artifact at '{}' ({}) is package '{}', not 'std'; it cannot serve \
-             as the standard library", path.display(), whence, meta.header.package_name));
-        std::process::exit(1);
-    }
-    meta
-}
-
-/// Parse and load every `--dep name=path.hvmeta` into a `name -> artifact` map.
-///
-/// Each artifact is read and version-checked here so a bad dependency surfaces as
-/// one clear diagnostic before any compilation happens. The bound name must match
-/// the artifact's own package name: symbols are slugged under the name the import
-/// path uses, so binding `foo`'s artifact as `bar=` would resolve `import bar/...`
-/// to modules slugged `foo.*` and silently disagree with the library's own build.
-/// Exits the process on any malformed spec, unreadable/incompatible artifact, or
-/// duplicate name.
-fn load_deps(direct: &[String], available: &[String])
-    -> (std::collections::HashMap<String, haven_meta::HavenMeta>, std::collections::HashSet<String>, Vec<(String, std::path::PathBuf)>) {
-    let mut deps = std::collections::HashMap::new();
-    let mut direct_names = std::collections::HashSet::new();
-    let mut paths = Vec::new();
-    for (spec, is_direct) in direct.iter().map(|s| (s, true))
-        .chain(available.iter().map(|s| (s, false))) {
-        let (name, path) = match spec.split_once('=') {
-            Some((n, p)) if !n.is_empty() && !p.is_empty() => (n, p),
-            _ => {
-                diag::report_plain("Error", &format!(
-                    "invalid --dep '{}': expected NAME=PATH, e.g. --dep foo=foo.hvmeta", spec));
-                std::process::exit(1);
-            }
-        };
-        let meta = match haven_meta::read(std::path::Path::new(path)) {
-            Ok(m) => m,
-            Err(e) => {
-                diag::report_plain("Error", &format!(
-                    "cannot load dependency '{}' from '{}': {}", name, path, e));
-                std::process::exit(1);
-            }
-        };
-        if meta.header.package_name != name {
-            diag::report_plain("Error", &format!(
-                "dependency bound as '{}' is actually package '{}'; bind it as \
-                 `--dep {}={}` so `import {}/...` names it", name,
-                meta.header.package_name, meta.header.package_name, path,
-                meta.header.package_name));
-            std::process::exit(1);
-        }
-        if deps.insert(name.to_string(), meta).is_some() {
-            diag::report_plain("Error", &format!(
-                "dependency '{}' is specified more than once", name));
-            std::process::exit(1);
-        }
-        if is_direct { direct_names.insert(name.to_string()); }
-        paths.push((name.to_string(), std::path::PathBuf::from(path)));
-    }
-    (deps, direct_names, paths)
-}
-
-/// Load dependencies installed beside an artifact, recursively. Explicit CLI
-/// bindings take priority, as Vestry may keep artifacts in separate directories.
-/// These sidecars only make definitions available; they never enter the root
-/// package's direct import scope.
-fn load_adjacent_deps(
-    deps: &mut std::collections::HashMap<String, haven_meta::HavenMeta>,
-    paths: Vec<(String, std::path::PathBuf)>,
-) {
-    let mut pending = paths;
-    while let Some((provider, path)) = pending.pop() {
-        let Some(meta) = deps.get(&provider) else { continue };
-        let names = meta.direct_deps.clone();
-        for name in names {
-            let sidecar = path.with_file_name(format!("{name}.hvmeta"));
-            if let Some(bound) = deps.get(&name) {
-                if sidecar.is_file() {
-                    let installed = haven_meta::read(&sidecar).unwrap_or_else(|e| fatal(format!(
-                        "cannot load '{}' beside '{}': {}", name, path.display(), e)));
-                    if installed.header.fingerprint != bound.header.fingerprint {
-                        fatal(format!(
-                            "package '{}' is bound to a different artifact than the one required beside '{}'; package names must identify one artifact in a build",
-                            name, path.display()));
-                    }
-                }
-                continue;
-            }
-            let dep = haven_meta::read(&sidecar).unwrap_or_else(|e| fatal(format!(
-                "dependency '{}' required by '{}' is unavailable: cannot load '{}': {}",
-                name, provider, sidecar.display(), e)));
-            if dep.header.package_name != name {
-                fatal(format!("artifact '{}' is package '{}', expected '{}'",
-                    sidecar.display(), dep.header.package_name, name));
-            }
-            deps.insert(name.clone(), dep);
-            pending.push((name, sidecar));
-        }
-    }
 }
 
 /// Assemble and write a native library's `.hvmeta` artifact: a header, every one

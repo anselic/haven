@@ -18,10 +18,8 @@ use std::process::{Command, ExitCode};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-mod config;
-mod git;
-
-use config::{Output, Project};
+use vestry::config::{self, Output, Project};
+use vestry::{status, Status};
 
 #[derive(Parser)]
 #[command(
@@ -750,50 +748,6 @@ fn cmd_doc() -> Result<(), String> {
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Status {
-    /// Created a new project, file, or directory.
-    Created,
-    /// Fetching a git dependency into the cache.
-    Fetching,
-    /// Compiling a project or dependency.
-    Compiling,
-    /// Finished compiling a project or dependency.
-    Finished,
-    /// Running a built executable.
-    Running,
-    /// A non-fatal warning emitted by a build script.
-    Warning,
-
-    Error,
-}
-
-impl std::fmt::Display for Status {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use colored::Colorize;
-
-        let width = 10;
-
-        match self {
-            Status::Created   => write!(f, "{:>width$}", "Created".green()),
-            Status::Fetching  => write!(f, "{:>width$}", "Fetching".cyan()),
-            Status::Compiling => write!(f, "{:>width$}", "Compiling".blue()),
-            Status::Finished  => write!(f, "{:>width$}", "Finished".green()),
-            Status::Running   => write!(f, "{:>width$}", "Running".green()),
-            Status::Warning   => write!(f, "{:>width$}", "Warning".yellow()),
-            Status::Error     => write!(f, "{:>width$}", "Error".red()),
-        }
-    }
-}
-
-fn status(verb: Status, detail: impl std::fmt::Display) {
-    if verb == Status::Error {
-        eprintln!("{} {}", verb, detail);
-    } else {
-        println!("{} {}", verb, detail);
-    }
-}
 
 /// How a project is named in progress lines: `name v1.2.3`, or just the name
 /// when the manifest omits a version.

@@ -7,6 +7,8 @@
 //! out of the [`Program`]. Nothing here prints or exits, so the caller decides
 //! what a diagnostic becomes.
 
+pub mod deps;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 

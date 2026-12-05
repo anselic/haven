@@ -55,6 +55,9 @@ fn decide_color(no_color: Option<std::ffi::OsString>, stderr_is_tty: bool) -> bo
 pub struct Files<'a> {
     /// Display path per `FileId`, relative to the working directory when possible.
     paths: Vec<String>,
+    /// The key each file was registered under, untouched: a module's canonical
+    /// absolute path, or a dependency module's virtual `<dep>/<rel>` key.
+    keys: Vec<String>,
     srcs: Vec<&'a str>,
 }
 
@@ -64,6 +67,7 @@ impl<'a> Files<'a> {
     /// Register a file and get the id spans should carry for it.
     pub fn add(&mut self, path: String, src: &'a str) -> FileId {
         let id = FileId(self.paths.len() as u32);
+        self.keys.push(path.clone());
         let shown = std::env::current_dir()
             .and_then(std::fs::canonicalize)
             .map(|cwd| relative_path(&path, &cwd))
@@ -78,6 +82,13 @@ impl<'a> Files<'a> {
     /// panicking).
     pub fn path(&self, id: FileId) -> &str {
         self.paths.get(id.0 as usize).map(|s| s.as_str()).unwrap_or("<unknown>")
+    }
+
+    /// The key `id` was registered under, exactly as given to [`add`](Self::add).
+    /// Unlike [`path`](Self::path) it does not depend on the working directory,
+    /// so it is the one to map back to a file on disk. `None` for an unknown id.
+    pub fn key(&self, id: FileId) -> Option<&str> {
+        self.keys.get(id.0 as usize).map(|s| s.as_str())
     }
 
     pub fn src(&self, id: FileId) -> Option<&'a str> {
@@ -183,7 +194,7 @@ fn to_span(src: &str, path: &str, span: &Span) -> (String, Range<usize>) {
 /// 0-based `(line, character)` for a byte offset, in the units LSP expects:
 /// lines split on `\n`, columns counted in UTF-16 code units so an editor can
 /// map the position without re-scanning the source itself.
-fn line_col(src: &str, byte: usize) -> (usize, usize) {
+pub fn line_col(src: &str, byte: usize) -> (usize, usize) {
     let byte = byte.min(src.len());
     let mut line = 0usize;
     let mut col = 0usize; // utf-16 units since the last newline

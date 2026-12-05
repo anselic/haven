@@ -1,0 +1,21 @@
+[package]
+name = "haven-lsp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "haven-lsp"
+path = "src/main.rs"
+
+[dependencies]
+haven_common.workspace = true
+haven_front.workspace = true
+haven_check.workspace = true
+vestry.workspace = true
+bumpalo.workspace = true
+lsp-server.workspace = true
+lsp-types.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

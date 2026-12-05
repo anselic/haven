@@ -57,6 +57,7 @@ def main():
         f"vestry{exe_ext}",
         f"havenc{exe_ext}",
         f"havendoc{exe_ext}",
+        f"haven-lsp{exe_ext}",
     ]
 
     # Handle uninstall
@@ -95,7 +96,8 @@ def main():
             ["cargo", "build",
             "--bin", "vestry",
             "--bin", "havenc",
-            "--bin", "havendoc"]
+            "--bin", "havendoc",
+            "--bin", "haven-lsp"]
             + (["--release"] if not args.debug else []),
             encoding="utf-8", text=True)
         if result.returncode != 0:
