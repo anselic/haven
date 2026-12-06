@@ -5,12 +5,12 @@
 pub struct Counter { n: i32 }
 
 extend Counter {
-    pub fn make() -> Counter { return Counter { n: 0 }; }
+    pub fn make() -> Counter { return Counter { n: 0 } }
     // internal: never named outside this module.
-    fn step(*self) { self.n = self.n + 1; }
+    fn step(*self) { self.n = self.n + 1 }
     pub fn bump_twice(*self) -> i32 {
-        self.step();
-        self.step();
-        return self.n;
+        self.step()
+        self.step()
+        return self.n
     }
 }

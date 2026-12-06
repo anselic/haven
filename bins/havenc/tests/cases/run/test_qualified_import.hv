@@ -9,13 +9,13 @@ import geom/vec2
 
 @export
 fn main() -> i32 {
-    println(math::square(3.0f64)); // 9.0
+    println(math::square(3.0f64)) // 9.0
 
-    let a: vec2::Vec2 = vec2::Vec2::new(3.0f64, 4.0f64);
-    println(a.dot(a));             // 25.0
+    let a: vec2::Vec2 = vec2::Vec2::new(3.0f64, 4.0f64)
+    println(a.dot(a))             // 25.0
 
-    let b: vec2::Vec2 = vec2::Vec2 { x: 1.0f64, y: 0.0f64 };
-    println(a.dot(b));             // 3.0
+    let b: vec2::Vec2 = vec2::Vec2 { x: 1.0f64, y: 0.0f64 }
+    println(a.dot(b))             // 3.0
 
-    return 0;
+    return 0
 }

@@ -4,6 +4,6 @@ enum Msg { Stop, Cc { id: u32, val: i32 } }
 
 @export
 fn main() -> i32 {
-    let m: Msg = Msg::Cc { id: 5u32, wrong: 10 };
-    return 0;
+    let m: Msg = Msg::Cc { id: 5u32, wrong: 10 }
+    return 0
 }

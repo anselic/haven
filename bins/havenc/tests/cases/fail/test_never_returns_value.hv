@@ -3,11 +3,11 @@
 //@ error: expected `!`, got `i32`
 
 fn bad() -> ! {
-    return 5;
+    return 5
 }
 
 @export
 fn main() -> i32 {
-    bad();
-    return 0;
+    bad()
+    return 0
 }

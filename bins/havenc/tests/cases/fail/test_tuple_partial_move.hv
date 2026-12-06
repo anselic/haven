@@ -2,12 +2,12 @@
 struct Marker { tag: i32 }
 
 extend Marker: Delete {
-    fn delete(*self) { println(self.tag); }
+    fn delete(*self) { println(self.tag) }
 }
 
 @export
 fn main() -> i32 {
-    let pair: (Marker, i32) = (Marker { tag: 5 }, 1);
-    let field: Marker = pair.0;
-    return 0;
+    let pair: (Marker, i32) = (Marker { tag: 5 }, 1)
+    let field: Marker = pair.0
+    return 0
 }

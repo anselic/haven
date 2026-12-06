@@ -16,28 +16,28 @@ struct Point { x: i32, y: i32 }
 
 // a user type is displayable, and its own impl is written with an f-string.
 extend Point: Display {
-    fn display(*self) -> String { return f"({self.x}, {self.y})"; }
+    fn display(*self) -> String { return f"({self.x}, {self.y})" }
 }
 
 @export
 fn main() -> i32 {
-    let name: str = "haven";
-    let n: i32 = 42;
-    let ok: bool = true;
-    let p: Point = Point { x: 3, y: 4 };
+    let name: str = "haven"
+    let n: i32 = 42
+    let ok: bool = true
+    let p: Point = Point { x: 3, y: 4 }
 
     // variable, literal, bool, negative literal
-    println(f"name={name} n={n} ok={ok} lit={7} neg={-5}".as_str());
+    println(f"name={name} n={n} ok={ok} lit={7} neg={-5}".as_str())
     // field access, and a nested Display (Point's own f-string)
-    println(f"p={p} p.x={p.x}".as_str());
+    println(f"p={p} p.x={p.x}".as_str())
     // brace escaping and a pure-literal f-string (no interpolation)
-    println(f"braces {{ }} literal".as_str());
+    println(f"braces {{ }} literal".as_str())
     // bound to a `let`, then borrowed the ordinary way
-    let msg: String = f"bound={n}";
-    println(msg.as_str());
+    let msg: String = f"bound={n}"
+    println(msg.as_str())
     // `print` has no trailing newline; two borrowed temporaries on one line
-    print(f"a".as_str());
-    print(f"b".as_str());
-    println("");
-    return 0;
+    print(f"a".as_str())
+    print(f"b".as_str())
+    println("")
+    return 0
 }

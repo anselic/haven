@@ -12,7 +12,7 @@ pub enum Slot<T> { Empty, Full(T) }
 // pattern's qualifier against the instance.
 pub fn slot_or<T>(s: Slot<T>, default: T) -> T {
     match s {
-        Slot::Full(v) -> { return v; }
-        Slot::Empty -> { return default; }
+        Slot::Full(v) -> { return v }
+        Slot::Empty -> { return default }
     }
 }

@@ -1,7 +1,7 @@
 //@ error: type parameter 'T' has no bound declaring associated type 'Item'
 
 fn bad<T>(x: T) -> T::Item {
-    return x;
+    return x
 }
 
-@export fn main() -> i32 { return 0; }
+@export fn main() -> i32 { return 0 }

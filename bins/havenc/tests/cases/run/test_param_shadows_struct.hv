@@ -14,16 +14,16 @@
 
 struct T { v: i32 }
 
-fn mk(v: i32) -> T { return T { v: v }; }
+fn mk(v: i32) -> T { return T { v: v } }
 
-fn id<X>(x: X) -> X { return x; }
+fn id<X>(x: X) -> X { return x }
 
 // `T` here is the type PARAMETER, shadowing the struct within this signature.
-fn twice<T>(x: T) -> T { return id::<T>(id::<T>(x)); }
+fn twice<T>(x: T) -> T { return id::<T>(id::<T>(x)) }
 
 @export
 fn main() -> i32 {
-    let s: T = mk(40);
-    let n: i32 = twice::<i32>(2);
-    return s.v + n;
+    let s: T = mk(40)
+    let n: i32 = twice::<i32>(2)
+    return s.v + n
 }

@@ -15,8 +15,8 @@ struct Blob { n: i32 }
 
 @export
 fn main() -> i32 {
-    let v: Vec<Blob> = Vec::<Blob>::new();
-    v.push(Blob { n: 1 });
-    display_println::<Vec<Blob>>(&v);
-    return 0;
+    let v: Vec<Blob> = Vec::<Blob>::new()
+    v.push(Blob { n: 1 })
+    display_println::<Vec<Blob>>(&v)
+    return 0
 }

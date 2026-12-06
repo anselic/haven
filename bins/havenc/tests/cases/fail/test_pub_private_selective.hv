@@ -7,7 +7,7 @@ import std/alloc { rt_alloc }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }
 
 //@ error: is private

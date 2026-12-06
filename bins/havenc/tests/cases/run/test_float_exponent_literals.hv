@@ -9,14 +9,14 @@ import std/numeric/f64
 
 @export
 fn main() -> i32 {
-    println((1e-3f64).to_bits() == (0.001f64).to_bits());              // true
-    println((1e-20f32).to_bits());                                     // 507307272
-    println((2.5E+9f32).to_bits() == (2500000000.0f32).to_bits());     // true
-    println((1.5e-3f32).to_bits() == (0.0015f32).to_bits());           // true
-    let k: f32 = 1e3;                                                  // no suffix, f32 from context
-    println(k);                                                        // 1000
-    let tiny: f64 = 1e-100;
-    println(tiny > 0.0f64 && tiny < 0.000001f64);                      // true
-    println((1.0000000596046447755f32).to_bits());                     // 1065353217
-    return 0;
+    println((1e-3f64).to_bits() == (0.001f64).to_bits())              // true
+    println((1e-20f32).to_bits())                                     // 507307272
+    println((2.5E+9f32).to_bits() == (2500000000.0f32).to_bits())     // true
+    println((1.5e-3f32).to_bits() == (0.0015f32).to_bits())           // true
+    let k: f32 = 1e3                                                  // no suffix, f32 from context
+    println(k)                                                        // 1000
+    let tiny: f64 = 1e-100
+    println(tiny > 0.0f64 && tiny < 0.000001f64)                      // true
+    println((1.0000000596046447755f32).to_bits())                     // 1065353217
+    return 0
 }

@@ -6,28 +6,28 @@ struct Vec2 {
 }
 
 fn new_vec2_heap(x: f32, y: f32) -> *Vec2 {
-    let ptr: *Vec2 = alloc::<Vec2>(1u64).unwrap();
-    ptr.x = x;
-    ptr.y = y;
-    return ptr;
+    let ptr: *Vec2 = alloc::<Vec2>(1u64).unwrap()
+    ptr.x = x
+    ptr.y = y
+    return ptr
 }
 
 fn vec2_add(a: *Vec2, b: *Vec2) -> *Vec2 {
-    let ptr: *Vec2 = alloc::<Vec2>(1u64).unwrap();
-    ptr.x = a.x + b.x;
-    ptr.y = a.y + b.y;
-    return ptr;
+    let ptr: *Vec2 = alloc::<Vec2>(1u64).unwrap()
+    ptr.x = a.x + b.x
+    ptr.y = a.y + b.y
+    return ptr
 }
 
 @export
 fn main() -> i32 {
-    let v: *Vec2 = new_vec2_heap(1.0, 2.0);
-    let u: *Vec2 = new_vec2_heap(3.0, 4.0);
+    let v: *Vec2 = new_vec2_heap(1.0, 2.0)
+    let u: *Vec2 = new_vec2_heap(3.0, 4.0)
 
-    let w: *Vec2 = vec2_add(v, u);
+    let w: *Vec2 = vec2_add(v, u)
 
-    println(w.x);
-    println(w.y);
+    println(w.x)
+    println(w.y)
 
-    return 0;
+    return 0
 }

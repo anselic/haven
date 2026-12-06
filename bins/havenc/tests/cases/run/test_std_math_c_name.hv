@@ -4,13 +4,13 @@
 
 import std/math
 
-extern sqrt(x: f64) -> f64 with [];
+extern sqrt(x: f64) -> f64 with []
 
 @export
 fn main() -> i32 {
-    let a: f64 = sqrt(16.0);
-    let b: f32 = math::sqrt(9.0f32);
-    println(a);   // 4
-    println(b);   // 3
-    return 0;
+    let a: f64 = sqrt(16.0)
+    let b: f32 = math::sqrt(9.0f32)
+    println(a)   // 4
+    println(b)   // 3
+    return 0
 }

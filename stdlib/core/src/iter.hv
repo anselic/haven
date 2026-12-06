@@ -9,19 +9,19 @@
 import option { Option }
 
 pub trait Iterator {
-    type Item;
-    fn next(*self) -> Option<Self::Item>;
+    type Item
+    fn next(*self) -> Option<Self::Item>
 }
 
 /// Conversion into an iterator. The resulting iterator defines the yielded
 /// item type through its `Iterator::Item` associated type.
 pub trait IntoIterator {
-    type IntoIter: Iterator;
-    fn into_iter(self) -> Self::IntoIter;
+    type IntoIter: Iterator
+    fn into_iter(self) -> Self::IntoIter
 }
 
 /// Every iterator is already an iterator source; converting it is the identity.
 extend I: IntoIterator where I: Iterator {
-    type IntoIter = I;
-    fn into_iter(self) -> I = self;
+    type IntoIter = I
+    fn into_iter(self) -> I = self
 }

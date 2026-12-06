@@ -11,6 +11,6 @@ import helpers/reexport_top { Tag, tag_of, mid_double }
 
 @export
 fn main() -> i32 {
-    let t: Tag = tag_of(42);
-    return mid_double(&t);
+    let t: Tag = tag_of(42)
+    return mid_double(&t)
 }

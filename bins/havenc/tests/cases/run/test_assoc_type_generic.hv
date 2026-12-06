@@ -6,32 +6,32 @@
 enum Option<T> { None, Some(T) }
 
 trait Iterator {
-    type Item;
-    fn next(*self) -> Option<Self::Item>;
+    type Item
+    fn next(*self) -> Option<Self::Item>
 }
 
 struct Once<T> { val: T, done: bool }
 
 extend Once<T>: Iterator {
-    type Item = T;
+    type Item = T
     fn next(*self) -> Option<T> {
-        if self.done { return Option::None::<T>(); } else {}
-        self.done = true;
-        return Option::Some::<T>(self.val);
+        if self.done { return Option::None::<T>() } else {}
+        self.done = true
+        return Option::Some::<T>(self.val)
     }
 }
 
 @export
 fn main() -> i32 {
-    let o: Once<i32> = Once::<i32> { val: 7, done: false };
-    let sum: i32 = 0;
+    let o: Once<i32> = Once::<i32> { val: 7, done: false }
+    let sum: i32 = 0
     while true {
-        let step: Option<i32> = o.next();
+        let step: Option<i32> = o.next()
         match step {
-            Option::Some(v) -> { sum = sum + v; }
-            Option::None -> { break; }
+            Option::Some(v) -> { sum = sum + v }
+            Option::None -> { break }
         }
     }
-    println(sum);  // 7
-    return 0;
+    println(sum)  // 7
+    return 0
 }

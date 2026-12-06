@@ -12,17 +12,17 @@ struct Thing {
 
     // concrete, allocating, and has no `without Alloc` clause
     fn grow(*self) {
-        self.p = alloc::<i32>(4u64).unwrap();
+        self.p = alloc::<i32>(4u64).unwrap()
     }
 
     fn touch(*self) without Alloc {
-        self.grow();
+        self.grow()
     }
 }
 
 @export
 fn main() -> i32 {
-    let t: Thing = Thing { p: null::<*i32>() };
-    t.touch();   // forces `touch` (and `grow`) to be monomorphized and checked
-    return 0;
+    let t: Thing = Thing { p: null::<*i32>() }
+    t.touch()   // forces `touch` (and `grow`) to be monomorphized and checked
+    return 0
 }

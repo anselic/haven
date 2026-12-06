@@ -2,19 +2,19 @@
 // the expression is returned; without one (or with `!`) it is just evaluated.
 // The closing `;` is optional.
 
-fn square(x: i32) -> i32 = x * x;
+fn square(x: i32) -> i32 = x * x
 fn cube(x: i32) -> i32 = x * square(x)
-fn shout(n: i32) = println(n);
+fn shout(n: i32) = println(n)
 
 struct Gain { g: f32 }
 
 extend Gain {
     fn new(g: f32) -> Self = Self { g }
-    fn apply(*self, x: f32) -> f32 = x * self.g;
+    fn apply(*self, x: f32) -> f32 = x * self.g
 }
 
 trait Twice {
-    fn once(*self) -> i32;
+    fn once(*self) -> i32
     // a default body may be an expression too
     fn twice(*self) -> i32 = self.once() * 2
 }
@@ -23,12 +23,12 @@ struct Seven {}
 extend Seven: Twice { fn once(*self) -> i32 = 7 }
 
 fn main() -> i32 {
-    println(square(4));
-    println(cube(3));
-    shout(5);
-    let g = Gain::new(0.5);
-    println(g.apply(3.0));
-    let s = Seven {};
-    println(s.twice());
-    return 0;
+    println(square(4))
+    println(cube(3))
+    shout(5)
+    let g = Gain::new(0.5)
+    println(g.apply(3.0))
+    let s = Seven {}
+    println(s.twice())
+    return 0
 }

@@ -14,21 +14,21 @@
 struct Res { id: i32 }
 
 extend Res: Delete {
-    fn delete(*self) { print("drop "); println(self.id); }
+    fn delete(*self) { print("drop "); println(self.id) }
 }
 
 enum Maybe { None, Some(Res) }
 
 fn steal(p: *Maybe) -> Res {
     match *p {
-        Maybe::Some(v) -> { return v; }
-        Maybe::None -> { return Res { id: 0i32 }; }
+        Maybe::Some(v) -> { return v }
+        Maybe::None -> { return Res { id: 0i32 } }
     }
 }
 
 @export
 fn main() -> i32 {
-    let m: Maybe = Maybe::Some(Res { id: 1i32 });
-    let r: Res = steal(&m);
-    return r.id;
+    let m: Maybe = Maybe::Some(Res { id: 1i32 })
+    let r: Res = steal(&m)
+    return r.id
 }

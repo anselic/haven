@@ -11,6 +11,6 @@ extend I: B where I: A {}
 fn needs_a<T: A>(value: T) -> void {}
 
 fn main() -> i32 {
-    needs_a::<i32>(1);
-    return 0;
+    needs_a::<i32>(1)
+    return 0
 }

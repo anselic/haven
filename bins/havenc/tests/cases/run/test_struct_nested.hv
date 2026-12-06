@@ -13,44 +13,44 @@ fn make_box(a: f32, b: f32) -> Box {
     return Box {
         lo: Vec2 { x: a, y: b },
         hi: Vec2 { x: a + 1.0f32, y: b + 1.0f32 },
-    };
+    }
 }
 
 // take a sub-struct by value
 fn sum2(v: Vec2) -> f32 {
-    return v.x + v.y;
+    return v.x + v.y
 }
 
 // mutate the caller's struct through a pointer, reaching a nested field
 fn bump_lo(b: *Box) {
-    b.lo.x = b.lo.x + 100.0f32;
+    b.lo.x = b.lo.x + 100.0f32
 }
 
 @export
 fn main() -> i32 {
     // layout is inlined: %Box = type { %Vec2, %Vec2 }
-    let b: Box = make_box(1.0f32, 2.0f32);
-    println(b.lo.x); // expect 1.0
-    println(b.lo.y); // expect 2.0
-    println(b.hi.x); // expect 2.0
-    println(b.hi.y); // expect 3.0
+    let b: Box = make_box(1.0f32, 2.0f32)
+    println(b.lo.x) // expect 1.0
+    println(b.lo.y) // expect 2.0
+    println(b.hi.x) // expect 2.0
+    println(b.hi.y) // expect 3.0
 
     // deep copy: c must be independent of b through all levels
-    let c: Box = b;
-    c.lo.x = 9.0f32;
-    println(b.lo.x); // expect 1.0 (b unchanged)
-    println(c.lo.x); // expect 9.0
+    let c: Box = b
+    c.lo.x = 9.0f32
+    println(b.lo.x) // expect 1.0 (b unchanged)
+    println(c.lo.x) // expect 9.0
 
     // pass a nested sub-struct by value
-    println(sum2(b.lo)); // expect 3.0
+    println(sum2(b.lo)) // expect 3.0
 
     // mutate a nested field through a pointer to the whole struct
-    bump_lo(&b);
-    println(b.lo.x); // expect 101.0
+    bump_lo(&b)
+    println(b.lo.x) // expect 101.0
 
     // write directly to a nested field
-    b.hi.y = 42.0f32;
-    println(b.hi.y); // expect 42.0
+    b.hi.y = 42.0f32
+    println(b.hi.y) // expect 42.0
 
-    return 0;
+    return 0
 }

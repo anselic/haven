@@ -3,7 +3,7 @@
 //@ error: missing method 'area'
 
 trait Shape {
-    fn area(*self) -> i32;
+    fn area(*self) -> i32
 }
 
 struct A {
@@ -15,5 +15,5 @@ extend A: Shape {
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

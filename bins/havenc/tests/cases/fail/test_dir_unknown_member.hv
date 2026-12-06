@@ -6,5 +6,5 @@ import geom/shapes
 
 @export
 fn main() -> i32 {
-    return shapes::rect::no_such_thing();
+    return shapes::rect::no_such_thing()
 }

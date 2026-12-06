@@ -20,30 +20,30 @@
 import std/fmt { display_println }
 
 fn fill(v: *Vec<i32>) -> u64 without Alloc {
-    let n: u64 = 0u64;
-    while v.push_within_capacity(numerical_cast::<i32>(n)).is_none() { n = n + 1u64; }
-    return n;
+    let n: u64 = 0u64
+    while v.push_within_capacity(numerical_cast::<i32>(n)).is_none() { n = n + 1u64 }
+    return n
 }
 
 @export
 fn main() -> i32 {
-    let v: Vec<i32> = Vec::<i32>::with_capacity(4u64);
-    println(v.cap()); println(v.is_full()); println(v.remaining());
+    let v: Vec<i32> = Vec::<i32>::with_capacity(4u64)
+    println(v.cap()); println(v.is_full()); println(v.remaining())
 
-    println(fill(&v));            // 4 accepted, then refused
-    println(v.len()); println(v.is_full()); println(v.remaining());
-    display_println::<Vec<i32>>(&v);            // [0, 1, 2, 3]
+    println(fill(&v))            // 4 accepted, then refused
+    println(v.len()); println(v.is_full()); println(v.remaining())
+    display_println::<Vec<i32>>(&v)            // [0, 1, 2, 3]
 
     // the refusal hands the value back
-    let back: Option<i32> = v.push_within_capacity(99);
-    println(back.is_some()); println(back.unwrap());
+    let back: Option<i32> = v.push_within_capacity(99)
+    println(back.is_some()); println(back.unwrap())
 
     // ordinary `push` still grows, and capacity moves with it
-    v.push(4);
-    println(v.len()); println(v.cap() >= 5u64); println(v.is_full());
+    v.push(4)
+    println(v.len()); println(v.cap() >= 5u64); println(v.is_full())
 
-    v.truncate(2u64);
-    display_println::<Vec<i32>>(&v);            // [0, 1]
+    v.truncate(2u64)
+    display_println::<Vec<i32>>(&v)            // [0, 1]
 
     // an owning element: the rejected String is returned, not freed.
     // `with_capacity` reserves *at least* what is asked - `Vec::reserve` starts at
@@ -53,18 +53,18 @@ fn main() -> i32 {
     // so it cannot be chained off (`...push_within_capacity(x).is_none()` borrows
     // a temporary that belongs to no scope, and the ownership pass rejects it).
     // Binding it is what gives the rejected value a scope to be destroyed in.
-    let s: Vec<String> = Vec::<String>::with_capacity(2u64);
-    let room: u64 = s.remaining();
-    let k: u64 = 0u64;
+    let s: Vec<String> = Vec::<String>::with_capacity(2u64)
+    let room: u64 = s.remaining()
+    let k: u64 = 0u64
     while k < room {
-        let slot: Option<String> = s.push_within_capacity(String::from_str("kept"));
-        println(slot.is_none());
-        k = k + 1u64;
+        let slot: Option<String> = s.push_within_capacity(String::from_str("kept"))
+        println(slot.is_none())
+        k = k + 1u64
     }
-    println(s.len() == s.cap()); println(s.is_full());
-    let rej: Option<String> = s.push_within_capacity(String::from_str("rejected"));
-    println(rej.is_some());
-    display_println::<String>(&rej.unwrap());
-    println(s.len());
-    return 0;
+    println(s.len() == s.cap()); println(s.is_full())
+    let rej: Option<String> = s.push_within_capacity(String::from_str("rejected"))
+    println(rej.is_some())
+    display_println::<String>(&rej.unwrap())
+    println(s.len())
+    return 0
 }

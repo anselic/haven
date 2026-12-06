@@ -20,32 +20,32 @@ import string { String }
 import vec { Vec }
 
 pub trait Display {
-    fn display(*self) -> String;
+    fn display(*self) -> String
 }
 
 /// Print `x.display()`, no trailing newline. Takes the value by borrow so it is
 /// only rendered, never moved out (and so an owning `x` survives the call).
 pub fn display_print<T: Display>(x: *T) {
-    let s: String = x.display();
-    print(s.as_str());
+    let s: String = x.display()
+    print(s.as_str())
 }
 
 /// Print `x.display()` followed by a newline.
 pub fn display_println<T: Display>(x: *T) {
-    let s: String = x.display();
-    println(s.as_str());
+    let s: String = x.display()
+    println(s.as_str())
 }
 
 extend bool: Display {
     fn display(*self) -> String {
-        if *self { return String::from_str("true"); }
-        return String::from_str("false");
+        if *self { return String::from_str("true") }
+        return String::from_str("false")
     }
 }
 
 // a `str` renders as its own text: a fresh owned copy of the bytes.
 extend str: Display {
-    fn display(*self) -> String = String::from_str(*self);
+    fn display(*self) -> String = String::from_str(*self)
 }
 
 // --- containers
@@ -56,19 +56,19 @@ extend str: Display {
 // Writing `(*self).display()` instead would re-select this very blanket (a `*T`
 // receiver dispatches on the pointer head first) and recurse forever.
 extend *T: Display where T: Display {
-    fn display(*self) -> String = (**self).display();
+    fn display(*self) -> String = (**self).display()
 }
 
 // --- printing functions
 
 // glibc mallocs the stdout buffer on the first write.
-extern rt_puts(s: str) with Alloc, IO;
+extern rt_puts(s: str) with Alloc, IO
 
 /// Write `s` to stdout with no trailing newline.
 pub fn print<T: Display>(x: T) {
-    rt_puts(x.display().as_str());
+    rt_puts(x.display().as_str())
 }
 /// Write `s` to stdout followed by a newline.
 pub fn println<T: Display>(x: T) {
-    print(x); print("\n");
+    print(x); print("\n")
 }

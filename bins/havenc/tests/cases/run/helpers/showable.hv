@@ -9,5 +9,5 @@
 import std/string { String }
 
 pub trait Show {
-    fn show(*self) -> String;
+    fn show(*self) -> String
 }

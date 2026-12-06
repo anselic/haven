@@ -1,8 +1,8 @@
 //@ exit: 7
 // An empty denylist permits indirect calls, directly and through wrappers.
-fn id(x: i32) -> i32 { return x; }
-fn apply(f: fn(i32) -> i32, x: i32) -> i32 without [] { return f(x); }
-fn wrapper(f: fn(i32) -> i32, x: i32) -> i32 without [] { return apply(f, x); }
+fn id(x: i32) -> i32 { return x }
+fn apply(f: fn(i32) -> i32, x: i32) -> i32 without [] { return f(x) }
+fn wrapper(f: fn(i32) -> i32, x: i32) -> i32 without [] { return apply(f, x) }
 
 @export
-fn main() -> i32 without [] { return wrapper(id, 7); }
+fn main() -> i32 without [] { return wrapper(id, 7) }

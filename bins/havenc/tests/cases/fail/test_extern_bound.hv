@@ -4,10 +4,10 @@
 
 struct Point { x: i32, y: i32 }
 
-extern show<T: Display>(x: T) -> void with [];
+extern show<T: Display>(x: T) -> void with []
 
 @export
 fn main() -> i32 {
-    show(Point { x: 1, y: 2 });
-    return 0;
+    show(Point { x: 1, y: 2 })
+    return 0
 }

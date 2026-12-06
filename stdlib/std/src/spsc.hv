@@ -34,14 +34,14 @@ pub struct Spsc<T> {
     /// Allocate during setup, then share a pointer with both threads.
     /// A capacity of 0 allocates nothing; pushes fail and pops return `None`.
     pub fn with_capacity(cap: u64) -> Spsc<T> {
-        let n: u64 = 0u64;
-        let buf: *T = null::<*T>();
+        let n: u64 = 0u64
+        let buf: *T = null::<*T>()
         if cap != 0u64 {
-            n = cap.next_power_of_two();
-            buf = alloc::<T>(n).unwrap();
+            n = cap.next_power_of_two()
+            buf = alloc::<T>(n).unwrap()
         }
-        let m: u64 = 0u64;
-        if n != 0u64 { m = n - 1u64; }
+        let m: u64 = 0u64
+        if n != 0u64 { m = n - 1u64 }
         return Spsc::<T> {
             data: buf, mask: m, cap: n,
             pad0: [0u64, 0u64, 0u64, 0u64, 0u64],
@@ -49,73 +49,73 @@ pub struct Spsc<T> {
             pad1: [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
             tail: AtomicU64::new(0u64),
             pad2: [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
-        };
+        }
     }
 
     /// The allocated slot count: zero or a power of two.
-    pub fn cap(*self) -> u64 without Alloc = self.cap;
+    pub fn cap(*self) -> u64 without Alloc = self.cap
 
     /// Estimate the number of queued elements from either participating thread.
     /// The cursor loads are separate, so this is not a snapshot. The producer
     /// may see fewer free slots, and the consumer may see fewer available values,
     /// than there are by the time the call returns. Do not use it from a third
     /// thread while the queue is active; the two reads may give an invalid count.
-    pub fn len(*self) -> u64 without Alloc = self.tail.load_acquire() - self.head.load_acquire();
+    pub fn len(*self) -> u64 without Alloc = self.tail.load_acquire() - self.head.load_acquire()
 
     /// Whether `len()` reports zero. On the consumer, `false` means an element
     /// is available. On the producer, the result may already be out of date.
-    pub fn is_empty(*self) -> bool without Alloc = self.len() == 0u64;
+    pub fn is_empty(*self) -> bool without Alloc = self.len() == 0u64
 
     /// Producer only: append `value`. Return `true` on success, or destroy it
     /// and return `false` if full. Cleanup may call the allocator for an owning
     /// `T`, so this has no `without Alloc` clause. Use `try_push` to keep
     /// a rejected value.
-    pub fn push(*self, value: T) -> bool = self.try_push(value).is_none();
+    pub fn push(*self, value: T) -> bool = self.try_push(value).is_none()
 
     /// Producer only: append `value`, returning `None` on success or
     /// `Some(value)` if full. No value is destroyed, so this is `without Alloc`.
     pub fn try_push(*self, value: T) -> Option<T> without Alloc {
         // Only the producer writes `tail`, so a relaxed load is enough.
-        let tail: u64 = self.tail.load_relaxed();
+        let tail: u64 = self.tail.load_relaxed()
         // Acquire the head so we reuse a slot only after the consumer has
         // finished reading it.
-        let head: u64 = self.head.load_acquire();
+        let head: u64 = self.head.load_acquire()
         if tail - head >= self.cap {
-            return Option::Some(value);
+            return Option::Some(value)
         }
         // Initialize a free slot without destroying its previous contents.
-        ptr_write::<T>(&self.data[tail & self.mask], value);
+        ptr_write::<T>(&self.data[tail & self.mask], value)
         // Publish the value to the consumer, which loads `tail` with acquire.
-        self.tail.store_release(tail + 1u64);
-        return Option::None;
+        self.tail.store_release(tail + 1u64)
+        return Option::None
     }
 
     /// Consumer only: remove and return the front value, or `None` if empty.
     /// Requires a `Copy` type. Read the value before releasing its slot; the
     /// producer may overwrite the slot as soon as the head advances.
     pub fn pop(*self) -> Option<T> without Alloc {
-        let head: u64 = self.head.load_relaxed();
+        let head: u64 = self.head.load_relaxed()
         // Acquire the tail so the producer's value is visible before we read it.
-        let tail: u64 = self.tail.load_acquire();
+        let tail: u64 = self.tail.load_acquire()
         if head == tail {
-            return Option::None;
+            return Option::None
         }
-        let value: T = self.data[head & self.mask];
+        let value: T = self.data[head & self.mask]
         // Tell the producer we have finished reading and it may reuse this slot.
-        self.head.store_release(head + 1u64);
-        return Option::Some(value);
+        self.head.store_release(head + 1u64)
+        return Option::Some(value)
     }
 
     /// Consumer only: return a pointer to the front value, or `None` if empty.
     /// The pointer is valid until the next `pop` or destruction of the queue.
     /// The producer cannot reuse this slot until the consumer advances the head.
     pub fn peek(*self) -> Option<*T> without Alloc {
-        let head: u64 = self.head.load_relaxed();
-        let tail: u64 = self.tail.load_acquire();
+        let head: u64 = self.head.load_relaxed()
+        let tail: u64 = self.tail.load_acquire()
         if head == tail {
-            return Option::None;
+            return Option::None
         }
-        return Option::Some(&self.data[head & self.mask]);
+        return Option::Some(&self.data[head & self.mask])
     }
 }
 
@@ -124,15 +124,15 @@ pub struct Spsc<T> {
 /// The caller is responsible for that lifetime; the queue does not enforce it.
 extend Spsc<T>: Delete {
     fn delete(*self) {
-        let head: u64 = self.head.load_relaxed();
-        let tail: u64 = self.tail.load_relaxed();
+        let head: u64 = self.head.load_relaxed()
+        let tail: u64 = self.tail.load_relaxed()
         // Drop one slot at a time because the queued region may wrap.
         while head != tail {
-            drop_in_place::<T>(&self.data[head & self.mask], 1u64);
-            head += 1u64;
+            drop_in_place::<T>(&self.data[head & self.mask], 1u64)
+            head += 1u64
         }
         if self.cap != 0u64 {
-            dealloc::<T>(self.data);
+            dealloc::<T>(self.data)
         }
     }
 }

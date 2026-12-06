@@ -32,21 +32,21 @@ import std/math { sin, abs, max, clamp, tau_f32 }
 struct Osc { phase: f32, step: f32 }
 
 extend Osc {
-    fn new(freq: f32, rate: f32) -> Self = Self { phase: 0.0, step: freq / rate };
+    fn new(freq: f32, rate: f32) -> Self = Self { phase: 0.0, step: freq / rate }
 
     fn next(*self) -> f32 {
-        let y = sin(self.phase * tau_f32());
-        self.phase += self.step;
-        if self.phase >= 1.0 { self.phase = self.phase - 1.0; }
-        return y;
+        let y = sin(self.phase * tau_f32())
+        self.phase += self.step
+        if self.phase >= 1.0 { self.phase = self.phase - 1.0 }
+        return y
     }
 }
 
 /// A cubic soft clipper. `with []` is the strictest contract there is: no
 /// allocation, no IO, and no call into anything whose effects are unknown.
 fn soft_clip(x: f32) -> f32 with [] {
-    let c = clamp(x, -1.0, 1.0);
-    return c * (1.5 - 0.5 * c * c);
+    let c = clamp(x, -1.0, 1.0)
+    return c * (1.5 - 0.5 * c * c)
 }
 
 /// Everything the audio thread touches. Built once, before audio starts.
@@ -60,18 +60,18 @@ struct Engine {
 
 /// The audio callback: fill `out` with `n` samples.
 fn render(e: *Engine, out: [f32], n: u64) without Alloc, IO {
-    let peak = 0.0f32;
-    let i = 0u64;
+    let peak = 0.0f32
+    let i = 0u64
     while i < n {
-        let y = soft_clip(e.osc.next() * e.drive);
-        out[i] = y;
-        peak = max(peak, abs(y));
-        i += 1u64;
+        let y = soft_clip(e.osc.next() * e.drive)
+        out[i] = y
+        peak = max(peak, abs(y))
+        i += 1u64
     }
     // `push` might grow the buffer, so it is not allowed here. This variant
     // is declared `without Alloc`: when the buffer is full it hands the value
     // back instead of reallocating, and dropping a peak is fine for a meter.
-    let rejected = e.peaks.push_within_capacity(peak);
+    let rejected = e.peaks.push_within_capacity(peak)
 }
 
 /// `main` has no clause, so it may allocate and print. Setup and reporting
@@ -81,29 +81,29 @@ fn main() -> i32 {
         osc: Osc::new(441.0, 44100.0),
         drive: 0.5,
         peaks: Vec::<f32>::with_capacity(4u64),
-    };
+    }
 
     // Six blocks, each driven harder than the last, but room for only four
     // peaks. The last two are handed back by `push_within_capacity`.
-    let block: [f32] = [0.0f32; 64];
-    let b = 0;
+    let block: [f32] = [0.0f32; 64]
+    let b = 0
     while b < 6 {
-        render(&e, block, 64u64);
-        e.drive += 0.2;
-        b += 1;
+        render(&e, block, 64u64)
+        e.drive += 0.2
+        b += 1
     }
 
-    let kept = e.peaks.len();
-    println(f"rendered 6 blocks, kept {kept} peaks");
-    let i = 0u64;
+    let kept = e.peaks.len()
+    println(f"rendered 6 blocks, kept {kept} peaks")
+    let i = 0u64
     while i < kept {
-        let p = e.peaks.get(i).unwrap();
-        println(f"  block {i}: peak {p}");
-        i += 1u64;
+        let p = e.peaks.get(i).unwrap()
+        println(f"  block {i}: peak {p}")
+        i += 1u64
     }
-    let last = block[63];
-    println(f"last sample: {last}");
-    return 0;
+    let last = block[63]
+    println(f"last sample: {last}")
+    return 0
 }
 
 // What happens when the contract is broken. Paste this over `render` and

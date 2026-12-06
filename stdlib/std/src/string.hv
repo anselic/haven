@@ -23,10 +23,10 @@
 
 import vec { Vec }
 
-extern strlen(s: str) -> u64 with [];
-extern strcmp(a: str, b: str) -> i32 with [];
-extern rt_str_as_bytes(s: str) -> *u8 with [];
-extern rt_bytes_as_str(p: *u8) -> str with [];
+extern strlen(s: str) -> u64 with []
+extern strcmp(a: str, b: str) -> i32 with []
+extern rt_str_as_bytes(s: str) -> *u8 with []
+extern rt_bytes_as_str(p: *u8) -> str with []
 
 // `str` is borrowed text, and comparing two of them needs no `String` on either
 // side - which is why there is no `String::eq_str`: `s.as_str().eq("...")` is
@@ -38,62 +38,62 @@ extend str {
     /// text still compare equal. Both are NUL-terminated, so comparison stops at
     /// the first NUL: a `String` containing an embedded NUL compares as though it
     /// ended there, the same truncation `as_str` already describes.
-    pub fn eq(*self, other: str) -> bool = strcmp(*self, other) == 0i32;
+    pub fn eq(*self, other: str) -> bool = strcmp(*self, other) == 0i32
 
     /// Render a `str` as an owned `String`.
     @noalias
-    pub fn to_string(*self) -> String = String::from_str(*self);
+    pub fn to_string(*self) -> String = String::from_str(*self)
 }
 
 pub struct String {
     buf: Vec<u8>,  /// the raw bytes, without a trailing NUL
 
     /// An empty String that owns no allocation yet.
-    pub fn new() -> String = String { buf: Vec::<u8>::new() };
+    pub fn new() -> String = String { buf: Vec::<u8>::new() }
 
     /// An empty String with room for `cap` bytes already reserved.
-    pub fn with_capacity(cap: u64) -> String = String { buf: Vec::<u8>::with_capacity(cap) };
+    pub fn with_capacity(cap: u64) -> String = String { buf: Vec::<u8>::with_capacity(cap) }
 
     /// A String seeded with a copy of the bytes of the `str` `text`.
     pub fn from_str(text: str) -> String {
-        let s: String = String::new();
-        s.push_str(text);
-        return s;
+        let s: String = String::new()
+        s.push_str(text)
+        return s
     }
 
     /// A String that takes ownership of an existing `Vec<u8>` of bytes, with no
     /// copy. No UTF-8 validation is done: the bytes are adopted as-is. Used to
     /// wrap a buffer read from the outside world (e.g. `fs::read`).
-    pub fn from_bytes(bytes: Vec<u8>) -> String = String { buf: bytes };
+    pub fn from_bytes(bytes: Vec<u8>) -> String = String { buf: bytes }
 
     /// The number of bytes in the String (not counting any scratch NUL).
     @noalias
-    pub fn len(*self) -> u64 = self.buf.len();
+    pub fn len(*self) -> u64 = self.buf.len()
     /// The number of bytes the buffer can hold before it must grow.
     @noalias
-    pub fn cap(*self) -> u64 = self.buf.cap();
+    pub fn cap(*self) -> u64 = self.buf.cap()
     /// Whether the String holds no bytes.
     @noalias
-    pub fn is_empty(*self) -> bool = self.buf.is_empty();
+    pub fn is_empty(*self) -> bool = self.buf.is_empty()
 
     /// Append a single raw byte, growing the buffer if it is full. No UTF-8
     /// checking is done.
     @noalias
     pub fn push_byte(*self, b: u8) {
-        self.buf.push(b);
+        self.buf.push(b)
     }
 
     /// Append a copy of the bytes of the `str` `text`.
     @noalias
     pub fn push_str(*self, text: str) {
-        let n: u64 = strlen(text);
-        let src: *u8 = rt_str_as_bytes(text);
+        let n: u64 = strlen(text)
+        let src: *u8 = rt_str_as_bytes(text)
         // one reserve up front, then fill - avoids re-checking capacity per byte.
-        self.buf.reserve(self.len() + n);
-        let i: u64 = 0u64;
+        self.buf.reserve(self.len() + n)
+        let i: u64 = 0u64
         while i < n {
-            self.buf.push(src[i]);
-            i += 1u64;
+            self.buf.push(src[i])
+            i += 1u64
         }
     }
 
@@ -108,42 +108,42 @@ pub struct String {
     /// prelude re-exports, so `f"..."` needs no import at all). Not meant to be
     /// called by hand.
     pub fn fstr_lit(self, piece: str) -> String {
-        self.push_str(piece);
-        return self;
+        self.push_str(piece)
+        return self
     }
     pub fn fstr_val(self, piece: String) -> String {
-        self.push_string(&piece);
-        return self;
+        self.push_string(&piece)
+        return self
     }
 
     /// `self` and `other` must be distinct strings with disjoint storage.
     @noalias
     pub fn push_string(*self, other: *String) {
-        let n: u64 = other.len();
-        let src: *u8 = other.buf.as_ptr();
-        self.buf.reserve(self.len() + n);
-        let i: u64 = 0u64;
+        let n: u64 = other.len()
+        let src: *u8 = other.buf.as_ptr()
+        self.buf.reserve(self.len() + n)
+        let i: u64 = 0u64
         while i < n {
-            self.buf.push(src[i]);
-            i += 1u64;
+            self.buf.push(src[i])
+            i += 1u64
         }
     }
 
     /// Logically empty the String without shrinking its buffer. The bytes own
     /// nothing, so this just resets the length.
     @noalias
-    pub fn clear(*self) { self.buf.clear(); }
+    pub fn clear(*self) { self.buf.clear() }
 
     /// Whether this String and `other` hold exactly the same bytes.
     pub fn eq(*self, other: *String) -> bool {
-        if self.len() != other.len() { return false; }
-        let n: u64 = self.len();
-        let i: u64 = 0u64;
+        if self.len() != other.len() { return false }
+        let n: u64 = self.len()
+        let i: u64 = 0u64
         while i < n {
-            if self.buf.get(i).unwrap() != other.buf.get(i).unwrap() { return false; }
-            i += 1u64;
+            if self.buf.get(i).unwrap() != other.buf.get(i).unwrap() { return false }
+            i += 1u64
         }
-        return true;
+        return true
     }
 
     /// Split into segments on every occurrence of the byte `sep`, returning them
@@ -154,28 +154,28 @@ pub struct String {
     /// yields a single empty segment. Each segment owns a fresh copy of its bytes.
     @noalias
     pub fn split(*self, sep: u8) -> Vec<String> {
-        let result: Vec<String> = Vec::<String>::new();
-        let n: u64 = self.len();
-        let start: u64 = 0u64;
-        let i: u64 = 0u64;
+        let result: Vec<String> = Vec::<String>::new()
+        let n: u64 = self.len()
+        let start: u64 = 0u64
+        let i: u64 = 0u64
         // walk one past the end so the final segment [start, n) flushes uniformly;
         // `||` short-circuits, so `get(i)` is never read at `i == n`.
         while i <= n {
             if i == n || self.buf.get(i).unwrap() == sep {
                 // build this segment as a fresh local, then move it into `result`;
                 // a new binding each flush keeps the ownership pass happy.
-                let seg: String = String::new();
-                let j: u64 = start;
+                let seg: String = String::new()
+                let j: u64 = start
                 while j < i {
-                    seg.push_byte(self.buf.get(j).unwrap());
-                    j += 1u64;
+                    seg.push_byte(self.buf.get(j).unwrap())
+                    j += 1u64
                 }
-                result.push(seg);
-                start = i + 1u64;
+                result.push(seg)
+                start = i + 1u64
             }
-            i += 1u64;
+            i += 1u64
         }
-        return result;
+        return result
     }
 
     /// A read-only pointer to the raw bytes, with no trailing NUL guaranteed -
@@ -183,7 +183,7 @@ pub struct String {
     /// by the next mutation or free; for an empty String it is null. Pair it with
     /// `len` to hand the bytes to a byte-oriented sink like `fs::write`.
     @noalias
-    pub fn as_bytes(*self) -> *u8 = self.buf.as_ptr();
+    pub fn as_bytes(*self) -> *u8 = self.buf.as_ptr()
 
     /// A borrowable, NUL-terminated `str` view of the bytes, valid until the next
     /// mutation or free. Writes a scratch NUL one past the last byte (growing the
@@ -191,9 +191,9 @@ pub struct String {
     /// `str` stops exactly where the String's bytes do.
     @noalias
     pub fn as_str(*self) -> str {
-        self.buf.reserve(self.len() + 1u64);
-        self.buf.set(self.len(), 0u8);
-        return rt_bytes_as_str(self.buf.as_ptr());
+        self.buf.reserve(self.len() + 1u64)
+        self.buf.set(self.len(), 0u8)
+        return rt_bytes_as_str(self.buf.as_ptr())
     }
 }
 
@@ -203,10 +203,10 @@ pub struct String {
 // not written to.
 extend String: Clone {
     @noalias
-    fn clone(*self) -> String = String { buf: self.buf.clone() };
+    fn clone(*self) -> String = String { buf: self.buf.clone() }
 }
 
 // a `String` renders as a copy of itself, so the result is independently owned.
 extend String: Display {
-    fn display(*self) -> String = String { buf: self.buf.clone() };
+    fn display(*self) -> String = String { buf: self.buf.clone() }
 }

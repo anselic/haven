@@ -12,7 +12,7 @@ import std/lib
 
 @export
 fn main() -> i32 {
-    println("implicit");
-    lib::println("explicit");
-    return 0;
+    println("implicit")
+    lib::println("explicit")
+    return 0
 }

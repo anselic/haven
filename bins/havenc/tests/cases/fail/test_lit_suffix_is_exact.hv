@@ -3,6 +3,6 @@
 //@ error: expected `i64`, got `i32`
 @export
 fn main() -> i32 {
-    let x: i64 = 0i32;
-    return 0;
+    let x: i64 = 0i32
+    return 0
 }

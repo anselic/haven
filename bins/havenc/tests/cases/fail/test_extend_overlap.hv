@@ -6,14 +6,14 @@
 //@ error: is already defined for this type
 
 extend [T] {
-    fn show(*self) -> i32 { return 0; }
+    fn show(*self) -> i32 { return 0 }
 }
 
 extend [i32] {
-    fn show(*self) -> i32 { return 1; }
+    fn show(*self) -> i32 { return 1 }
 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

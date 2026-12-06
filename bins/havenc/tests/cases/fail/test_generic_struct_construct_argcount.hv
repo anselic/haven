@@ -6,6 +6,6 @@ struct Option<T> { present: bool, value: T }
 
 @export
 fn main() -> i32 {
-    let o: bool = Option::<i32, f32> { present: true, value: 5 }.present;
-    return 0;
+    let o: bool = Option::<i32, f32> { present: true, value: 5 }.present
+    return 0
 }

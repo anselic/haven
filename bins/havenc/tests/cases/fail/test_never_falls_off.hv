@@ -4,11 +4,11 @@
 //@ error: fall off its end
 
 fn bad() -> ! {
-    let x: i32 = 3;
+    let x: i32 = 3
 }
 
 @export
 fn main() -> i32 {
-    bad();
-    return 0;
+    bad()
+    return 0
 }

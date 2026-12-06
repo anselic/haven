@@ -8,32 +8,32 @@ struct Pair<K, V> { key: K, val: V }
 
 // concrete instance flows through a param and a return type.
 fn wrap(x: i32) -> Option<i32> {
-    return Option::<i32> { present: true, value: x };
+    return Option::<i32> { present: true, value: x }
 }
 
 fn unwrap(o: Option<i32>) -> i32 {
-    return o.value;
+    return o.value
 }
 
 @export
 fn main() -> i32 {
     // two distinct instances of the same template.
-    let a: Option<i32> = Option::<i32> { present: true, value: 42 };
-    println(a.value);        // 42
+    let a: Option<i32> = Option::<i32> { present: true, value: 42 }
+    println(a.value)        // 42
 
-    let b: Option<f32> = Option::<f32> { present: true, value: 3.5f32 };
-    println(b.value);      // 3.500000
+    let b: Option<f32> = Option::<f32> { present: true, value: 3.5f32 }
+    println(b.value)      // 3.500000
 
     // a two-parameter template.
-    let p: Pair<i32, f32> = Pair::<i32, f32> { key: 7, val: 1.25f32 };
-    println(p.key);          // 7
-    println(p.val);        // 1.250000
+    let p: Pair<i32, f32> = Pair::<i32, f32> { key: 7, val: 1.25f32 }
+    println(p.key)          // 7
+    println(p.val)        // 1.250000
 
     // reuse of the Option<i32> instance (dedup path, no second struct emitted).
-    let c: Option<i32> = Option::<i32> { present: false, value: 99 };
-    println(c.value);        // 99
+    let c: Option<i32> = Option::<i32> { present: false, value: 99 }
+    println(c.value)        // 99
 
     // through a function boundary.
-    println(unwrap(wrap(5))); // 5
-    return 0;
+    println(unwrap(wrap(5))) // 5
+    return 0
 }

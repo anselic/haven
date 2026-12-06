@@ -4,6 +4,6 @@ fn do_nothing() -> void { }
 
 @export
 fn main() -> i32 {
-    let nothing = do_nothing();
-    return 0;
+    let nothing = do_nothing()
+    return 0
 }

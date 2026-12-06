@@ -19,16 +19,16 @@ extend Maybe<T> {
     // the bottom type rather than inventing a `T`.
     fn unwrap(self) -> T {
         match self {
-            Maybe::Just(v)  -> { return v; }
-            Maybe::Nothing  -> { abort("unwrap on Nothing"); }
+            Maybe::Just(v)  -> { return v }
+            Maybe::Nothing  -> { abort("unwrap on Nothing") }
         }
     }
     // by-value self and an owning by-value `fallback`: on `Just` the fallback is
     // unused and must be destroyed here; on `Nothing` it is moved out instead.
     fn unwrap_or(self, fallback: T) -> T {
         match self {
-            Maybe::Just(v)  -> { return v; }
-            Maybe::Nothing  -> { return fallback; }
+            Maybe::Just(v)  -> { return v }
+            Maybe::Nothing  -> { return fallback }
         }
     }
 }
@@ -36,27 +36,27 @@ extend Maybe<T> {
 struct Owner { id: i32, cell: *i32 }
 extend Owner: Delete {
     fn delete(*self) {
-        print("drop "); println((*self).id);
-        dealloc::<i32>((*self).cell);
+        print("drop "); println((*self).id)
+        dealloc::<i32>((*self).cell)
     }
 }
 fn owner(id: i32) -> Owner {
-    return Owner { id: id, cell: alloc::<i32>(1u64).unwrap() };
+    return Owner { id: id, cell: alloc::<i32>(1u64).unwrap() }
 }
 
 @export
 fn main() -> i32 {
     // move an owner into `Just`, then unwrap it back out: one owner, one drop.
-    print("A\n");
-    let a: Maybe<Owner> = Maybe::Just::<Owner>(owner(1));
-    let got_a: Owner = a.unwrap();               // owner 1 now owned by got_a
-    print("B\n");                                 // still alive here
+    print("A\n")
+    let a: Maybe<Owner> = Maybe::Just::<Owner>(owner(1))
+    let got_a: Owner = a.unwrap()               // owner 1 now owned by got_a
+    print("B\n")                                 // still alive here
 
     // unwrap_or on `Just`: the fallback (owner 3) is destroyed inside, the result
     // is owner 2.
-    let b: Maybe<Owner> = Maybe::Just::<Owner>(owner(2));
-    let got_b: Owner = b.unwrap_or(owner(3));    // prints "drop 3"
-    print("C\n");
+    let b: Maybe<Owner> = Maybe::Just::<Owner>(owner(2))
+    let got_b: Owner = b.unwrap_or(owner(3))    // prints "drop 3"
+    print("C\n")
 
-    return 0;   // got_b (2) then got_a (1) destroyed here, latest-declared first
+    return 0   // got_b (2) then got_a (1) destroyed here, latest-declared first
 }

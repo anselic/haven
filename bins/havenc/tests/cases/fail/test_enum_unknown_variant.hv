@@ -3,6 +3,6 @@ enum E { A, B }
 
 @export
 fn main() -> i32 {
-    let x: E = E::Nope;
-    return 0;
+    let x: E = E::Nope
+    return 0
 }

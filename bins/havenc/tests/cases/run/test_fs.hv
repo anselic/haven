@@ -10,50 +10,50 @@ import std/string { String }
 
 @export
 fn main() -> i32 {
-    let path: str = "hv_fs_probe.tmp";
-    let dst:  str = "hv_fs_probe_copy.tmp";
-    let dir:  str = "hv_fs_probe_dir";
+    let path: str = "hv_fs_probe.tmp"
+    let dst:  str = "hv_fs_probe_copy.tmp"
+    let dir:  str = "hv_fs_probe_dir"
 
-    let content: String = String::from_str("fs probe payload");
+    let content: String = String::from_str("fs probe payload")
 
     match fs::write(path, &content) {
-        Result::Ok(n)  -> { print("wrote "); println(numerical_cast::<i32>(n)); }
-        Result::Err(e) -> { print("write err: "); println(e.message()); }
+        Result::Ok(n)  -> { print("wrote "); println(numerical_cast::<i32>(n)) }
+        Result::Err(e) -> { print("write err: "); println(e.message()) }
     }
 
-    if fs::exists(path) { println("exists"); } else { println("missing"); }
+    if fs::exists(path) { println("exists") } else { println("missing") }
 
     match fs::read(path) {
         Result::Ok(s)  -> {
-            print("read "); println(numerical_cast::<i32>(s.len()));
-            if s.eq(&content) { println("match"); } else { println("differ"); }
+            print("read "); println(numerical_cast::<i32>(s.len()))
+            if s.eq(&content) { println("match") } else { println("differ") }
         }
-        Result::Err(e) -> { print("read err: "); println(e.message()); }
+        Result::Err(e) -> { print("read err: "); println(e.message()) }
     }
 
     match fs::copy(path, dst) {
-        Result::Ok(n)  -> { print("copied "); println(numerical_cast::<i32>(n)); }
-        Result::Err(e) -> { print("copy err: "); println(e.message()); }
+        Result::Ok(n)  -> { print("copied "); println(numerical_cast::<i32>(n)) }
+        Result::Err(e) -> { print("copy err: "); println(e.message()) }
     }
 
     match fs::mkdir(dir) {
-        Result::Ok(_)  -> { println("mkdir"); }
-        Result::Err(e) -> { print("mkdir err: "); println(e.message()); }
+        Result::Ok(_)  -> { println("mkdir") }
+        Result::Err(e) -> { print("mkdir err: "); println(e.message()) }
     }
-    if fs::is_dir(dir) { println("isdir"); } else { println("notdir"); }
+    if fs::is_dir(dir) { println("isdir") } else { println("notdir") }
 
     // reading a path that does not exist surfaces as Err, not a crash.
     match fs::read("hv_fs_does_not_exist.tmp") {
-        Result::Ok(_)  -> { println("unexpected ok"); }
-        Result::Err(_) -> { println("read missing -> err"); }
+        Result::Ok(_)  -> { println("unexpected ok") }
+        Result::Err(_) -> { println("read missing -> err") }
     }
 
     // cleanup: remove is fallible, but we don't care about the Result here.
-    fs::remove(path);
-    fs::remove(dst);
-    fs::remove(dir);
+    fs::remove(path)
+    fs::remove(dst)
+    fs::remove(dir)
 
-    if fs::exists(path) { println("leftover"); } else { println("cleaned"); }
+    if fs::exists(path) { println("leftover") } else { println("cleaned") }
 
-    return 0;
+    return 0
 }

@@ -5,12 +5,12 @@
 //@ error: cannot be reached
 
 extend [T] {
-    fn make() -> [T] { return []; }
+    fn make() -> [T] { return [] }
 
-    fn first(self) -> i32 { return 0; }
+    fn first(self) -> i32 { return 0 }
 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

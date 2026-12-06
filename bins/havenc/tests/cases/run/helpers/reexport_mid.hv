@@ -2,6 +2,6 @@
 // adds one symbol of its own. `base_only` is deliberately NOT re-exported.
 pub import reexport_base { Tag, tag_of }
 
-pub fn mid_double(t: *Tag) -> i32 { return tag_id(t) * 2; }
+pub fn mid_double(t: *Tag) -> i32 { return tag_id(t) * 2 }
 
 import reexport_base { tag_id }

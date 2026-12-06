@@ -1,0 +1,9 @@
+// `-`, `*` and `&` are binary with whitespace on both sides (or neither) and
+// prefix with whitespace on the left only. Prefix right after an operand is
+// almost always a typo for subtraction.
+//@ error: prefix operator directly after an operand
+fn main() -> i32 {
+    let a = 5
+    let b = 2
+    return a -b
+}

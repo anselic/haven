@@ -12,12 +12,12 @@ import helpers/default_scope_lib { Mono }
 struct Gain { g: f32 }
 
 extend Gain: Mono {
-    fn tick(*self, x: f32) -> f32 { return x * (*self).g; }
+    fn tick(*self, x: f32) -> f32 { return x * (*self).g }
     // `scaled` is not written here, so its default is copied in - and its body
     // names `boost`, which is private to the trait's module.
 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

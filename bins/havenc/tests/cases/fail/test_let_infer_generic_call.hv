@@ -7,6 +7,6 @@ import std/vec { Vec }
 
 @export
 fn main() -> i32 {
-    let v = Vec::new();
-    return 0;
+    let v = Vec::new()
+    return 0
 }

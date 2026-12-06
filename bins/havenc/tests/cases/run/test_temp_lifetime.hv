@@ -15,28 +15,28 @@
 struct Res { id: i32 }
 
 extend Res: Delete {
-    fn delete(*self) { print("drop "); println(self.id); }
+    fn delete(*self) { print("drop "); println(self.id) }
 }
 
 extend Res {
-    fn make(id: i32) -> Res { return Res { id: id }; }
-    fn peek(*self) -> i32 { return self.id; }
+    fn make(id: i32) -> Res { return Res { id: id } }
+    fn peek(*self) -> i32 { return self.id }
 }
 
-fn show(p: *Res) -> void { print("show "); println(p.id); }
+fn show(p: *Res) -> void { print("show "); println(p.id) }
 
 @export
 fn main() -> i32 {
     // `&self` method on a temporary: borrowed, used, then dropped at the `;`.
-    print("peek "); println(Res::make(1).peek());
-    println("between");
+    print("peek "); println(Res::make(1).peek())
+    println("between")
     // `&` of a temporary, passed as a pointer and consumed within the statement.
-    show(&Res::make(2));
-    println("done");
+    show(&Res::make(2))
+    println("done")
     // the motivating case: borrow the f-string temporary's buffer with `as_str`,
     // then it is freed at the end of the statement.
-    let n: i32 = 7;
-    print(f"n={n}".as_str());
-    println("");
-    return 0;
+    let n: i32 = 7
+    print(f"n={n}".as_str())
+    println("")
+    return 0
 }

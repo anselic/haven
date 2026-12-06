@@ -4,14 +4,14 @@ fn expect_array2(xs: [i32; 2]) {}
 
 @export
 fn main() -> i32 {
-    let xs: [i32; 2] = [0, 1];
-    let ys: [i32] = [2, 3];
+    let xs: [i32; 2] = [0, 1]
+    let ys: [i32] = [2, 3]
 
     // can be coerced
-    expect_slice(xs);
+    expect_slice(xs)
 
     // can not be coerced
-    expect_array2(ys);
+    expect_array2(ys)
 
-    return 0;
+    return 0
 }

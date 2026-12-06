@@ -7,40 +7,40 @@ enum Status { Continue, Sleep, Error }
 // exhaustive enum match, every arm returns -> the function needs no trailing return
 fn code(s: Status) -> i32 {
     match s {
-        Status::Continue -> { return 1; }
-        Status::Error    -> { return -1; }
-        Status::Sleep    -> { return 0; }
+        Status::Continue -> { return 1 }
+        Status::Error    -> { return -1 }
+        Status::Sleep    -> { return 0 }
     }
 }
 
 // enum match as a statement mutating a local, with a wildcard
 fn label(s: Status) -> i32 {
-    let out: i32 = 99;
+    let out: i32 = 99
     match s {
-        Status::Error -> { out = -1; }
-        _ -> { out = 0; }
+        Status::Error -> { out = -1 }
+        _ -> { out = 0 }
     }
-    return out;
+    return out
 }
 
 // integer match with a negative-literal arm and a wildcard
 fn bucket(n: i32) -> i32 {
     match n {
-        0 -> { return 100; }
-        1 -> { return 200; }
-        -1 -> { return 300; }
-        _ -> { return 0; }
+        0 -> { return 100 }
+        1 -> { return 200 }
+        -1 -> { return 300 }
+        _ -> { return 0 }
     }
 }
 
 @export
 fn main() -> i32 {
-    println(code(Status::Continue)); // 1
-    println(code(Status::Sleep));    // 0
-    println(label(Status::Error));   // -1
-    println(label(Status::Continue));// 0
-    println(bucket(1));              // 200
-    println(bucket(-1));             // 300
-    println(bucket(42));             // 0
-    return 0;
+    println(code(Status::Continue)) // 1
+    println(code(Status::Sleep))    // 0
+    println(label(Status::Error))   // -1
+    println(label(Status::Continue))// 0
+    println(bucket(1))              // 200
+    println(bucket(-1))             // 300
+    println(bucket(42))             // 0
+    return 0
 }

@@ -10,29 +10,29 @@ struct AudioBuffer {
 
 // the real CLAP shape: index a `**f32` field reached through a `*struct`.
 fn read_buf(buf: *AudioBuffer, ch: i32, i: i32) -> f32 {
-    return buf.data32[ch][i];
+    return buf.data32[ch][i]
 }
 
 @export
 fn main() -> i32 {
-    let ch0: [f32; 3] = [1.0, 2.0, 3.0];
-    let ch1: [f32; 3] = [4.0, 5.0, 6.0];
+    let ch0: [f32; 3] = [1.0, 2.0, 3.0]
+    let ch1: [f32; 3] = [4.0, 5.0, 6.0]
 
     // channel base pointers, then a `**f32` pointing at them
-    let channels: [*f32; 2] = [ &ch0[0], &ch1[0] ];
-    let data: **f32 = &channels[0];
+    let channels: [*f32; 2] = [ &ch0[0], &ch1[0] ]
+    let data: **f32 = &channels[0]
 
     // nested read: data[ch][i]
-    println(numerical_cast::<i32>(data[1][2])); // 6
-    println(numerical_cast::<i32>(data[0][0])); // 1
+    println(numerical_cast::<i32>(data[1][2])) // 6
+    println(numerical_cast::<i32>(data[0][0])) // 1
 
     // nested write, then read back through the same path
-    data[0][1] = 9.0;
-    println(numerical_cast::<i32>(data[0][1])); // 9
+    data[0][1] = 9.0
+    println(numerical_cast::<i32>(data[0][1])) // 9
 
     // through a `*AudioBuffer` field: buf.data32[ch][i]
-    let buf: AudioBuffer = AudioBuffer { data32: data, channels: 2u32 };
-    println(numerical_cast::<i32>(read_buf(&buf, 1, 0))); // 4
+    let buf: AudioBuffer = AudioBuffer { data32: data, channels: 2u32 }
+    println(numerical_cast::<i32>(read_buf(&buf, 1, 0))) // 4
 
-    return 0;
+    return 0
 }

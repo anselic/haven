@@ -8,23 +8,23 @@ struct Buf {
     tag: i32,
 
     fn make(n: i32) -> Buf {
-        let p: *i32 = alloc::<i32>(1u64).unwrap();
-        return Buf { data: p, tag: n };
+        let p: *i32 = alloc::<i32>(1u64).unwrap()
+        return Buf { data: p, tag: n }
     }
 }
 
 extend Buf: Delete {
-    fn delete(*self) { dealloc::<i32>(self.data); }
+    fn delete(*self) { dealloc::<i32>(self.data) }
 }
 
-fn consume(b: Buf) -> i32 { return b.tag; }
-fn peek(b: *Buf) -> i32 { return b.tag; }
+fn consume(b: Buf) -> i32 { return b.tag }
+fn peek(b: *Buf) -> i32 { return b.tag }
 
 struct Pair { left: Buf, n: i32 }
 
 @export
 fn main() -> i32 {
-    let p: Pair = Pair { left: Buf::make(1), n: 2 };
-    let b: Buf = p.left;
-    return 0;
+    let p: Pair = Pair { left: Buf::make(1), n: 2 }
+    let b: Buf = p.left
+    return 0
 }

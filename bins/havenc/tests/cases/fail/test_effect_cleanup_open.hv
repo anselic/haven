@@ -2,15 +2,15 @@
 //@ error: an open contract does not list every possible effect
 //@ error: 'abs'
 // Cleanup can introduce an open contract even with no recognized possibilities.
-extern abs(x: i32) -> i32 without Alloc, IO;
+extern abs(x: i32) -> i32 without Alloc, IO
 struct Res { id: i32 }
 extend Res: Delete {
-    fn delete(*self) { abs(self.id); }
+    fn delete(*self) { abs(self.id) }
 }
 fn hold() -> i32 with [] {
-    let value = Res { id: -7 };
-    return value.id;
+    let value = Res { id: -7 }
+    return value.id
 }
 
 @export
-fn main() -> i32 { return hold(); }
+fn main() -> i32 { return hold() }

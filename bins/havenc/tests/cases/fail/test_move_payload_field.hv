@@ -9,7 +9,7 @@
 struct Res { id: i32 }
 
 extend Res: Delete {
-    fn delete(*self) { print("drop "); println(self.id); }
+    fn delete(*self) { print("drop "); println(self.id) }
 }
 
 enum Maybe { None, Some(Res) }
@@ -17,14 +17,14 @@ struct Box { m: Maybe }
 
 fn take_field(b: Box) -> Res {
     match b.m {
-        Maybe::Some(v) -> { return v; }
-        Maybe::None -> { return Res { id: 0i32 }; }
+        Maybe::Some(v) -> { return v }
+        Maybe::None -> { return Res { id: 0i32 } }
     }
 }
 
 @export
 fn main() -> i32 {
-    let b: Box = Box { m: Maybe::Some(Res { id: 1i32 }) };
-    let r: Res = take_field(b);
-    return r.id;
+    let b: Box = Box { m: Maybe::Some(Res { id: 1i32 }) }
+    let r: Res = take_field(b)
+    return r.id
 }

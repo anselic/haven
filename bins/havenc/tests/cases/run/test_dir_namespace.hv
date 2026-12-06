@@ -15,8 +15,8 @@ import helpers/geo
 
 @export
 fn main() -> i32 {
-    let r: geo::shapes::Rect = geo::shapes::Rect::make(3, 4);
-    let half: geo::units::angle::Turn = geo::units::angle::Turn::Half;
+    let r: geo::shapes::Rect = geo::shapes::Rect::make(3, 4)
+    let half: geo::units::angle::Turn = geo::units::angle::Turn::Half
     // 12 + 180 - 150
-    return r.area() + geo::units::angle::degrees(half) - 150;
+    return r.area() + geo::units::angle::degrees(half) - 150
 }

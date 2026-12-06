@@ -5,20 +5,20 @@ import std/ring { Ring }
 
 @export
 fn main() -> i32 {
-    let s: String = String::from_str("ab");
-    s.push_byte(0u8);
-    s.push_byte(99u8); // 'c'
-    println(s.len());  // 4
+    let s: String = String::from_str("ab")
+    s.push_byte(0u8)
+    s.push_byte(99u8) // 'c'
+    println(s.len())  // 4
 
-    let c: String = s.clone();
-    println(c.len());  // 4
-    println(c.eq(&s)); // true
+    let c: String = s.clone()
+    println(c.len())  // 4
+    println(c.eq(&s)) // true
 
-    let d: String = s.display();
-    println(d.len());  // 4
+    let d: String = s.display()
+    println(d.len())  // 4
 
-    let f: String = f"<{s}>";
-    println(f.len());  // 6
+    let f: String = f"<{s}>"
+    println(f.len())  // 6
 
-    return 0;
+    return 0
 }

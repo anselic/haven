@@ -2,9 +2,9 @@
 //@ error: Result<u16, i32>
 @export
 fn main() -> i32 {
-    let audio_format: Result<u16, i32> = Result::Ok(1u16);
+    let audio_format: Result<u16, i32> = Result::Ok(1u16)
     match (audio_format, 8u16) {
-        (1, 8) -> { return 1; }
-        _ -> { return 0; }
+        (1, 8) -> { return 1 }
+        _ -> { return 0 }
     }
 }

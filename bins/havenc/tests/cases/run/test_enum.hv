@@ -21,31 +21,31 @@ enum ProcessStatus {
 }
 
 fn step(s: Status) -> i32 {
-    if s == Status::Error { return -1; }
-    if s == Status::Sleep { return 0; }
-    return 1;
+    if s == Status::Error { return -1 }
+    if s == Status::Sleep { return 0 }
+    return 1
 }
 
 // an enum crosses @export as its integer repr.
 @export
 fn classify(p: ProcessStatus) -> u32 {
-    return numerical_cast::<u32>(p);
+    return numerical_cast::<u32>(p)
 }
 
 @export
 fn main() -> i32 {
-    println(step(Status::Continue)); // 1
-    println(step(Status::Error));    // -1
-    println(step(Status::Sleep));    // 0
+    println(step(Status::Continue)) // 1
+    println(step(Status::Error))    // -1
+    println(step(Status::Sleep))    // 0
 
     // enum local, then cast to its int discriminant
-    let ps: ProcessStatus = ProcessStatus::ContinueIfNotQuiet;
-    println(numerical_cast::<i32>(classify(ps)));                    // 2
-    println(numerical_cast::<i32>(classify(ProcessStatus::Sleep)));  // 100
+    let ps: ProcessStatus = ProcessStatus::ContinueIfNotQuiet
+    println(numerical_cast::<i32>(classify(ps)))                    // 2
+    println(numerical_cast::<i32>(classify(ProcessStatus::Sleep)))  // 100
 
     // enum as a struct field, read back through the field
-    let c: Cell = Cell { k: Kind::On, n: 7 };
-    println(numerical_cast::<i32>(c.k)); // 5
-    println(c.n);                        // 7
-    return 0;
+    let c: Cell = Cell { k: Kind::On, n: 7 }
+    println(numerical_cast::<i32>(c.k)) // 5
+    println(c.n)                        // 7
+    return 0
 }

@@ -1,11 +1,11 @@
 //@ exit: 7
 // An extern `with` clause is a trusted upper bound, not a claim that Alloc occurs.
-extern abs(x: i32) -> i32 with Alloc;
+extern abs(x: i32) -> i32 with Alloc
 
-fn four() -> i32 with [] { return 4; }
-fn magnitude() -> i32 { return abs(-3); }
+fn four() -> i32 with [] { return 4 }
+fn magnitude() -> i32 { return abs(-3) }
 
 @export
 fn main() -> i32 with Alloc {
-    return four() + magnitude();
+    return four() + magnitude()
 }

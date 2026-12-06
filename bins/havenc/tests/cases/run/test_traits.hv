@@ -4,7 +4,7 @@
 //@ exit: 37
 
 trait Shape {
-    fn area(*self) -> i32;
+    fn area(*self) -> i32
 }
 
 struct Square {
@@ -12,13 +12,13 @@ struct Square {
 
     // associated function (not part of the trait)
     fn make(s: i32) -> Square {
-        return Square { side: s };
+        return Square { side: s }
     }
 }
 
 extend Square: Shape {
     fn area(*self) -> i32 {
-        return self.side * self.side;
+        return self.side * self.side
     }
 }
 
@@ -27,29 +27,29 @@ struct Rect {
     h: i32,
 
     fn make(w: i32, h: i32) -> Rect {
-        return Rect { w: w, h: h };
+        return Rect { w: w, h: h }
     }
 }
 
 extend Rect: Shape {
     fn area(*self) -> i32 {
-        return self.w * self.h;
+        return self.w * self.h
     }
 }
 
 // a bounded generic: `s.area()` resolves through `T: Shape`, and each
 // instantiation dispatches statically to the concrete impl.
 fn describe<T: Shape>(s: *T) -> i32 {
-    return s.area();
+    return s.area()
 }
 
 @export
 fn main() -> i32 {
-    let sq: Square = Square::make(5);
-    let r: Rect = Rect::make(3, 4);
+    let sq: Square = Square::make(5)
+    let r: Rect = Rect::make(3, 4)
 
-    println(describe::<Square>(&sq)); // 25
-    println(describe::<Rect>(&r));    // 12
+    println(describe::<Square>(&sq)) // 25
+    println(describe::<Rect>(&r))    // 12
 
-    return describe::<Square>(&sq) + describe::<Rect>(&r); // 25 + 12 = 37
+    return describe::<Square>(&sq) + describe::<Rect>(&r) // 25 + 12 = 37
 }

@@ -1,8 +1,8 @@
 //@ error: has effect clause `without IO` but may perform IO
 //@ error: calls through a function pointer, which may perform IO
 //@ error: IO cannot be ruled out: function pointer types carry no effect bound yet
-fn id(x: i32) -> i32 { return x; }
-fn apply(f: fn(i32) -> i32, x: i32) -> i32 without IO { return f(x); }
+fn id(x: i32) -> i32 { return x }
+fn apply(f: fn(i32) -> i32, x: i32) -> i32 without IO { return f(x) }
 
 @export
-fn main() -> i32 { return apply(id, 2); }
+fn main() -> i32 { return apply(id, 2) }

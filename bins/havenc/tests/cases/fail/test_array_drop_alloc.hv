@@ -22,14 +22,14 @@ extend Res: Delete {
     fn delete(*self) {
         // allocating in a destructor is unusual but perfectly legal, and it is
         // what makes this array un-droppable from a real-time context
-        let scratch: Vec<u8> = Vec::<u8>::with_capacity(8u64);
+        let scratch: Vec<u8> = Vec::<u8>::with_capacity(8u64)
     }
 }
 
 fn hold() -> i32 without Alloc {
-    let xs: [Res; 2] = [Res { id: 1i32 }, Res { id: 2i32 }];
-    return xs[0u64].id;
+    let xs: [Res; 2] = [Res { id: 1i32 }, Res { id: 2i32 }]
+    return xs[0u64].id
 }
 
 @export
-fn main() -> i32 { return hold(); }
+fn main() -> i32 { return hold() }

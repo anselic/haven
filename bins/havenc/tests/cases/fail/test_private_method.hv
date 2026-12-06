@@ -7,6 +7,6 @@ import helpers/privmethod { Counter }
 
 @export
 fn main() -> i32 {
-    let c: Counter = Counter::make();
-    return c.bump();
+    let c: Counter = Counter::make()
+    return c.bump()
 }

@@ -4,4 +4,4 @@
 struct Buf<T, const N: u32> { data: [T; M] }
 
 @export
-fn main() -> i32 { return 0; }
+fn main() -> i32 { return 0 }

@@ -1,0 +1,115 @@
+// Semicolons are optional: a newline ends a statement unless the next line
+// can only be a continuation (it starts with a binary operator, `.member`,
+// `else`, ...). `;` still works, and still separates statements on one line.
+
+@inline(always)
+fn sq(x: i32) -> i32 = x * x
+
+const LIMIT: i32 = 3
+type Num = i32
+
+trait Shape {
+    fn area(*self) -> i32
+    fn grow(*self) -> Option<i32>
+}
+
+// a field followed directly by a method, with no separator between them
+struct Rect {
+    w: i32,
+    h: i32
+    fn sum(*self) -> i32 { return self.w + self.h }
+}
+
+extend Rect: Shape {
+    fn area(*self) -> i32 { return self.w * self.h }
+    fn grow(*self) -> Option<i32> {
+        if self.w > 100 { return .None }
+        return .Some(self.w + 1)
+    }
+}
+
+enum Dir { Up, Down }
+
+fn name(d: Dir) -> i32 {
+    match d {
+        .Up -> return 1
+        .Down -> {
+            return 2
+        }
+    }
+}
+
+fn sign(n: i32) -> i32 {
+    match n {
+        -1 -> return 10
+        0 -> return 20
+        _ -> return 30
+    }
+}
+
+// a long signature can put its `{` on its own line
+fn add3(a: i32,
+        b: i32,
+        c: i32)
+    -> i32
+{
+    return a + b + c
+}
+
+fn early(x: i32) {
+    if x > 0 {
+        println(x)
+        return
+    }
+    println(0)
+}
+
+fn main() -> i32 {
+    let a: Num = 10
+    let b = 4
+
+    // a line starting with a spaced binary operator continues the one above
+    let diff = a
+        - b
+    println(diff)                  // 6
+
+    let total = a +
+        b
+    println(total)                 // 14
+
+    // a line starting with `*p` (no space after `*`) is a new statement
+    let p = &a
+    *p = 7
+    println(a)                     // 7
+
+    // arguments may span lines
+    println(add3(1,
+                 2,
+                 3))               // 6
+
+    // leading-dot method chains continue
+    let r = Rect { w: 2, h: 5 }
+    let s = r
+        .sum()
+    println(s)                     // 7
+    println(r.area())              // 10
+    println(r.grow().unwrap())     // 3
+
+    if a > LIMIT {
+        println(1)
+    }
+    else {
+        println(0)
+    }                              // 1
+
+    let x = 1; let y = 2
+    println(x + y)                 // 3
+
+    println(name(.Down))           // 2
+    println(sign(-1))              // 10
+    println(sign(5))               // 30
+    println(sq(3))                 // 9
+    early(4)                       // 4
+    early(-4)                      // 0
+    return 0
+}

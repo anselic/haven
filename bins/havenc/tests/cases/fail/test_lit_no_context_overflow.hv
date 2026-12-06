@@ -3,6 +3,6 @@
 //@ error: does not fit in i32
 @export
 fn main() -> i32 {
-    println(5000000000);
-    return 0;
+    println(5000000000)
+    return 0
 }

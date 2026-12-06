@@ -28,82 +28,82 @@ extend simd<f32, N>: Float {}
 extend simd<f64, N>: Float {}
 
 /// `x` squared (`x * x`).
-pub fn square(x: f64) -> f64 with [] = x * x;
+pub fn square(x: f64) -> f64 with [] = x * x
 /// The constant pi as an `f64`.
-pub fn pi() -> f64 with [] = 3.14159265358979323846f64;
+pub fn pi() -> f64 with [] = 3.14159265358979323846f64
 /// The constant tau (2*pi) as an `f64`.
-pub fn tau() -> f64 with [] = 6.28318530717958647692f64;
+pub fn tau() -> f64 with [] = 6.28318530717958647692f64
 /// The constant pi as an `f32`.
-pub fn pi_f32() -> f32 with [] = 3.14159265358979323846f32;
+pub fn pi_f32() -> f32 with [] = 3.14159265358979323846f32
 /// The constant tau (2*pi) as an `f32`.
-pub fn tau_f32() -> f32 with [] = 6.28318530717958647692f32;
+pub fn tau_f32() -> f32 with [] = 6.28318530717958647692f32
 
 // Exact operations. Each one is correctly rounded, so the result is the same
 // on every target and at every optimization level.
 
 /// Square root of `x`. Negative `x` gives NaN.
 @llvm_intrinsic_infer("llvm.sqrt")
-pub extern sqrt<T: Float>(x: T) -> T with [];
+pub extern sqrt<T: Float>(x: T) -> T with []
 
 /// Absolute value of `x`: `x` with its sign bit cleared. Keeps NaN a NaN.
 @llvm_intrinsic_infer("llvm.fabs")
-pub extern abs<T: Float>(x: T) -> T with [];
+pub extern abs<T: Float>(x: T) -> T with []
 
 /// The magnitude of `mag` with the sign of `sign`. Works on zeros and NaNs too:
 /// `copysign(1.0, -0.0)` is `-1.0`.
 @llvm_intrinsic_infer("llvm.copysign")
-pub extern copysign<T: Float>(mag: T, sign: T) -> T with [];
+pub extern copysign<T: Float>(mag: T, sign: T) -> T with []
 
 /// The smaller of `a` and `b`. If one of them is NaN, the result is the other
 /// one, so a NaN never wins. Which zero `min(0.0, -0.0)` gives is not specified.
 @llvm_intrinsic_infer("llvm.minnum")
-pub extern min<T: Float>(a: T, b: T) -> T with [];
+pub extern min<T: Float>(a: T, b: T) -> T with []
 
 /// The larger of `a` and `b`. If one of them is NaN, the result is the other
 /// one, so a NaN never wins. Which zero `max(0.0, -0.0)` gives is not specified.
 @llvm_intrinsic_infer("llvm.maxnum")
-pub extern max<T: Float>(a: T, b: T) -> T with [];
+pub extern max<T: Float>(a: T, b: T) -> T with []
 
 /// `a * b + c` with a single rounding, always. On a CPU without FMA
 /// instructions (x86 before Haswell, without `-march`) this is a slow software
 /// routine; prefer `mul_add` unless the single rounding is the point.
 @llvm_intrinsic_infer("llvm.fma")
-pub extern fma<T: Float>(a: T, b: T, c: T) -> T with [];
+pub extern fma<T: Float>(a: T, b: T, c: T) -> T with []
 
 /// `a * b + c`, fused into one FMA instruction when the target has one and
 /// computed as a multiply then an add when it does not. Use this for filters
 /// and mixing; the result may differ in the last bit between targets.
 @llvm_intrinsic_infer("llvm.fmuladd")
-pub extern mul_add<T: Float>(a: T, b: T, c: T) -> T with [];
+pub extern mul_add<T: Float>(a: T, b: T, c: T) -> T with []
 
 /// The largest integer value not greater than `x`.
 @llvm_intrinsic_infer("llvm.floor")
-pub extern floor<T: Float>(x: T) -> T with [];
+pub extern floor<T: Float>(x: T) -> T with []
 
 /// The smallest integer value not less than `x`.
 @llvm_intrinsic_infer("llvm.ceil")
-pub extern ceil<T: Float>(x: T) -> T with [];
+pub extern ceil<T: Float>(x: T) -> T with []
 
 /// `x` with its fractional part removed, rounding toward zero.
 @llvm_intrinsic_infer("llvm.trunc")
-pub extern trunc<T: Float>(x: T) -> T with [];
+pub extern trunc<T: Float>(x: T) -> T with []
 
 /// `x` rounded to the nearest integer value, halfway cases away from zero:
 /// `round(2.5)` is `3.0` and `round(-2.5)` is `-3.0`.
 @llvm_intrinsic_infer("llvm.round")
-pub extern round<T: Float>(x: T) -> T with [];
+pub extern round<T: Float>(x: T) -> T with []
 
 /// `x` rounded to the nearest integer value, halfway cases to the even one:
 /// `round_even(2.5)` is `2.0` and `round_even(3.5)` is `4.0`. Unlike `round`,
 /// it does not push halfway cases away from zero, so it adds no bias over many
 /// values.
 @llvm_intrinsic_infer("llvm.roundeven")
-pub extern round_even<T: Float>(x: T) -> T with [];
+pub extern round_even<T: Float>(x: T) -> T with []
 
 /// `x` limited to the range `[lo, hi]`, as `min(max(x, lo), hi)`. A NaN `x`
 /// gives `lo`, so a clamp also turns NaN samples into a finite value. `lo` must
 /// not be greater than `hi`.
-pub fn clamp<T: Float>(x: T, lo: T, hi: T) -> T with [] = min(max(x, lo), hi);
+pub fn clamp<T: Float>(x: T, lo: T, hi: T) -> T with [] = min(max(x, lo), hi)
 
 // Transcendental functions. These are not correctly rounded: the result can
 // differ in the last bits between platforms. On a vector, each lane is
@@ -111,80 +111,80 @@ pub fn clamp<T: Float>(x: T, lo: T, hi: T) -> T with [] = min(max(x, lo), hi);
 
 /// Sine of `x` (radians).
 @llvm_intrinsic_infer("llvm.sin")
-pub extern sin<T: Float>(x: T) -> T with [];
+pub extern sin<T: Float>(x: T) -> T with []
 
 /// Cosine of `x` (radians).
 @llvm_intrinsic_infer("llvm.cos")
-pub extern cos<T: Float>(x: T) -> T with [];
+pub extern cos<T: Float>(x: T) -> T with []
 
 /// e raised to the power `x`.
 @llvm_intrinsic_infer("llvm.exp")
-pub extern exp<T: Float>(x: T) -> T with [];
+pub extern exp<T: Float>(x: T) -> T with []
 
 /// 2 raised to the power `x`.
 @llvm_intrinsic_infer("llvm.exp2")
-pub extern exp2<T: Float>(x: T) -> T with [];
+pub extern exp2<T: Float>(x: T) -> T with []
 
 /// Natural (base-e) logarithm of `x`. Zero gives negative infinity, a negative
 /// `x` gives NaN.
 @llvm_intrinsic_infer("llvm.log")
-pub extern log<T: Float>(x: T) -> T with [];
+pub extern log<T: Float>(x: T) -> T with []
 
 /// Base-2 logarithm of `x`.
 @llvm_intrinsic_infer("llvm.log2")
-pub extern log2<T: Float>(x: T) -> T with [];
+pub extern log2<T: Float>(x: T) -> T with []
 
 /// Base-10 logarithm of `x`. For decibels: `20.0 * log10(gain)`.
 @llvm_intrinsic_infer("llvm.log10")
-pub extern log10<T: Float>(x: T) -> T with [];
+pub extern log10<T: Float>(x: T) -> T with []
 
 /// `base` raised to the power `exp`.
 @llvm_intrinsic_infer("llvm.pow")
-pub extern pow<T: Float>(base: T, exp: T) -> T with [];
+pub extern pow<T: Float>(base: T, exp: T) -> T with []
 
 // libm, linked via -lm: the functions with no LLVM intrinsic. The extern name
 // IS the C link symbol, so these bind straight to the platform math library.
 
 // f64 (C `double`) variants:
 /// Tangent of `x` (radians).
-pub extern tan(x: f64) -> f64 with [];
+pub extern tan(x: f64) -> f64 with []
 /// Arcsine of `x`, in radians. `x` must be in [-1, 1].
-pub extern asin(x: f64) -> f64 with [];
+pub extern asin(x: f64) -> f64 with []
 /// Arccosine of `x`, in radians. `x` must be in [-1, 1].
-pub extern acos(x: f64) -> f64 with [];
+pub extern acos(x: f64) -> f64 with []
 /// Arctangent of `x`, in radians.
-pub extern atan(x: f64) -> f64 with [];
+pub extern atan(x: f64) -> f64 with []
 /// Arctangent of `y/x` in radians, using the signs of both to pick the quadrant.
-pub extern atan2(y: f64, x: f64) -> f64 with [];
+pub extern atan2(y: f64, x: f64) -> f64 with []
 /// Hyperbolic sine of `x`.
-pub extern sinh(x: f64) -> f64 with [];
+pub extern sinh(x: f64) -> f64 with []
 /// Hyperbolic cosine of `x`.
-pub extern cosh(x: f64) -> f64 with [];
+pub extern cosh(x: f64) -> f64 with []
 /// Hyperbolic tangent of `x`.
-pub extern tanh(x: f64) -> f64 with [];
+pub extern tanh(x: f64) -> f64 with []
 /// Cube root of `x`.
-pub extern cbrt(x: f64) -> f64 with [];
+pub extern cbrt(x: f64) -> f64 with []
 /// Floating-point remainder of `x / y`, with the sign of `x`.
-pub extern fmod(x: f64, y: f64) -> f64 with [];
+pub extern fmod(x: f64, y: f64) -> f64 with []
 
 // f32 (C `float`) variants, for single-precision DSP:
 /// Tangent of `x` (radians), single precision.
-pub extern tanf(x: f32) -> f32 with [];
+pub extern tanf(x: f32) -> f32 with []
 /// Arcsine of `x`, in radians, single precision. `x` must be in [-1, 1].
-pub extern asinf(x: f32) -> f32 with [];
+pub extern asinf(x: f32) -> f32 with []
 /// Arccosine of `x`, in radians, single precision. `x` must be in [-1, 1].
-pub extern acosf(x: f32) -> f32 with [];
+pub extern acosf(x: f32) -> f32 with []
 /// Arctangent of `x`, in radians, single precision.
-pub extern atanf(x: f32) -> f32 with [];
+pub extern atanf(x: f32) -> f32 with []
 /// Arctangent of `y/x` (radians), quadrant-aware, single precision.
-pub extern atan2f(y: f32, x: f32) -> f32 with [];
+pub extern atan2f(y: f32, x: f32) -> f32 with []
 /// Hyperbolic sine of `x`, single precision.
-pub extern sinhf(x: f32) -> f32 with [];
+pub extern sinhf(x: f32) -> f32 with []
 /// Hyperbolic cosine of `x`, single precision.
-pub extern coshf(x: f32) -> f32 with [];
+pub extern coshf(x: f32) -> f32 with []
 /// Hyperbolic tangent of `x`, single precision.
-pub extern tanhf(x: f32) -> f32 with [];
+pub extern tanhf(x: f32) -> f32 with []
 /// Cube root of `x`, single precision.
-pub extern cbrtf(x: f32) -> f32 with [];
+pub extern cbrtf(x: f32) -> f32 with []
 /// Floating-point remainder of `x / y` with the sign of `x`, single precision.
-pub extern fmodf(x: f32, y: f32) -> f32 with [];
+pub extern fmodf(x: f32, y: f32) -> f32 with []

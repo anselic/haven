@@ -5,10 +5,10 @@
 // - the name resolves, it simply expands to `f32`.
 //@ error: type alias 'Sample' names 'f32', which is not a struct
 
-type Sample = f32;
+type Sample = f32
 
 @export
 fn main() -> i32 {
-    let s: Sample = Sample { x: 1.0f32 };
-    return 0;
+    let s: Sample = Sample { x: 1.0f32 }
+    return 0
 }

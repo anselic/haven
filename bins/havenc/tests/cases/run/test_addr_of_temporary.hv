@@ -15,32 +15,32 @@
 
 struct Point { x: i32, y: i32 }
 
-const G: i32 = 9;
+const G: i32 = 9
 
-fn five() -> i32 { return 5; }
-fn origin() -> Point { return Point { x: 3, y: 4 }; }
+fn five() -> i32 { return 5 }
+fn origin() -> Point { return Point { x: 3, y: 4 } }
 
 @export
 fn main() -> i32 {
-    let a: *i32 = &42;            // literal
-    let b: *i32 = &(20 + 22);     // operator result
-    let c: *i32 = &five();        // call result
-    let s: *str = &"hello";       // string literal
-    let g: *i32 = &G;             // global: its symbol is the real address
-    println(*a);    // 42
-    println(*b);    // 42
-    println(*c);    // 5
-    println(*s);                  // hello
-    println(*g);    // 9
+    let a: *i32 = &42            // literal
+    let b: *i32 = &(20 + 22)     // operator result
+    let c: *i32 = &five()        // call result
+    let s: *str = &"hello"       // string literal
+    let g: *i32 = &G             // global: its symbol is the real address
+    println(*a)    // 42
+    println(*b)    // 42
+    println(*c)    // 5
+    println(*s)                  // hello
+    println(*g)    // 9
 
     // a struct temporary is produced in storage already, so `&` is that storage.
-    let p: *Point = &origin();
-    println(p.x);   // 3 (auto-deref field access)
-    println(p.y);   // 4
+    let p: *Point = &origin()
+    println(p.x)   // 3 (auto-deref field access)
+    println(p.y)   // 4
 
     // a field of a temporary is a place inside the temporary's slot.
-    let fx: *i32 = &origin().x;
-    println(*fx);   // 3
+    let fx: *i32 = &origin().x
+    println(*fx)   // 3
 
-    return 0;
+    return 0
 }

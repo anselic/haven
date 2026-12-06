@@ -7,20 +7,20 @@ struct Buf {
     tag: i32,
 
     fn make(n: i32) -> Buf {
-        let p: *i32 = alloc::<i32>(1u64).unwrap();
-        return Buf { data: p, tag: n };
+        let p: *i32 = alloc::<i32>(1u64).unwrap()
+        return Buf { data: p, tag: n }
     }
 }
 
 extend Buf: Delete {
-    fn delete(*self) { dealloc::<i32>(self.data); }
+    fn delete(*self) { dealloc::<i32>(self.data) }
 }
 
-fn consume(b: Buf) -> i32 { return b.tag; }
-fn peek(b: *Buf) -> i32 { return b.tag; }
+fn consume(b: Buf) -> i32 { return b.tag }
+fn peek(b: *Buf) -> i32 { return b.tag }
 
 @export
 fn main() -> i32 {
-    Buf::make(1);
-    return 0;
+    Buf::make(1)
+    return 0
 }

@@ -5,6 +5,6 @@ struct Buf<T, const N: u32> { data: [T; N] }
 
 @export
 fn main() -> i32 {
-    let b: Buf<8, 4> = Buf::<8, 4> { data: [1, 2, 3, 4] };
-    return 0;
+    let b: Buf<8, 4> = Buf::<8, 4> { data: [1, 2, 3, 4] }
+    return 0
 }

@@ -16,43 +16,43 @@ struct Owner { data: *i32 }
 
 extend Owner: Delete {
     fn delete(*self) {
-        print("drop owner "); println(*self.data);
-        dealloc::<i32>(self.data);
+        print("drop owner "); println(*self.data)
+        dealloc::<i32>(self.data)
     }
 }
 
 fn make(n: i32) -> Owner {
-    let p: *i32 = alloc::<i32>(1u64).unwrap();
-    ptr_write::<i32>(p, n);
-    return Owner { data: p };
+    let p: *i32 = alloc::<i32>(1u64).unwrap()
+    ptr_write::<i32>(p, n)
+    return Owner { data: p }
 }
 
 @export
 fn main() -> i32 {
     // a scalar slot, through a bare pointer and through an element pointer
-    let xs: *i32 = alloc::<i32>(2u64).unwrap();
-    ptr_write::<i32>(xs, 7);
-    ptr_write::<i32>(&xs[1], 8);
-    print("scalars "); print(xs[0]);
-    print(" "); println(xs[1]);
-    dealloc::<i32>(xs);
+    let xs: *i32 = alloc::<i32>(2u64).unwrap()
+    ptr_write::<i32>(xs, 7)
+    ptr_write::<i32>(&xs[1], 8)
+    print("scalars "); print(xs[0])
+    print(" "); println(xs[1])
+    dealloc::<i32>(xs)
 
     // an aggregate slot: a field-by-field copy into the destination, the same
     // thing an ordinary assignment does, minus destroying what was there.
-    let slot: *Owner = alloc::<Owner>(1u64).unwrap();
-    ptr_write::<Owner>(slot, make(1));
+    let slot: *Owner = alloc::<Owner>(1u64).unwrap()
+    ptr_write::<Owner>(slot, make(1))
 
     // writing an owner *moves* it, so `held` is dead afterwards and the scope
     // does not also destroy it - only the explicit drop below runs.
-    let held: Owner = make(2);
-    let slot2: *Owner = alloc::<Owner>(1u64).unwrap();
-    ptr_write::<Owner>(slot2, held);
+    let held: Owner = make(2)
+    let slot2: *Owner = alloc::<Owner>(1u64).unwrap()
+    ptr_write::<Owner>(slot2, held)
 
-    print("written "); println(2);
-    drop_in_place::<Owner>(slot, 1u64);
-    drop_in_place::<Owner>(slot2, 1u64);
-    dealloc::<Owner>(slot);
-    dealloc::<Owner>(slot2);
+    print("written "); println(2)
+    drop_in_place::<Owner>(slot, 1u64)
+    drop_in_place::<Owner>(slot2, 1u64)
+    dealloc::<Owner>(slot)
+    dealloc::<Owner>(slot2)
 
-    return 0;
+    return 0
 }

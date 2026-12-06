@@ -4,7 +4,7 @@
 pub struct Vec2 { x: f64, y: f64 }
 
 extend Vec2 {
-    pub fn new(x: f64, y: f64) -> Self { return Self { x: x, y: y }; }
+    pub fn new(x: f64, y: f64) -> Self { return Self { x: x, y: y } }
 
-    pub fn dot(*self, o: Vec2) -> f64 { return self.x * o.x + self.y * o.y; }
+    pub fn dot(*self, o: Vec2) -> f64 { return self.x * o.x + self.y * o.y }
 }

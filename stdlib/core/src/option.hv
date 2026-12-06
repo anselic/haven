@@ -17,20 +17,20 @@ pub enum Option<T> {
     /// Whether the `Option` holds a value. Borrows, so the `Option` is untouched.
     pub fn is_some(*self) -> bool {
         match *self {
-            .Some(_) -> { return true; }
-            .None    -> { return false; }
+            .Some(_) -> { return true }
+            .None    -> { return false }
         }
     }
 
     /// Whether the `Option` is empty. Borrows, so the `Option` is untouched.
-    pub fn is_none(*self) -> bool = !self.is_some();
+    pub fn is_none(*self) -> bool = !self.is_some()
 
     /// The contained value, consuming the `Option`. Aborts if it is `None`, so
     /// only call it where `None` is impossible (or guard with `is_some` first).
     pub fn unwrap(self) -> T {
         match self {
-            .Some(v) -> { return v; }
-            .None    -> { abort("called `unwrap` on a `None` value"); }
+            .Some(v) -> { return v }
+            .None    -> { abort("called `unwrap` on a `None` value") }
         }
     }
 
@@ -38,8 +38,8 @@ pub enum Option<T> {
     /// `None` - like `unwrap`, but with a message that says what was expected.
     pub fn expect(self, msg: str) -> T {
         match self {
-            .Some(v) -> { return v; }
-            .None    -> { abort(msg); }
+            .Some(v) -> { return v }
+            .None    -> { abort(msg) }
         }
     }
 
@@ -47,8 +47,8 @@ pub enum Option<T> {
     /// `Option` and, on the `Some` path, destroys the unused `default`.
     pub fn unwrap_or(self, default: T) -> T {
         match self {
-            .Some(v) -> { return v; }
-            .None    -> { return default; }
+            .Some(v) -> { return v }
+            .None    -> { return default }
         }
     }
 
@@ -57,8 +57,8 @@ pub enum Option<T> {
     /// receiver fixes `T`), so write it as a turbofish: `o.map::<U>(f)`.
     pub fn map<U>(self, f: fn(T) -> U) -> Option<U> {
         match self {
-            .Some(v) -> { return .Some(f(v)); }
-            .None    -> { return .None; }
+            .Some(v) -> { return .Some(f(v)) }
+            .None    -> { return .None }
         }
     }
 
@@ -67,8 +67,8 @@ pub enum Option<T> {
     /// `f`. Written with a turbofish like `map`: `o.and_then::<U>(f)`.
     pub fn and_then<U>(self, f: fn(T) -> Option<U>) -> Option<U> {
         match self {
-            .Some(v) -> { return f(v); }
-            .None    -> { return .None; }
+            .Some(v) -> { return f(v) }
+            .None    -> { return .None }
         }
     }
 }

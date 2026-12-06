@@ -8,11 +8,11 @@
 //@ error: unbound type parameter 'B' in `where`
 //@ error: `fn bad` declares no type parameter 'B'
 
-trait Mono { fn tick(*self, x: f32) -> f32; }
+trait Mono { fn tick(*self, x: f32) -> f32 }
 
-fn bad<A>(a: A) -> i32 where B: Mono { return 0; }
+fn bad<A>(a: A) -> i32 where B: Mono { return 0 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

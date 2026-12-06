@@ -68,6 +68,36 @@ fn path_of<'tks, 'src: 'tks>() -> P<'tks, 'src, Path<'src>> {
         .boxed()
 }
 
+/// A statement or item terminator: `;`, or a newline the lexer's newline pass
+/// marked as ending a statement (see [`insert_newlines`]).
+fn semi<'tks, 'src: 'tks>() -> P<'tks, 'src, ()> {
+    choice((just(Token::Semicolon), just(Token::Newline))).ignored().boxed()
+}
+
+/// The end of a statement: a terminator, or nothing at all right before a
+/// block's closing `}`, so `{ return x }` needs no `;`.
+fn term<'tks, 'src: 'tks>() -> P<'tks, 'src, ()> {
+    choice((
+        semi(),
+        just(Token::RBrace).rewind().ignored(),
+        end(),
+    )).boxed()
+}
+
+/// The end of a `;`-terminated item (`const`, `type`, `extern`, a trait method
+/// signature): the `;` is optional, because the next item's leading keyword
+/// already marks where this one stops.
+fn item_end<'tks, 'src: 'tks>() -> P<'tks, 'src, ()> {
+    just(Token::Semicolon).or_not().ignored().boxed()
+}
+
+/// Any number of terminators. Lists of statements and items skip these between
+/// their elements: a newline after a block's `}` ends the line like any other,
+/// and an explicit `;` there was never meaningful.
+fn semis<'tks, 'src: 'tks>() -> P<'tks, 'src, ()> {
+    semi().repeated().boxed()
+}
+
 /// The payload tail of an `Enum::Variant` match pattern: positional `(a, b)` or
 /// by-name `{ id, val }`. Only used to unify the two shapes under one `choice`
 /// in the pattern parser before mapping to the corresponding `PatternNode`.
@@ -396,13 +426,235 @@ pub fn lex<'a>(file: FileId, source: &'a str) -> LexResult<'a> {
         out
     });
 
-    (tks, errs.into_iter()
+    let mut errs: Vec<Rich<'a, char, Span>> = errs.into_iter()
         .map(|e| {
             e.map_span(|simple_span| {
                 Span::new(file, simple_span.start, simple_span.end)
             })
         })
-        .collect())
+        .collect();
+
+    let tks = tks.map(|tokens| {
+        let (tokens, newline_errs) = insert_newlines(tokens, source);
+        errs.extend(newline_errs);
+        tokens
+    });
+
+    (tks, errs)
+}
+
+// --- statement-ending newlines -------------------------------------------------
+//
+// haven has no mandatory `;`. Inside a *statement list* - a function body, an
+// `if`/`while`/`for`/`else` block, a bare block, a `match`'s arms - a newline
+// ends a statement, and this pass makes that concrete by inserting a
+// `Token::Newline` (which the parser treats like `;`) at each line break that
+// ends one. Everywhere else newlines mean nothing: the top level, signatures,
+// `struct`/`enum`/`trait`/`extend` bodies, struct literals, `if`/`match` heads up
+// to their `{`, and anything inside `( )` or `[ ]`. Items need no newline rule,
+// since every item starts with a keyword that marks where the previous one
+// ended. Indentation never matters anywhere.
+//
+// Inside a statement list:
+//
+// - A newline ends a statement when the line so far *could* end (it stops on a
+//   name, literal, closing bracket, `return`, ...) and the next line *cannot*
+//   continue it.
+// - A line continues the previous one when it starts with a binary operator,
+//   `=`, `.member`, `::`, `->`, `,`, `:` or `else`.
+// - `-`, `*` and `&` are both prefix and binary operators, so the whitespace
+//   around them decides: whitespace on both sides or neither is binary, only on
+//   the left is prefix. A line starting with `- x` continues the one above; a
+//   line starting with `-x` is a new statement. (`a -b` is an error anywhere.)
+// - `(` and `[` never continue a line: a call's parenthesis and an index's
+//   bracket belong on the same line as what they apply to.
+// - Directly inside a `match`'s braces, a line starting with `.` begins a new
+//   arm (`.None -> ...`) rather than continuing the previous arm's body.
+// - Nothing is ever inserted before a `}`; the parser lets the last statement
+//   of a block go without a terminator.
+
+/// What an open delimiter is, for deciding whether a newline inside it matters.
+#[derive(Clone, Copy, PartialEq)]
+enum Frame {
+    /// Newline-blind: `( )`, `[ ]`, and braces that hold no statements (an item
+    /// body, a struct literal or pattern, an import list).
+    Blind,
+    /// A statement list: newlines end statements.
+    Stmts,
+    /// A `match`'s arms: a statement list where a line starting with `.` is the
+    /// next arm.
+    Arms,
+}
+
+/// What the `{` that ends an open header will hold.
+#[derive(Clone, Copy, PartialEq)]
+enum Opens {
+    /// A `fn` body.
+    FnBody,
+    /// An `if`/`while`/`for` body. The head before it is inside a statement list
+    /// but newline-blind, so `{` may go on its own line.
+    Block,
+    /// A `match`'s arms; the head is newline-blind like `Block`'s.
+    Arms,
+    /// A `struct`/`enum`/`trait`/`extend` body.
+    Items,
+}
+
+/// Soft keywords: lexed as identifiers, but never an operand, so `in *p` or
+/// `extend *T` must not read as `name *operand`.
+const SOFT_KEYWORDS: &[&str] = &["extend", "trait", "type", "where", "with", "without", "in"];
+
+/// Whether `byte`, sitting immediately left of an operator, counts as whitespace
+/// for the prefix-vs-binary rule. An opening delimiter or separator does: `f(-x)`
+/// and `[a, -b]` are prefix uses.
+fn spacing_left(byte: Option<u8>) -> bool {
+    match byte {
+        None => true,
+        Some(b) => b.is_ascii_whitespace() || b"([{,;:".contains(&b),
+    }
+}
+
+/// The same, for the byte immediately right of an operator: `-)` or `-,` is not
+/// an operator applied to anything that follows.
+fn spacing_right(byte: Option<u8>) -> bool {
+    match byte {
+        None => true,
+        Some(b) => b.is_ascii_whitespace() || b")]},;:".contains(&b),
+    }
+}
+
+fn insert_newlines<'a>(
+    tokens: Vec<Metadata<Token<'a>>>,
+    source: &'a str,
+) -> (Vec<Metadata<Token<'a>>>, Vec<Rich<'a, char, Span>>) {
+    let bytes = source.as_bytes();
+    let left_spaced = |t: &Metadata<Token<'a>>| spacing_left(t.span.start.checked_sub(1).map(|i| bytes[i]));
+    let right_spaced = |t: &Metadata<Token<'a>>| spacing_right(bytes.get(t.span.end).copied());
+    let is_prefix_capable = |t: &Token<'a>| matches!(t,
+        Token::BinaryOp(BinaryOp::Sub | BinaryOp::Mul | BinaryOp::BitAnd));
+    let is_literal = |t: &Token<'a>| matches!(t,
+        Token::Bool(_) | Token::Str(_) | Token::FStr(_)
+        | Token::Int8(_) | Token::Int16(_) | Token::Int32(_) | Token::Int64(_)
+        | Token::Uint8(_) | Token::Uint16(_) | Token::Uint32(_) | Token::Uint64(_)
+        | Token::Float32(_) | Token::Float64(_) | Token::IntLit(_) | Token::FloatLit(_));
+
+    let mut out: Vec<Metadata<Token<'a>>> = Vec::with_capacity(tokens.len() + tokens.len() / 4);
+    let mut errs = Vec::new();
+    // the open delimiters; the file itself is newline-blind (items only).
+    let mut stack: Vec<Frame> = Vec::new();
+    // a header whose body has not started yet: the stack depth it is at, and
+    // what its `{` will open.
+    let mut header: Option<(usize, Opens)> = None;
+
+    // can `tok` be the last token of a statement?
+    let can_end = |out: &[Metadata<Token<'a>>], i: usize| -> bool {
+        let tok = &out[i];
+        match &tok.value {
+            // a soft keyword (`in`, ...) at the end of a line is waiting for
+            // what follows it.
+            Token::Var(name) => !SOFT_KEYWORDS.contains(name),
+            t if is_literal(t) => true,
+            Token::RParen | Token::RBracket | Token::RBrace
+            | Token::Return | Token::Break | Token::Continue => true,
+            // a `>` touching the token before it closes generic arguments
+            // (`let v: Vec<T>`); a spaced one is a comparison awaiting its right side.
+            Token::BinaryOp(BinaryOp::Gt) => !left_spaced(tok),
+            _ => false,
+        }
+    };
+
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(tok) = tokens.next() {
+        let depth = stack.len();
+        let frame = stack.last().copied().unwrap_or(Frame::Blind);
+        // a head (`if ...`, `match ...`) in this statement list is still open.
+        let in_head = header.is_some_and(|(d, _)| d == depth);
+
+        if let Some(prev_i) = out.len().checked_sub(1) {
+            let prev = &out[prev_i];
+            let line_break = source[prev.span.end..tok.span.start].contains('\n');
+
+            // `a -b`: an operator that reads as prefix right after an operand.
+            if !line_break && is_prefix_capable(&tok.value)
+                && left_spaced(&tok) && !right_spaced(&tok)
+            {
+                let operand = match &prev.value {
+                    Token::Var(name) => !SOFT_KEYWORDS.contains(name),
+                    Token::RParen | Token::RBracket => true,
+                    t => is_literal(t),
+                };
+                if operand {
+                    errs.push(Rich::custom(tok.span, format!(
+                        "`{}` here is a prefix operator directly after an operand; \
+                         space it on both sides for the binary operator, or start a new line",
+                        tok.value)));
+                }
+            }
+
+            if line_break && frame != Frame::Blind && !in_head && can_end(&out, prev_i) {
+                let continues = match &tok.value {
+                    // never inserted before a block's closing brace.
+                    Token::RBrace => true,
+                    Token::BinaryOp(_) if is_prefix_capable(&tok.value) => right_spaced(&tok),
+                    Token::BinaryOp(_) | Token::OpAssign(_) | Token::Assign | Token::Arrow
+                    | Token::ColonColon | Token::Comma | Token::Colon | Token::Else => true,
+                    // `.member` continues a method chain, except where a line
+                    // starting with `.` begins the next match arm.
+                    Token::Dot => frame != Frame::Arms,
+                    _ => false,
+                };
+                if !continues {
+                    let at = prev.span.end;
+                    out.push(Metadata::new(Token::Newline, Span::new(prev.span.file, at, at)));
+                }
+            }
+        }
+
+        // update the context with this token.
+        match &tok.value {
+            Token::LParen | Token::LBracket => stack.push(Frame::Blind),
+            Token::LBrace => {
+                let inner = match header {
+                    Some((d, opens)) if d == depth => {
+                        header = None;
+                        match opens {
+                            Opens::FnBody | Opens::Block => Frame::Stmts,
+                            Opens::Arms => Frame::Arms,
+                            Opens::Items => Frame::Blind,
+                        }
+                    }
+                    // in a statement list, `{` right after a name (or a
+                    // turbofish's `>`) is a struct literal or a struct pattern;
+                    // anywhere else it is a block (bare, an `else`'s, an arm's).
+                    _ if frame != Frame::Blind => match out.last().map(|t| &t.value) {
+                        Some(Token::Var(_) | Token::BinaryOp(BinaryOp::Gt)) => Frame::Blind,
+                        _ => Frame::Stmts,
+                    },
+                    _ => Frame::Blind,
+                };
+                stack.push(inner);
+            }
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                stack.pop();
+                if header.is_some_and(|(d, _)| d > stack.len()) { header = None; }
+            }
+            // `fn name ... = expr` has no body block; a `;` ends a bodiless one.
+            Token::Semicolon | Token::Assign if header.is_some_and(|(d, _)| d == depth) => header = None,
+            // `fn` followed by a name declares a function; `fn(` is a fn type.
+            Token::Proc if matches!(tokens.peek().map(|t| &t.value), Some(Token::Var(_))) =>
+                header = Some((depth, Opens::FnBody)),
+            Token::If | Token::While | Token::For if frame != Frame::Blind =>
+                header = Some((depth, Opens::Block)),
+            Token::Match if frame != Frame::Blind => header = Some((depth, Opens::Arms)),
+            Token::Struct | Token::Enum | Token::Var("extend" | "trait") if frame == Frame::Blind =>
+                header = Some((depth, Opens::Items)),
+            _ => {}
+        }
+
+        out.push(tok);
+    }
+
+    (out, errs)
 }
 
 // --- f-string desugaring -----------------------------------------------------
@@ -571,7 +823,11 @@ fn build_interp<'src>(inner: &'src str, span: Span) -> Result<Expr<'src>, String
     if !errs.is_empty() {
         return Err(format!("invalid f-string interpolation `{}`", inner.trim()));
     }
-    let toks: Vec<Token<'src>> = toks.unwrap_or_default().into_iter().map(|m| m.value).collect();
+    // the newline pass ends the snippet with a `Newline`; it is not part of it.
+    let toks: Vec<Token<'src>> = toks.unwrap_or_default().into_iter()
+        .map(|m| m.value)
+        .filter(|t| *t != Token::Newline)
+        .collect();
     let mk = |node: ExprNode<'src>| Metadata::new(node, span);
     let unsupported = || Err(format!(
         "f-string interpolation `{}` must be a variable, field access, or literal - \
@@ -1037,6 +1293,24 @@ fn dup_place<'src>(e: &Expr<'src>) -> Option<Expr<'src>> {
     Some(Metadata::new(node, e.span))
 }
 
+/// Reject an expression statement that computes a value and drops it. Only a
+/// call can stand alone (assignments are their own statement), since anything
+/// else does nothing. Besides catching dead code, this is the backstop for the
+/// newline rules: a line break in the wrong place splits one statement into two,
+/// and the second half - a stray `-b`, a lone `x` after `return` - lands here
+/// instead of being silently accepted.
+fn unused_value_check<'tks, 'src: 'tks>(e: &Expr<'src>) -> Result<(), Rich<'tks, Token<'src>, Span>> {
+    match &e.value {
+        ExprNode::Call { .. } => Ok(()),
+        ExprNode::Unary { op: UnaryOp::Neg | UnaryOp::Deref | UnaryOp::AddrOf, .. } =>
+            Err(Rich::custom(e.span,
+                "this expression's value is unused; if this line continues the one above, \
+                 end that line with the operator, or space the operator on both sides")),
+        _ => Err(Rich::custom(e.span,
+            "this expression's value is unused; only calls and assignments can stand alone as statements")),
+    }
+}
+
 /// A size in a `[T; N]` / `simd<T, N>` type position, before it's validated into
 /// a [`ConstVal`]. A literal keeps its raw `i32` so the bound checks (`> 0`,
 /// `1..=64`) can run and report the offending value; an identifier is a const
@@ -1211,9 +1485,8 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
         let var = select_ref! { Token::Var(ident) => ident };
 
         // `{ statements }`
-        let block = stmt.clone()
-            .repeated()
-            .collect::<Vec<_>>()
+        let block = semis()
+            .ignore_then(stmt.clone().then_ignore(semis()).repeated().collect::<Vec<_>>())
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
             .map_with(|node, e| Metadata::new(
                 StmtNode::Block(node),
@@ -1236,7 +1509,7 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
             .then(just(Token::Colon).ignore_then(parse_type()).or_not())
             .then_ignore(just(Token::Assign))
             .then(parse_expr())
-            .then_ignore(just(Token::Semicolon))
+            .then_ignore(term())
             .map(|((name, ty), value)| StmtNode::Declare {
                 name,
                 ty,
@@ -1263,9 +1536,12 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
         ));
         let assign_or_expr = parse_expr()
             .then(assign_op.then(parse_expr()).or_not())
-            .then_ignore(just(Token::Semicolon))
+            .then_ignore(term())
             .try_map(|(left, rest), span| Ok(match rest {
-                None => StmtNode::Expr(left),
+                None => {
+                    unused_value_check(&left)?;
+                    StmtNode::Expr(left)
+                }
                 Some((None, value)) => StmtNode::Assign { left, value },
                 Some((Some(op), value)) => {
                     let Some(read) = dup_place(&left) else {
@@ -1495,12 +1771,14 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
         let match_ = just(Token::Match)
             .ignore_then(head.clone())
             .then(
-                pattern
-                    .then_ignore(just(Token::Arrow))
-                    .then(single_stmt_or_block.clone().map(Box::new))
-                    .repeated()
-                    .at_least(1)
-                    .collect::<Vec<_>>()
+                semis().ignore_then(
+                    pattern
+                        .then_ignore(just(Token::Arrow))
+                        .then(single_stmt_or_block.clone().map(Box::new))
+                        .then_ignore(semis())
+                        .repeated()
+                        .at_least(1)
+                        .collect::<Vec<_>>())
                     .delimited_by(just(Token::LBrace), just(Token::RBrace))
             )
             .map(|(scrutinee, arms)| StmtNode::Match { scrutinee, arms });
@@ -1508,12 +1786,12 @@ fn parse_stmt<'tks, 'src: 'tks>() -> P<'tks, 'src, Stmt<'src>> {
         let contbreak = choice((
             just(Token::Continue).to(StmtNode::Continue),
             just(Token::Break).to(StmtNode::Break),
-        )).then_ignore(just(Token::Semicolon));
+        )).then_ignore(term());
 
         // the expression is optional: `return;` leaves a `void` fn early.
         let return_ = just(Token::Return)
             .ignore_then(parse_expr().or_not())
-            .then_ignore(just(Token::Semicolon))
+            .then_ignore(term())
             .map(StmtNode::Return);
 
         // every alternative is boxed before the `choice`: each `.boxed()` erases a
@@ -1745,21 +2023,20 @@ enum Body<'a> {
     Expr(Expr<'a>),
 }
 
-/// `{ statements }`, or `= expr` with an optional closing `;`.
+/// `{ statements }`, or `= expr` with an optional closing `;` or newline.
 ///
 /// The `;` is optional because nothing that can follow a body can continue an
 /// expression: the next token is an item keyword, an attribute's `@`, a soft
 /// keyword such as `extend`, or the `}` of the enclosing block.
 fn parse_body<'tks, 'src: 'tks>() -> P<'tks, 'src, Body<'src>> {
     choice((
-        parse_stmt()
-            .repeated()
-            .collect::<Vec<_>>()
+        semis()
+            .ignore_then(parse_stmt().then_ignore(semis()).repeated().collect::<Vec<_>>())
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
             .map(Body::Block),
         just(Token::Assign)
             .ignore_then(parse_expr())
-            .then_ignore(just(Token::Semicolon).or_not())
+            .then_ignore(semi().or_not())
             .map(Body::Expr),
     ))
     .boxed()
@@ -1894,11 +2171,11 @@ fn parse_method<'tks, 'src: 'tks>() -> P<'tks, 'src, Method<'src>> {
 fn parse_trait_method<'tks, 'src: 'tks>() -> P<'tks, 'src, TraitMethod<'src>> {
     let var = select_ref! { Token::Var(ident) => ident };
 
-    // `;` or a body, in that order: a required method is the common case, and
-    // `{` cannot start a statement, so the two never compete for a token.
+    // a body, or nothing (optionally `;`) for a required method. The next trait
+    // item starts with `fn` or `type`, so nothing more is needed to end it.
     let tail = choice((
-        just(Token::Semicolon).map(|_| None),
         parse_body().map(Some),
+        item_end().map(|_| None),
     ));
 
     just(Token::Proc)
@@ -1978,7 +2255,7 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
         .then(parse_param_list())
         .then(parse_return_type())
         .then(parse_effect_clause())
-        .then_ignore(just(Token::Semicolon))
+        .then_ignore(item_end())
         .map(|((((((attributes, is_pub), name), generics), params), return_type), effect_clause)| {
             (TopLevelNode::Extern {
                 name,
@@ -2004,7 +2281,8 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
                 .separated_by(just(Token::Comma))
                 .allow_trailing()
                 .collect::<Vec<_>>()
-                .then(parse_method().repeated().collect::<Vec<_>>())
+                .then_ignore(semis())
+                .then(parse_method().then_ignore(semis()).repeated().collect::<Vec<_>>())
                 .delimited_by(just(Token::LBrace), just(Token::RBrace))
         )
         .map(|((((attributes, is_pub), name), generics), (fields, methods))| (TopLevelNode::Struct {
@@ -2028,7 +2306,7 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
         .then(generics.clone())
         .then_ignore(just(Token::Assign))
         .then(parse_type())
-        .then_ignore(just(Token::Semicolon))
+        .then_ignore(item_end())
         .map(|((((attributes, is_pub), name), generics), ty)| (TopLevelNode::Alias {
             name,
             def: DefId::UNRESOLVED,
@@ -2046,7 +2324,7 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
         .then(parse_type())
         .then_ignore(just(Token::Assign))
         .then(parse_expr())
-        .then_ignore(just(Token::Semicolon))
+        .then_ignore(item_end())
         .map(|((((attributes, is_pub), name), ty), value)| (TopLevelNode::Global {
             name,
             def: DefId::UNRESOLVED,
@@ -2115,7 +2393,8 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
                 .separated_by(just(Token::Comma))
                 .allow_trailing()
                 .collect::<Vec<_>>()
-                .then(parse_method().repeated().collect::<Vec<_>>())
+                .then_ignore(semis())
+                .then(parse_method().then_ignore(semis()).repeated().collect::<Vec<_>>())
                 .delimited_by(just(Token::LBrace), just(Token::RBrace))
         )
         .map(|((((attributes, is_pub), name), generics), (variants, methods))| (TopLevelNode::Enum {
@@ -2146,7 +2425,7 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
         .ignore_then(var.map(|s| *s))
         .then_ignore(just(Token::Assign))
         .then(parse_type())
-        .then_ignore(just(Token::Semicolon))
+        .then_ignore(item_end())
         .map(|(n, ty)| ExtendItem::Assoc(n, ty));
     let extend_item = choice([
         assoc_binding.boxed(),
@@ -2157,9 +2436,10 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
         .then(just(Token::Colon).ignore_then(var.map(|s| *s)).or_not())
         .then(where_bounds)
         .then(
-            extend_item
+            semis().ignore_then(extend_item
+                .then_ignore(semis())
                 .repeated()
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>())
                 .delimited_by(just(Token::LBrace), just(Token::RBrace))
         )
         .map(|(((target, trait_), where_bounds), items)| {
@@ -2185,7 +2465,7 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
     let assoc_decl = select_ref! { Token::Var(s) if *s == "type" => () }
         .ignore_then(var.map(|s| *s))
         .then(just(Token::Colon).ignore_then(parse_trait_bounds()).or_not())
-        .then_ignore(just(Token::Semicolon))
+        .then_ignore(item_end())
         .map(|(name, bounds)| TraitItem::Assoc(AssocTypeDecl {
             name,
             bounds: bounds.unwrap_or_default(),
@@ -2198,9 +2478,10 @@ fn parse_toplevel<'tks, 'src: 'tks>() -> P<'tks, 'src, Vec<TopLevel<'src>>> {
         .then_ignore(select_ref! { Token::Var(s) if *s == "trait" => () })
         .then(var.map(|s| *s))
         .then(
-            trait_item
+            semis().ignore_then(trait_item
+                .then_ignore(semis())
                 .repeated()
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>())
                 .delimited_by(just(Token::LBrace), just(Token::RBrace))
         )
         .map(|(((attributes, is_pub), name), items)| {
@@ -2324,7 +2605,7 @@ pub type ParseResult<'a> = (Option<ParsedItems<'a>>, Vec<chumsky::error::Rich<'a
 
 /// Parse one file into its module attributes, its imports, and its items.
 pub fn parse<'a>(file: FileId, len: usize, tokens: &'a [Metadata<Token<'a>>]) -> ParseResult<'a> {
-    let (out, errs) = choice([
+    let (out, errs) = semis().ignore_then(choice([
             // first: `@!` is the only file-scope construct starting with two
             // fixed tokens, so trying it here costs nothing and keeps a module
             // attribute from being offered to `parse_toplevel` as a malformed
@@ -2333,8 +2614,9 @@ pub fn parse<'a>(file: FileId, len: usize, tokens: &'a [Metadata<Token<'a>>]) ->
             parse_import().map(FileItem::Import).boxed(),
             parse_toplevel().map(FileItem::Items).boxed(),
         ])
+        .then_ignore(semis())
         .repeated()
-        .collect::<Vec<_>>()
+        .collect::<Vec<_>>())
         .parse(
             tokens
             .map(Span::new(file, len, len),

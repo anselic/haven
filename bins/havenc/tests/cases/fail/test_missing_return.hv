@@ -5,11 +5,11 @@
 
 fn maybe(cond: bool) -> i32 {
     if cond {
-        return 1;
+        return 1
     }
 }
 
 @export
 fn main() -> i32 {
-    return maybe(true);
+    return maybe(true)
 }

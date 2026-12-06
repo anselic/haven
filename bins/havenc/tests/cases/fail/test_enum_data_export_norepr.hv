@@ -7,10 +7,10 @@ enum Msg { Stop, Note(i32) }
 
 @export
 fn take(m: Msg) -> i32 {
-    return 0;
+    return 0
 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

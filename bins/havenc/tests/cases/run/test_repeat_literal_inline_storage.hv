@@ -18,36 +18,36 @@ struct FixedVec<T, const N: u64> {
     len: u64,
 
     pub fn new(fill: T) -> FixedVec<T, N> without Alloc {
-        return FixedVec::<T, N> { s: [fill; N], len: 0u64 };
+        return FixedVec::<T, N> { s: [fill; N], len: 0u64 }
     }
-    pub fn len(*self) -> u64 without Alloc { return self.len; }
+    pub fn len(*self) -> u64 without Alloc { return self.len }
     pub fn push(*self, v: T) -> bool without Alloc {
-        if self.len >= N { return false; }
-        self.s[self.len] = v;
-        self.len = self.len + 1u64;
-        return true;
+        if self.len >= N { return false }
+        self.s[self.len] = v
+        self.len = self.len + 1u64
+        return true
     }
-    pub fn get(*self, i: u64) -> T without Alloc { return self.s[i]; }
+    pub fn get(*self, i: u64) -> T without Alloc { return self.s[i] }
 }
 
 // the whole lifecycle inside a callback that may not allocate
 fn process(x: f32) -> f32 without Alloc {
-    let v: FixedVec<f32, 8> = FixedVec::<f32, 8>::new(0.0f32);
-    let i: u64 = 0u64;
-    while v.push(x * numerical_cast::<f32>(i)) { i = i + 1u64; }
-    let sum: f32 = 0.0f32;
-    let j: u64 = 0u64;
-    while j < v.len() { sum = sum + v.get(j); j = j + 1u64; }
-    return sum;
+    let v: FixedVec<f32, 8> = FixedVec::<f32, 8>::new(0.0f32)
+    let i: u64 = 0u64
+    while v.push(x * numerical_cast::<f32>(i)) { i = i + 1u64 }
+    let sum: f32 = 0.0f32
+    let j: u64 = 0u64
+    while j < v.len() { sum = sum + v.get(j); j = j + 1u64 }
+    return sum
 }
 
 @export
 fn main() -> i32 {
-    let v: FixedVec<i32, 4> = FixedVec::<i32, 4>::new(0);
-    println(v.push(10)); println(v.push(20));
-    println(v.len()); println(v.get(0u64)); println(v.get(1u64));
-    println(v.push(30)); println(v.push(40));
-    println(v.push(50));            // false: capacity is the const param
-    println(process(2.0f32));       // 2 * (0+1+...+7) = 56
-    return 0;
+    let v: FixedVec<i32, 4> = FixedVec::<i32, 4>::new(0)
+    println(v.push(10)); println(v.push(20))
+    println(v.len()); println(v.get(0u64)); println(v.get(1u64))
+    println(v.push(30)); println(v.push(40))
+    println(v.push(50))            // false: capacity is the const param
+    println(process(2.0f32))       // 2 * (0+1+...+7) = 56
+    return 0
 }

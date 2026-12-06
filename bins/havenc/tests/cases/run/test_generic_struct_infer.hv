@@ -14,26 +14,26 @@ struct Nest<T> { inner: Pair<T, i32> }
 @export
 fn main() -> i32 {
     // one parameter per field, bound from the values
-    let p = Pair { a: 1i32, b: true };
-    println(p.a);       // 1
-    println(p.b);       // true
+    let p = Pair { a: 1i32, b: true }
+    println(p.a)       // 1
+    println(p.b)       // true
 
     // a nested generic literal is itself inferred, then binds the outer `T`
-    let n = Nest { inner: Pair { a: 7i32, b: 9 } };
-    println(n.inner.a); // 7
+    let n = Nest { inner: Pair { a: 7i32, b: 9 } }
+    println(n.inner.a) // 7
 
     // a const parameter comes back from the array literal's length
-    let bf = Buf { items: [4i32, 5, 6] };
-    println(bf.items[2]);  // 6
+    let bf = Buf { items: [4i32, 5, 6] }
+    println(bf.items[2])  // 6
 
     // an explicit turbofish still wins, and still drives the literals' types
-    let q = Pair::<f32, i32> { a: 1.5, b: 2 };
-    println(q.a);       // 1.5
-    println(q.b);       // 2
+    let q = Pair::<f32, i32> { a: 1.5, b: 2 }
+    println(q.a)       // 1.5
+    println(q.b)       // 2
 
     // inference reaches a field whose type is a parameter behind structure
-    let s = Pair { a: [1i32, 2], b: 3i64 };
-    println(s.a[1]);    // 2
-    println(s.b);       // 3
-    return 0;
+    let s = Pair { a: [1i32, 2], b: 3i64 }
+    println(s.a[1])    // 2
+    println(s.b)       // 3
+    return 0
 }

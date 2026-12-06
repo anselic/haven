@@ -8,21 +8,21 @@
 // flat if/else, both branches return, nothing after it
 fn pick(cond: bool) -> i32 {
     if cond {
-        return 42;
+        return 42
     } else {
-        return 7;
+        return 7
     }
 }
 
 @export
 fn main() -> i32 {
-    let a: i32 = pick(true);   // 42
-    let b: i32 = pick(false);  // 7
+    let a: i32 = pick(true)   // 42
+    let b: i32 = pick(false)  // 7
     // the function-final if/else that used to blow up: both arms return, so
     // there is no fall-through and no trailing `return`.
     if a == b {
-        return 0;
+        return 0
     } else {
-        return a;
+        return a
     }
 }

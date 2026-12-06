@@ -7,22 +7,22 @@
 struct Option<T> { present: bool, value: T }
 
 fn some<T>(x: T) -> Option<T> {
-    return Option::<T> { present: true, value: x };
+    return Option::<T> { present: true, value: x }
 }
 
-fn get<T>(o: Option<T>) -> T { return o.value; }
+fn get<T>(o: Option<T>) -> T { return o.value }
 
 @export
 fn main() -> i32 {
-    let a: Option<i32> = some::<i32>(11);
-    println(get::<i32>(a));    // 11
+    let a: Option<i32> = some::<i32>(11)
+    println(get::<i32>(a))    // 11
 
-    let b: Option<f32> = some::<f32>(2.5f32);
-    println(get::<f32>(b));  // 2.500000
+    let b: Option<f32> = some::<f32>(2.5f32)
+    println(get::<f32>(b))  // 2.500000
 
     // pointer type arg: Option<*i32>, exactly the alloc<T> -> Option<*T> shape.
-    let n: i32 = 7;
-    let p: Option<*i32> = some::<*i32>(&n);
-    println(*get::<*i32>(p));   // 7
-    return 0;
+    let n: i32 = 7
+    let p: Option<*i32> = some::<*i32>(&n)
+    println(*get::<*i32>(p))   // 7
+    return 0
 }

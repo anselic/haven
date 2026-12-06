@@ -7,4 +7,4 @@ struct Option<T> { present: bool, value: T }
 fn take(o: Option<i32, f32>) {}
 
 @export
-fn main() -> i32 { return 0; }
+fn main() -> i32 { return 0 }

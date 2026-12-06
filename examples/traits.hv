@@ -23,15 +23,15 @@
 
 trait Stage {
     /// Required: process one sample.
-    fn tick(*self, x: f32) -> f32;
+    fn tick(*self, x: f32) -> f32
 
     /// Provided: run the stage over a whole buffer in place. An impl gets this
     /// for free and may override it.
     fn run(*self, buf: [f32], n: u64) {
-        let i = 0u64;
+        let i = 0u64
         while i < n {
-            buf[i] = self.tick(buf[i]);
-            i += 1u64;
+            buf[i] = self.tick(buf[i])
+            i += 1u64
         }
     }
 }
@@ -39,8 +39,8 @@ trait Stage {
 struct Gain { g: f32 }
 struct Offset { d: f32 }
 
-extend Gain: Stage { fn tick(*self, x: f32) -> f32 { return x * self.g; } }
-extend Offset: Stage { fn tick(*self, x: f32) -> f32 { return x + self.d; } }
+extend Gain: Stage { fn tick(*self, x: f32) -> f32 { return x * self.g } }
+extend Offset: Stage { fn tick(*self, x: f32) -> f32 { return x + self.d } }
 
 // --- 2. A generic struct that implements the trait conditionally ------------
 
@@ -48,14 +48,14 @@ extend Offset: Stage { fn tick(*self, x: f32) -> f32 { return x + self.d; } }
 struct Then<A, B> { a: A, b: B }
 
 extend Then<A, B>: Stage where A: Stage, B: Stage {
-    fn tick(*self, x: f32) -> f32 = self.b.tick(self.a.tick(x));
+    fn tick(*self, x: f32) -> f32 = self.b.tick(self.a.tick(x))
 }
 
 /// The type arguments are inferred from the arguments.
-fn then<A, B>(a: A, b: B) -> Then<A, B> where A: Stage, B: Stage = Then { a, b };
+fn then<A, B>(a: A, b: B) -> Then<A, B> where A: Stage, B: Stage = Then { a, b }
 
 /// Generic over any stage. Compiled separately for each `S` it is called with.
-fn response<S: Stage>(s: *S, x: f32) -> f32 = s.tick(x);
+fn response<S: Stage>(s: *S, x: f32) -> f32 = s.tick(x)
 
 // --- 3. Iterators and associated types --------------------------------------
 
@@ -63,11 +63,11 @@ fn response<S: Stage>(s: *S, x: f32) -> f32 = s.tick(x);
 struct Ramp { cur: f32, step: f32 }
 
 extend Ramp: Iterator {
-    type Item = f32;
+    type Item = f32
     fn next(*self) -> Option<f32> {
-        let v = self.cur;
-        self.cur += self.step;
-        return .Some(v);
+        let v = self.cur
+        self.cur += self.step
+        return .Some(v)
     }
 }
 
@@ -76,67 +76,67 @@ extend Ramp: Iterator {
 struct Take<I> { inner: I, left: u64 }
 
 extend Take<I>: Iterator where I: Iterator {
-    type Item = I::Item;
+    type Item = I::Item
     fn next(*self) -> Option<I::Item> {
-        if self.left == 0u64 { return .None; }
-        self.left -= 1u64;
-        return self.inner.next();
+        if self.left == 0u64 { return .None }
+        self.left -= 1u64
+        return self.inner.next()
     }
 }
 
-fn take<I: Iterator>(it: I, n: u64) -> Take<I> = Take { inner: it, left: n };
+fn take<I: Iterator>(it: I, n: u64) -> Take<I> = Take { inner: it, left: n }
 
 /// Drain any iterator into a `Vec` of its item type.
 fn collect<I: Iterator>(it: I) -> Vec<I::Item> {
-    let out = Vec::<I::Item>::new();
+    let out = Vec::<I::Item>::new()
     for x in it {
-        out.push(x);
+        out.push(x)
     }
-    return out;
+    return out
 }
 
 // --- 4. Display --------------------------------------------------------------
 
 extend Gain: Display {
-    fn display(*self) -> String = f"gain({self.g})";
+    fn display(*self) -> String = f"gain({self.g})"
 }
 extend Offset: Display {
-    fn display(*self) -> String = f"offset({self.d})";
+    fn display(*self) -> String = f"offset({self.d})"
 }
 extend Then<A, B>: Display where A: Display, B: Display {
-    fn display(*self) -> String = f"{self.a} -> {self.b}";
+    fn display(*self) -> String = f"{self.a} -> {self.b}"
 }
 
 fn main() -> i32 {
     // Three stages, one type: Then<Then<Gain, Offset>, Gain>.
-    let chain = then(then(Gain { g: 2.0 }, Offset { d: 1.0 }), Gain { g: 0.5 });
-    println(f"chain: {chain}");
+    let chain = then(then(Gain { g: 2.0 }, Offset { d: 1.0 }), Gain { g: 0.5 })
+    println(f"chain: {chain}")
 
-    let one = response(&chain, 1.0);
-    println(f"chain(1.0) = {one}");
+    let one = response(&chain, 1.0)
+    println(f"chain(1.0) = {one}")
 
     // The default `run`, through the generic impl.
-    let buf: [f32] = [0.0f32, 1.0f32, 2.0f32, 3.0f32];
-    chain.run(buf, 4u64);
-    let first = buf[0];
-    let last = buf[3];
-    println(f"run over [0, 1, 2, 3]: first {first}, last {last}");
+    let buf: [f32] = [0.0f32, 1.0f32, 2.0f32, 3.0f32]
+    chain.run(buf, 4u64)
+    let first = buf[0]
+    let last = buf[3]
+    println(f"run over [0, 1, 2, 3]: first {first}, last {last}")
 
     // `for` takes anything that implements `Iterator`.
-    print("ramp:");
+    print("ramp:")
     for x in take(Ramp { cur: 0.0, step: 0.25 }, 5u64) {
-        print(f" {x}".as_str());
+        print(f" {x}".as_str())
     }
-    println("");
+    println("")
 
     // The same adapter over a different source, collected into a Vec<f32>.
-    let samples = collect(take(Ramp { cur: -1.0, step: 0.5 }, 5u64));
-    let n = samples.len();
-    print(f"shaped {n}:");
+    let samples = collect(take(Ramp { cur: -1.0, step: 0.5 }, 5u64))
+    let n = samples.len()
+    print(f"shaped {n}:")
     for p in samples.iter() {
-        let y = chain.tick(*p);
-        print(f" {y}".as_str());
+        let y = chain.tick(*p)
+        print(f" {y}".as_str())
     }
-    println("");
-    return 0;
+    println("")
+    return 0
 }

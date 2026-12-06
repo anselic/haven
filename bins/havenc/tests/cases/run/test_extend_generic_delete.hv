@@ -15,26 +15,26 @@ struct Buf<T> {
     data: *T,
     cap: u64,
 
-    fn size(*self) -> u64 { return self.cap; }
+    fn size(*self) -> u64 { return self.cap }
 }
 
 fn buf_new<T>(n: u64) -> Buf<T> {
-    return Buf::<T> { data: alloc::<T>(n).unwrap(), cap: n };
+    return Buf::<T> { data: alloc::<T>(n).unwrap(), cap: n }
 }
 
 extend Buf<T>: Delete {
     fn delete(*self) {
-        print("free "); println(self.cap);
-        dealloc::<T>(self.data);
+        print("free "); println(self.cap)
+        dealloc::<T>(self.data)
     }
 }
 
 @export
 fn main() -> i32 {
-    let a: Buf<i32> = buf_new::<i32>(4u64);
-    print("size "); println(a.size());
-    let b: Buf<f64> = buf_new::<f64>(2u64);
-    print("size "); println(b.size());
+    let a: Buf<i32> = buf_new::<i32>(4u64)
+    print("size "); println(a.size())
+    let b: Buf<f64> = buf_new::<f64>(2u64)
+    print("size "); println(b.size())
     // both are destroyed here, in reverse declaration order.
-    return 0;
+    return 0
 }

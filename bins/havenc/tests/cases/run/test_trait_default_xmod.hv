@@ -10,15 +10,15 @@ import helpers/default_lib { Mono }
 struct Gain { g: f32 }
 
 extend Gain: Mono {
-    fn tick(*self, x: f32) -> f32 { return x * (*self).g; }
+    fn tick(*self, x: f32) -> f32 { return x * (*self).g }
     // tick2 inherited; tick3 inherited and calls the inherited tick2
 }
 
 @export
 fn main() -> i32 {
-    let g: Gain = Gain { g: 2.0f32 };
-    println(g.tick(1.0f32));    // 2
-    println(g.tick2(1.0f32));   // 4
-    println(g.tick3(1.0f32));   // 8
-    return 0;
+    let g: Gain = Gain { g: 2.0f32 }
+    println(g.tick(1.0f32))    // 2
+    println(g.tick2(1.0f32))   // 4
+    println(g.tick3(1.0f32))   // 8
+    return 0
 }

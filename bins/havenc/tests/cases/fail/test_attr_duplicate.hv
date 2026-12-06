@@ -4,6 +4,6 @@
 
 @inline(always)
 @inline(never)
-fn f() -> i32 { return 0; }
+fn f() -> i32 { return 0 }
 
-fn main() -> i32 { return f(); }
+fn main() -> i32 { return f() }

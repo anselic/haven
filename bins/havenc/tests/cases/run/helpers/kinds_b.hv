@@ -4,16 +4,16 @@
 pub enum Kind { Only }
 
 pub trait Rank {
-    fn rank(*self) -> i32;
+    fn rank(*self) -> i32
 }
 
 extend Kind: Rank {
-    pub fn rank(*self) -> i32 { return 40; }
+    pub fn rank(*self) -> i32 { return 40 }
 }
 
-fn via_bound<T: Rank>(x: *T) -> i32 { return x.rank(); }
+fn via_bound<T: Rank>(x: *T) -> i32 { return x.rank() }
 
 pub fn b_rank() -> i32 {
-    let k: Kind = Kind::Only;
-    return via_bound::<Kind>(&k);
+    let k: Kind = Kind::Only
+    return via_bound::<Kind>(&k)
 }

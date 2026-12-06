@@ -6,6 +6,6 @@ enum Option<T> { None, Some(T) }
 
 @export
 fn main() -> i32 {
-    let a = Option::None();
-    return 0;
+    let a = Option::None()
+    return 0
 }

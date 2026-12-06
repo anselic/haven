@@ -10,5 +10,5 @@ import geom/shapes
 
 @export
 fn main() -> i32 {
-    return shapes::rect::Rect::make::extra();
+    return shapes::rect::Rect::make::extra()
 }

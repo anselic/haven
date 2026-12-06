@@ -9,33 +9,33 @@ struct Owner { value: i32 }
 
 extend Owner: Delete {
     fn delete(*self) {
-        print("drop "); println(self.value);
+        print("drop "); println(self.value)
     }
 }
 
 fn count<C: IntoIterator>(values: C) -> u64 {
-    let count: u64 = 0u64;
+    let count: u64 = 0u64
     for unused in values {
-        count = count + 1u64;
+        count = count + 1u64
     }
-    return count;
+    return count
 }
 
 fn main() -> i32 {
-    let numbers: Vec<i32> = Vec::<i32>::new();
-    numbers.push(10);
-    numbers.push(20);
-    numbers.push(30);
-    print("count "); println(count::<Vec<i32>>(numbers));
+    let numbers: Vec<i32> = Vec::<i32>::new()
+    numbers.push(10)
+    numbers.push(20)
+    numbers.push(30)
+    print("count "); println(count::<Vec<i32>>(numbers))
 
-    let values: Vec<Owner> = Vec::<Owner>::new();
-    values.push(Owner { value: 1 });
-    values.push(Owner { value: 2 });
-    values.push(Owner { value: 3 });
+    let values: Vec<Owner> = Vec::<Owner>::new()
+    values.push(Owner { value: 1 })
+    values.push(Owner { value: 2 })
+    values.push(Owner { value: 3 })
 
     for value in values {
-        print("first "); println(value.value);
-        break;
+        print("first "); println(value.value)
+        break
     }
-    return 0;
+    return 0
 }

@@ -13,9 +13,9 @@ enum Msg { Ping, Note(i32) }
 
 @export
 fn main() -> i32 without Alloc {
-    let m: Msg = Msg::Note(7);
+    let m: Msg = Msg::Note(7)
     match m {
-        Msg::Ping -> { return 0; }
-        Msg::Note(v) -> { return v; }
+        Msg::Ping -> { return 0 }
+        Msg::Note(v) -> { return v }
     }
 }

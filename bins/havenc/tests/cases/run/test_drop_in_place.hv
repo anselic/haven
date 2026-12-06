@@ -29,8 +29,8 @@ struct Owner { data: *i32 }
 
 extend Owner: Delete {
     fn delete(*self) {
-        print("  drop owner "); println(*self.data);
-        dealloc::<i32>(self.data);
+        print("  drop owner "); println(*self.data)
+        dealloc::<i32>(self.data)
     }
 }
 
@@ -39,9 +39,9 @@ struct Wide { a: i32, b: i32, c: i32, owned: Owner }
 
 extend Wide: Delete {
     fn delete(*self) {
-        print("  drop wide "); println(self.a);
+        print("  drop wide "); println(self.a)
         // its own field is this method's business, so destroy it by hand here.
-        drop_in_place::<Owner>(&self.owned, 1u64);
+        drop_in_place::<Owner>(&self.owned, 1u64)
     }
 }
 
@@ -53,68 +53,68 @@ struct Bag<T> { data: *T, len: u64, cap: u64 }
 
 extend Bag<T>: Delete {
     fn delete(*self) {
-        print("bag of "); println(self.len);
-        drop_in_place::<T>(self.data, self.len);
-        if self.cap != 0u64 { dealloc::<T>(self.data); }
+        print("bag of "); println(self.len)
+        drop_in_place::<T>(self.data, self.len)
+        if self.cap != 0u64 { dealloc::<T>(self.data) }
     }
 }
 
 fn bag_new<T>() -> Bag<T> {
-    return Bag::<T> { data: null::<*T>(), len: 0u64, cap: 0u64 };
+    return Bag::<T> { data: null::<*T>(), len: 0u64, cap: 0u64 }
 }
 
 fn bag_push<T>(b: *Bag<T>, value: T) {
     if b.cap < b.len + 1u64 {
-        let grown: u64 = b.cap * 2u64;
-        if grown == 0u64 { grown = 4u64; }
-        b.data = realloc::<T>(b.data, grown).unwrap();
-        b.cap = grown;
+        let grown: u64 = b.cap * 2u64
+        if grown == 0u64 { grown = 4u64 }
+        b.data = realloc::<T>(b.data, grown).unwrap()
+        b.cap = grown
     }
     // the slot is fresh capacity, so this initializes rather than overwrites
-    ptr_write::<T>(&b.data[b.len], value);
-    b.len = b.len + 1u64;
+    ptr_write::<T>(&b.data[b.len], value)
+    b.len = b.len + 1u64
 }
 
 fn owner(n: i32) -> Owner {
-    let p: *i32 = realloc::<i32>(null::<*i32>(), 1u64).unwrap();
-    ptr_write::<i32>(p, n);
-    return Owner { data: p };
+    let p: *i32 = realloc::<i32>(null::<*i32>(), 1u64).unwrap()
+    ptr_write::<i32>(p, n)
+    return Owner { data: p }
 }
 
 @export
 fn main() -> i32 {
     // `T` owns nothing: the element pass expands to nothing, and the bag still
     // frees its buffer.
-    let nums: Bag<i32> = bag_new::<i32>();
-    bag_push::<i32>(&nums, 10);
-    bag_push::<i32>(&nums, 20);
-    print("nums "); print(nums.data[0]);
-    print(" "); println(nums.data[1]);
+    let nums: Bag<i32> = bag_new::<i32>()
+    bag_push::<i32>(&nums, 10)
+    bag_push::<i32>(&nums, 20)
+    print("nums "); print(nums.data[0])
+    print(" "); println(nums.data[1])
 
     // `String` holds a `Vec<u8>`; nothing here may perturb it. It owns its
     // buffer and is dropped automatically at end of scope.
-    let s: String = String::from_str("hi");
-    println(s.as_str());
+    let s: String = String::from_str("hi")
+    println(s.as_str())
 
     // `T` owns and drops itself: three elements, destroyed in index order.
-    let owners: Bag<Owner> = bag_new::<Owner>();
-    bag_push::<Owner>(&owners, owner(1));
-    bag_push::<Owner>(&owners, owner(2));
-    bag_push::<Owner>(&owners, owner(3));
+    let owners: Bag<Owner> = bag_new::<Owner>()
+    bag_push::<Owner>(&owners, owner(1))
+    bag_push::<Owner>(&owners, owner(2))
+    bag_push::<Owner>(&owners, owner(3))
 
     // `T` is wider than a pointer, and reading `wides.data[0].a` back proves the
     // buffer strides by the real element rather than by a word.
-    let wides: Bag<Wide> = bag_new::<Wide>();
-    bag_push::<Wide>(&wides, Wide { a: 1, b: 2, c: 3, owned: owner(10) });
-    bag_push::<Wide>(&wides, Wide { a: 4, b: 5, c: 6, owned: owner(11) });
-    print("wide0 "); print(wides.data[0].a);
-    print(" wide1 "); println(wides.data[1].a);
+    let wides: Bag<Wide> = bag_new::<Wide>()
+    bag_push::<Wide>(&wides, Wide { a: 1, b: 2, c: 3, owned: owner(10) })
+    bag_push::<Wide>(&wides, Wide { a: 4, b: 5, c: 6, owned: owner(11) })
+    print("wide0 "); print(wides.data[0].a)
+    print(" wide1 "); println(wides.data[1].a)
 
     // `T` owns through a field: the expansion walks to `.held` for each element.
-    let nested: Bag<Nested> = bag_new::<Nested>();
-    bag_push::<Nested>(&nested, Nested { tag: 7, held: owner(20) });
-    bag_push::<Nested>(&nested, Nested { tag: 8, held: owner(21) });
+    let nested: Bag<Nested> = bag_new::<Nested>()
+    bag_push::<Nested>(&nested, Nested { tag: 7, held: owner(20) })
+    bag_push::<Nested>(&nested, Nested { tag: 8, held: owner(21) })
 
-    print("end of scope "); println(0);
-    return 0;
+    print("end of scope "); println(0)
+    return 0
 }

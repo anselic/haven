@@ -6,11 +6,11 @@
 enum Option<T> { None, Some(T) }
 
 trait Iterator {
-    type Item;
-    fn next(*self) -> Option<Self::Elem>;
+    type Item
+    fn next(*self) -> Option<Self::Elem>
 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

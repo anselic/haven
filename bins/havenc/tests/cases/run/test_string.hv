@@ -5,48 +5,48 @@
 import std/string { String }
 
 // bool isn't numeric, so funnel truthiness through an i32 for `%d` printing.
-fn yn(b: bool) -> i32 { if b { return 1; } return 0; }
+fn yn(b: bool) -> i32 { if b { return 1 } return 0 }
 
 @export
 fn main() -> i32 {
     // build a string from a mix of str fragments and raw bytes
-    let s: String = String::new();
-    s.push_str("Hello");
-    s.push_byte(44u8);  // ','
-    s.push_byte(32u8);  // ' '
-    s.push_str("world");
-    s.push_byte(33u8);  // '!'
-    println(s.as_str()); // Hello, world!
-    println(s.len());  // 13
+    let s: String = String::new()
+    s.push_str("Hello")
+    s.push_byte(44u8)  // ','
+    s.push_byte(32u8)  // ' '
+    s.push_str("world")
+    s.push_byte(33u8)  // '!'
+    println(s.as_str()) // Hello, world!
+    println(s.len())  // 13
 
     // seed from a literal
-    let greet: String = String::from_str("hi");
-    println(greet.as_str());       // hi
-    println(yn(greet.is_empty())); // 0
+    let greet: String = String::from_str("hi")
+    println(greet.as_str())       // hi
+    println(yn(greet.is_empty())) // 0
 
     // equality compares bytes, not identity
-    let a: String = String::from_str("abc");
-    let b: String = String::from_str("abc");
-    let c: String = String::from_str("abd");
-    println(yn(a.eq(&b))); // 1
-    println(yn(a.eq(&c))); // 0
+    let a: String = String::from_str("abc")
+    let b: String = String::from_str("abc")
+    let c: String = String::from_str("abd")
+    println(yn(a.eq(&b))) // 1
+    println(yn(a.eq(&c))) // 0
 
     // clear empties the logical length without freeing the buffer
-    a.clear();
-    println(yn(a.is_empty())); // 1
-    println(a.len());        // 0
+    a.clear()
+    println(yn(a.is_empty())) // 1
+    println(a.len())        // 0
 
     // the buffer doubles to absorb many pushes past its initial capacity
-    let big: String = String::with_capacity(4u64);
-    let i: i32 = 0;
+    let big: String = String::with_capacity(4u64)
+    let i: i32 = 0
     while i < 100 {
-        big.push_byte(120u8); // 'x'
-        i = i + 1;
+        big.push_byte(120u8) // 'x'
+        i = i + 1
     }
-    println(big.len());             // 100
-    println(yn(big.cap() >= 100u64)); // 1
+    println(big.len())             // 100
+    println(yn(big.cap() >= 100u64)) // 1
 
     // no frees: every String above owns its buffer through a `Vec<u8>` field and
     // is destroyed automatically at the end of this scope.
-    return 0;
+    return 0
 }

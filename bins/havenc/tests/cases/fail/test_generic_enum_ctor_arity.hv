@@ -3,6 +3,6 @@ enum Option<T> { None, Some(T) }
 
 @export
 fn main() -> i32 {
-    let a: Option<i32> = Option::Some::<i32>(5, 6);
-    return 0;
+    let a: Option<i32> = Option::Some::<i32>(5, 6)
+    return 0
 }

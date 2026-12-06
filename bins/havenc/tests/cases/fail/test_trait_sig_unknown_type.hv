@@ -13,15 +13,15 @@ import helpers/badtrait { Show }
 struct Buf {
     n: i32,
 
-    fn make() -> Buf { return Buf { n: 1 }; }
+    fn make() -> Buf { return Buf { n: 1 } }
 }
 
 extend Buf: Show {
-    fn show(*self) -> Buf { return Buf { n: self.n }; }
+    fn show(*self) -> Buf { return Buf { n: self.n } }
 }
 
 @export
 fn main() -> i32 {
-    let b: Buf = Buf::make();
-    return b.show().n;
+    let b: Buf = Buf::make()
+    return b.show().n
 }

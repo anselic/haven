@@ -4,13 +4,13 @@
 //@ error: `Pair` cannot be passed to or returned from an LLVM intrinsic
 
 @llvm_intrinsic_infer("llvm.sqrt")
-extern vsqrt<T>(x: T) -> T with [];
+extern vsqrt<T>(x: T) -> T with []
 
 struct Pair { a: f32, b: f32 }
 
-fn root<T>(x: T) -> T { return vsqrt(x); }
+fn root<T>(x: T) -> T { return vsqrt(x) }
 
 fn main() -> i32 {
-    let p = root(Pair { a: 1.0f32, b: 2.0f32 });
-    return 0;
+    let p = root(Pair { a: 1.0f32, b: 2.0f32 })
+    return 0
 }

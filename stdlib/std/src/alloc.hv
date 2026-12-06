@@ -12,26 +12,26 @@
 
 import core/option { Option }
 
-extern rt_alloc(size: u64) -> *void with Alloc;
-extern rt_realloc(ptr: *void, size: u64) -> *void with Alloc;
-extern rt_free(ptr: *void) with Alloc;
+extern rt_alloc(size: u64) -> *void with Alloc
+extern rt_realloc(ptr: *void, size: u64) -> *void with Alloc
+extern rt_free(ptr: *void) with Alloc
 
 /// Allocate uninitialized room for `count` values of type `T`. Returns `Some(*T)`
 /// pointer on success, or `None` if the allocation failed or the byte size
 /// `count * sizeof::<T>()` does not fit in a `u64`.
 pub fn alloc<T>(count: u64) -> Option<*T> {
-    let elem: u64 = sizeof::<T>();
-    let size: u64 = count * elem;
+    let elem: u64 = sizeof::<T>()
+    let size: u64 = count * elem
     // nobody really allocates 2^61 or more bytes (i hope so), but if they do,
     // we handle that for them :)
     if elem != 0u64 && size / elem != count {
-        return Option::None;
+        return Option::None
     }
-    let ptr: *void = rt_alloc(size);
+    let ptr: *void = rt_alloc(size)
     if ptr == null::<*void>() {
-        return Option::None;
+        return Option::None
     }
-    return Option::Some(ptr_cast::<*T>(ptr));
+    return Option::Some(ptr_cast::<*T>(ptr))
 }
 
 /// Resize the allocation at `ptr` to hold `count` values of type `T`, preserving
@@ -40,21 +40,21 @@ pub fn alloc<T>(count: u64) -> Option<*T> {
 /// untouched).
 @noalias
 pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
-    let elem: u64 = sizeof::<T>();
-    let size: u64 = count * elem;
+    let elem: u64 = sizeof::<T>()
+    let size: u64 = count * elem
     if elem != 0u64 && size / elem != count {
-        return Option::None;
+        return Option::None
     }
-    let new_ptr: *void = rt_realloc(ptr_cast::<*void>(ptr), size);
+    let new_ptr: *void = rt_realloc(ptr_cast::<*void>(ptr), size)
     if new_ptr == null::<*void>() {
-        return Option::None;
+        return Option::None
     }
-    return Option::Some(ptr_cast::<*T>(new_ptr));
+    return Option::Some(ptr_cast::<*T>(new_ptr))
 }
 
 /// Release an allocation obtained from `alloc`/`realloc`. Using `ptr` afterward
 /// is undefined.
 @noalias
 pub fn dealloc<T>(ptr: *T) {
-    rt_free(ptr_cast::<*void>(ptr));
+    rt_free(ptr_cast::<*void>(ptr))
 }

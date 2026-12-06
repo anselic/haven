@@ -4,6 +4,6 @@
 
 @export
 fn main() -> i32 {
-    let x: f32 = 1e39f32;
-    return 0;
+    let x: f32 = 1e39f32
+    return 0
 }

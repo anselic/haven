@@ -7,6 +7,6 @@ enum Option<T> { None, Some(T) }
 
 @export
 fn main() -> i32 {
-    let a: Option<i32> = Option::Some(2.5f32);
-    return 0;
+    let a: Option<i32> = Option::Some(2.5f32)
+    return 0
 }

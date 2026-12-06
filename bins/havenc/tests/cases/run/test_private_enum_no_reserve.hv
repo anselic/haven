@@ -8,8 +8,8 @@ enum State { Ready }
 
 @export
 fn main() -> i32 {
-    let s: State = State::Ready;
+    let s: State = State::Ready
     match s {
-        State::Ready -> { return busy_code() + 7; }
+        State::Ready -> { return busy_code() + 7 }
     }
 }

@@ -6,19 +6,19 @@
 import std/math { square }
 
 fn apply(f: fn(f64) -> f64, x: f64) -> f64 {
-    return f(x);
+    return f(x)
 }
 
 @export
 fn main() -> i32 {
     // `square` is imported unqualified from std/math and taken by value here.
-    let g: fn(f64) -> f64 = square;
-    println(apply(g, 3.0f64)); // expect 9.0
+    let g: fn(f64) -> f64 = square
+    println(apply(g, 3.0f64)) // expect 9.0
 
     // a local shadowing an imported name is NOT the imported symbol: this reads
     // the local fn pointer, not std/math's square.
-    let square: fn(f64) -> f64 = g;
-    println(square(4.0f64));   // expect 16.0
+    let square: fn(f64) -> f64 = g
+    println(square(4.0f64))   // expect 16.0
 
-    return 0;
+    return 0
 }

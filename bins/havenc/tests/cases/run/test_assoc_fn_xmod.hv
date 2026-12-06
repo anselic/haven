@@ -10,6 +10,6 @@ import helpers/shapes { Geo }
 
 @export
 fn main() -> i32 {
-    let g: Geo = Geo::make(3, 4);
-    return g.area();
+    let g: Geo = Geo::make(3, 4)
+    return g.area()
 }

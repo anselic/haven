@@ -12,30 +12,30 @@
 //@ exit: 0
 
 trait MyDisplay {
-    fn my_display(*self) -> str;
+    fn my_display(*self) -> str
 }
 
-extend i32: MyDisplay { fn my_display(*self) -> str { return "<i32>"; } }
-extend bool: MyDisplay { fn my_display(*self) -> str { return "<bool>"; } }
+extend i32: MyDisplay { fn my_display(*self) -> str { return "<i32>" } }
+extend bool: MyDisplay { fn my_display(*self) -> str { return "<bool>" } }
 
 struct Pair<T> { a: T, b: T }
 
 extend Pair<T>: MyDisplay where T: MyDisplay {
     fn my_display(*self) -> str {
-        print(self.a.my_display());
-        return self.b.my_display();
+        print(self.a.my_display())
+        return self.b.my_display()
     }
     // an associated function on the same block: its bound is checked from the
     // turbofish rather than from a receiver, since there is no receiver.
-    fn twice(x: T) -> Pair<T> { return Pair::<T> { a: x, b: x }; }
+    fn twice(x: T) -> Pair<T> { return Pair::<T> { a: x, b: x } }
 }
 
 // a structural target takes a clause just the same. `self` is a `*[T]`, so the
 // element comes out from behind the pointer first.
 extend [T]: MyDisplay where T: MyDisplay {
     fn my_display(*self) -> str {
-        let xs: [T] = *self;
-        return xs[0].my_display();
+        let xs: [T] = *self
+        return xs[0].my_display()
     }
 }
 
@@ -44,8 +44,8 @@ struct Map<K, V> { k: K, v: V }
 
 extend Map<K, V>: MyDisplay where K: MyDisplay, V: MyDisplay {
     fn my_display(*self) -> str {
-        print(self.k.my_display());
-        return self.v.my_display();
+        print(self.k.my_display())
+        return self.v.my_display()
     }
 }
 
@@ -54,25 +54,25 @@ extend Map<K, V>: MyDisplay where K: MyDisplay, V: MyDisplay {
 struct Boxed<T: MyDisplay> {
     item: T,
 
-    fn show(*self) -> str { return self.item.my_display(); }
+    fn show(*self) -> str { return self.item.my_display() }
 }
 
 @export
 fn main() -> i32 {
-    let p: Pair<i32> = Pair::<i32>::twice(1);
-    println(p.my_display());
+    let p: Pair<i32> = Pair::<i32>::twice(1)
+    println(p.my_display())
 
-    let q: Pair<bool> = Pair::<bool> { a: true, b: false };
-    println(q.my_display());
+    let q: Pair<bool> = Pair::<bool> { a: true, b: false }
+    println(q.my_display())
 
-    let xs: [i32] = [7, 8];
-    println(xs.my_display());
+    let xs: [i32] = [7, 8]
+    println(xs.my_display())
 
-    let m: Map<i32, bool> = Map::<i32, bool> { k: 4, v: true };
-    println(m.my_display());
+    let m: Map<i32, bool> = Map::<i32, bool> { k: 4, v: true }
+    println(m.my_display())
 
-    let b: Boxed<i32> = Boxed::<i32> { item: 9 };
-    println(b.show());
+    let b: Boxed<i32> = Boxed::<i32> { item: 9 }
+    println(b.show())
 
-    return 0;
+    return 0
 }

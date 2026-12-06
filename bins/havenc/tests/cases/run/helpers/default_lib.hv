@@ -2,12 +2,12 @@
 // `test_trait_default_xmod`.
 
 pub trait Mono {
-    fn tick(*self, x: f32) -> f32;
+    fn tick(*self, x: f32) -> f32
 
     // written in terms of the required method, so it needs nothing from this
     // module to be resolvable where the impl is written - the rule a portable
     // default has to follow, since the copy resolves in the impl's scope.
-    fn tick2(*self, x: f32) -> f32 { return (*self).tick((*self).tick(x)); }
+    fn tick2(*self, x: f32) -> f32 { return (*self).tick((*self).tick(x)) }
 
-    fn tick3(*self, x: f32) -> f32 { return (*self).tick((*self).tick2(x)); }
+    fn tick3(*self, x: f32) -> f32 { return (*self).tick((*self).tick2(x)) }
 }

@@ -12,31 +12,31 @@
 // removes the leading digit and the fixture stops testing anything.
 //@ exit: 30
 
-const SCALE: i32 = 3;
+const SCALE: i32 = 3
 
 struct Vec2 {
     x: i32,
     y: i32,
 
     fn new(x: i32, y: i32) -> Vec2 {
-        return Vec2 { x: x, y: y };
+        return Vec2 { x: x, y: y }
     }
 
     // a `*self` method: emits a `%"2_..."` type reference in its signature
     fn sum(*self) -> i32 {
-        return self.x + self.y;
+        return self.x + self.y
     }
 }
 
 // returning the struct by value exercises the aggregate paths (byval/sret),
 // which name the type again at every call site
 fn scaled(v: Vec2) -> Vec2 {
-    return Vec2 { x: v.x * SCALE, y: v.y * SCALE };
+    return Vec2 { x: v.x * SCALE, y: v.y * SCALE }
 }
 
 @export
 fn main() -> i32 {
-    let v: Vec2 = Vec2::new(4, 6);
-    println(scaled(v).sum());
-    return scaled(v).sum();
+    let v: Vec2 = Vec2::new(4, 6)
+    println(scaled(v).sum())
+    return scaled(v).sum()
 }

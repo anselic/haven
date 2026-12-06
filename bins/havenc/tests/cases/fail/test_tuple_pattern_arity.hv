@@ -2,7 +2,7 @@
 @export
 fn main() -> i32 {
     match (1, 2) {
-        (1, 2, 3) -> { return 1; }
-        _ -> { return 0; }
+        (1, 2, 3) -> { return 1 }
+        _ -> { return 0 }
     }
 }

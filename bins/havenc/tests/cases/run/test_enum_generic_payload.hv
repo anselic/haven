@@ -14,36 +14,36 @@ enum Wrap<T> { Nil, One(T), Many(Vec<i32>) }
 
 fn bag_first(b: Bag) -> i32 {
     match b {
-        Bag::Empty -> { return -1; }
-        Bag::Full(v) -> { return v.get(0u64).unwrap(); }
+        Bag::Empty -> { return -1 }
+        Bag::Full(v) -> { return v.get(0u64).unwrap() }
     }
 }
 
 @export
 fn main() -> i32 {
-    let xs: Vec<i32> = Vec::<i32>::new();
-    xs.push(42);
-    xs.push(7);
-    println(bag_first(Bag::Full(xs))); // 42
-    println(bag_first(Bag::Empty));    // -1
+    let xs: Vec<i32> = Vec::<i32>::new()
+    xs.push(42)
+    xs.push(7)
+    println(bag_first(Bag::Full(xs))) // 42
+    println(bag_first(Bag::Empty))    // -1
 
     // generic enum: the concrete-instance payload
-    let ys: Vec<i32> = Vec::<i32>::new();
-    ys.push(100);
-    ys.push(200);
-    let w: Wrap<i32> = Wrap::Many::<i32>(ys);
+    let ys: Vec<i32> = Vec::<i32>::new()
+    ys.push(100)
+    ys.push(200)
+    let w: Wrap<i32> = Wrap::Many::<i32>(ys)
     match w {
-        Wrap::Nil -> { println(0); }
-        Wrap::One(x) -> { println(x); }
-        Wrap::Many(v) -> { println(v.get(1u64).unwrap()); } // 200
+        Wrap::Nil -> { println(0) }
+        Wrap::One(x) -> { println(x) }
+        Wrap::Many(v) -> { println(v.get(1u64).unwrap()) } // 200
     }
 
     // generic enum: the type-param payload
-    let single: Wrap<i32> = Wrap::One::<i32>(9);
+    let single: Wrap<i32> = Wrap::One::<i32>(9)
     match single {
-        Wrap::Nil -> { println(0); }
-        Wrap::One(x) -> { println(x); } // 9
-        Wrap::Many(v) -> { println(numerical_cast::<i32>(v.len())); }
+        Wrap::Nil -> { println(0) }
+        Wrap::One(x) -> { println(x) } // 9
+        Wrap::Many(v) -> { println(numerical_cast::<i32>(v.len())) }
     }
-    return 0;
+    return 0
 }

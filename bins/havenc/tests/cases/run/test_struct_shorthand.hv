@@ -5,18 +5,18 @@ struct Stereo {
 
 @export
 fn main() -> i32 {
-    let l: f32 = 1.0f32;
-    let r: f32 = 0.25f32;
+    let l: f32 = 1.0f32
+    let r: f32 = 0.25f32
 
     // shorthand `{ l, r }` == `{ l: l, r: r }`
-    let x: Stereo = Stereo { l, r };
-    println(x.l); // expect 1.0
-    println(x.r); // expect 0.25
+    let x: Stereo = Stereo { l, r }
+    println(x.l) // expect 1.0
+    println(x.r) // expect 0.25
 
     // shorthand mixed with an explicit field
-    let y: Stereo = Stereo { l: 9.0f32, r };
-    println(y.l); // expect 9.0
-    println(y.r); // expect 0.25
+    let y: Stereo = Stereo { l: 9.0f32, r }
+    println(y.l) // expect 9.0
+    println(y.r) // expect 0.25
 
-    return 0;
+    return 0
 }

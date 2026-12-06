@@ -10,17 +10,17 @@ struct Buf<T, const N: u32> {
 
 @export
 fn main() -> i32 {
-    let b: Buf<i32, 4> = Buf::<i32, 4> { data: [10, 20, 30, 40], len: 4u32 };
-    println(b.data[0]);             // 10
-    println(b.data[3]);             // 40
-    println(b.data[1] + b.data[2]); // 50
+    let b: Buf<i32, 4> = Buf::<i32, 4> { data: [10, 20, 30, 40], len: 4u32 }
+    println(b.data[0])             // 10
+    println(b.data[3])             // 40
+    println(b.data[1] + b.data[2]) // 50
 
     // a distinct instance: same T, different N.
-    let c: Buf<i32, 2> = Buf::<i32, 2> { data: [7, 8], len: 2u32 };
-    println(c.data[0] + c.data[1]); // 15
+    let c: Buf<i32, 2> = Buf::<i32, 2> { data: [7, 8], len: 2u32 }
+    println(c.data[0] + c.data[1]) // 15
 
     // a distinct instance: different T.
-    let d: Buf<f32, 2> = Buf::<f32, 2> { data: [1.5f32, 2.5f32], len: 2u32 };
-    println(d.data[0] + d.data[1]); // 4.000000
-    return 0;
+    let d: Buf<f32, 2> = Buf::<f32, 2> { data: [1.5f32, 2.5f32], len: 2u32 }
+    println(d.data[0] + d.data[1]) // 4.000000
+    return 0
 }

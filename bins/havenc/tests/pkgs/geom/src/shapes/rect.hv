@@ -6,9 +6,9 @@ pub struct Rect { w: i32, h: i32 }
 extend Rect {
     // an associated function, so a caller spells four segments:
     // `shapes::rect::Rect::make`.
-    pub fn make(w: i32, h: i32) -> Self { return Self { w: w, h: h }; }
+    pub fn make(w: i32, h: i32) -> Self { return Self { w: w, h: h } }
 
-    pub fn area(*self) -> i32 { return self.w * self.h; }
+    pub fn area(*self) -> i32 { return self.w * self.h }
 }
 
-pub fn unit() -> Rect { return Rect::make(1, 1); }
+pub fn unit() -> Rect { return Rect::make(1, 1) }

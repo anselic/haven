@@ -1,10 +1,10 @@
 //@ error: associated type 'T::Item' is ambiguous between traits
 
-trait Left { type Item; }
-trait Right { type Item; }
+trait Left { type Item }
+trait Right { type Item }
 
 fn bad<T: Left + Right>(x: T) -> T::Item {
-    return x;
+    return x
 }
 
-@export fn main() -> i32 { return 0; }
+@export fn main() -> i32 { return 0 }

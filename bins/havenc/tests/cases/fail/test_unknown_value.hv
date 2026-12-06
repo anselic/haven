@@ -4,6 +4,6 @@
 
 @export
 fn main() -> i32 {
-    let x: i32 = missing;
-    return x;
+    let x: i32 = missing
+    return x
 }

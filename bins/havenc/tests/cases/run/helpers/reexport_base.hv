@@ -1,9 +1,9 @@
 // The module a re-export ultimately comes from.
 pub struct Tag { id: i32 }
 
-pub fn tag_of(id: i32) -> Tag { return Tag { id: id }; }
+pub fn tag_of(id: i32) -> Tag { return Tag { id: id } }
 
-pub fn tag_id(t: *Tag) -> i32 { return t.id; }
+pub fn tag_id(t: *Tag) -> i32 { return t.id }
 
 // not re-exported anywhere; stays reachable only from here.
-pub fn base_only() -> i32 { return 1; }
+pub fn base_only() -> i32 { return 1 }

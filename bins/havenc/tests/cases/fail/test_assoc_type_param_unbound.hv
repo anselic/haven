@@ -3,7 +3,7 @@
 //
 //@ error: no associated function 'a' on type parameter 'P'
 
-fn f<P>() -> str { return P::a(); }
+fn f<P>() -> str { return P::a() }
 
 @export
-fn main() -> i32 { return 0; }
+fn main() -> i32 { return 0 }

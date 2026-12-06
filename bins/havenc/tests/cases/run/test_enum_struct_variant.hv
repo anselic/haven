@@ -12,41 +12,41 @@ enum Msg {
 // destructure by field name; binding order need not match declaration order.
 fn score(m: Msg) -> i32 {
     match m {
-        Msg::Cc { val, id }  -> { return numerical_cast::<i32>(id) + val; }
-        Msg::Note(p, v)      -> { return numerical_cast::<i32>(p); }
-        Msg::Stop            -> { return -1; }
+        Msg::Cc { val, id }  -> { return numerical_cast::<i32>(id) + val }
+        Msg::Note(p, v)      -> { return numerical_cast::<i32>(p) }
+        Msg::Stop            -> { return -1 }
     }
 }
 
 // `_` ignores a field; shorthand `{ id }` binds `id`.
 fn just_id(m: Msg) -> i32 {
     match m {
-        Msg::Cc { id, val: _ } -> { return numerical_cast::<i32>(id); }
-        _                      -> { return 0; }
+        Msg::Cc { id, val: _ } -> { return numerical_cast::<i32>(id) }
+        _                      -> { return 0 }
     }
 }
 
 // take a struct-variant by value and return a rebuilt one (sret round-trip).
 fn retune(m: Msg) -> Msg {
     match m {
-        Msg::Cc { id, val } -> { return Msg::Cc { id: id, val: val + 100 }; }
-        _                   -> { return m; }
+        Msg::Cc { id, val } -> { return Msg::Cc { id: id, val: val + 100 } }
+        _                   -> { return m }
     }
 }
 
 @export
 fn main() -> i32 {
-    let a: Msg = Msg::Cc { id: 5u32, val: 10 };
-    let b: Msg = Msg::Note(60u8, 1.5f32);
-    let c: Msg = Msg::Stop;
+    let a: Msg = Msg::Cc { id: 5u32, val: 10 }
+    let b: Msg = Msg::Note(60u8, 1.5f32)
+    let c: Msg = Msg::Stop
 
-    println(score(a));    // 5 + 10 = 15
-    println(score(b));    // 60
-    println(score(c));    // -1
-    println(just_id(a));  // 5
+    println(score(a))    // 5 + 10 = 15
+    println(score(b))    // 60
+    println(score(c))    // -1
+    println(just_id(a))  // 5
 
     // pass a struct-variant by value, return one by value
-    let d: Msg = retune(a);             // Cc { id: 5, val: 110 }
-    println(score(d));    // 5 + 110 = 115
-    return 0;
+    let d: Msg = retune(a)             // Cc { id: 5, val: 110 }
+    println(score(d))    // 5 + 110 = 115
+    return 0
 }

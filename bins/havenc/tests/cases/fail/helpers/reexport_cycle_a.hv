@@ -1,2 +1,2 @@
 pub import reexport_cycle_b
-pub fn a() -> i32 { return 1; }
+pub fn a() -> i32 { return 1 }

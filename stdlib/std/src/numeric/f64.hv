@@ -9,46 +9,46 @@ import u64
 /// name (`import std/numeric/f64 { INFINITY }`) or reach them through the
 /// parent module (`import std/numeric`, then `numeric::f64::INFINITY`). A bare
 /// `f64::INFINITY` names the type `f64`, which has no such member.
-pub const INFINITY: f64 = 1.0f64 / 0.0f64;
+pub const INFINITY: f64 = 1.0f64 / 0.0f64
 /// Negative infinity.
-pub const NEG_INFINITY: f64 = -1.0f64 / 0.0f64;
+pub const NEG_INFINITY: f64 = -1.0f64 / 0.0f64
 /// Not a number. Its sign and payload bits are not specified; test for it with
 /// `x != x`, never by comparing bits.
-pub const NAN: f64 = 0.0f64 / 0.0f64;
+pub const NAN: f64 = 0.0f64 / 0.0f64
 /// The largest finite value.
-pub const MAX: f64 = 1.7976931348623157e308f64;
+pub const MAX: f64 = 1.7976931348623157e308f64
 /// The most negative finite value.
-pub const MIN: f64 = -1.7976931348623157e308f64;
+pub const MIN: f64 = -1.7976931348623157e308f64
 /// The smallest positive normal value.
-pub const MIN_POSITIVE: f64 = 2.2250738585072014e-308f64;
+pub const MIN_POSITIVE: f64 = 2.2250738585072014e-308f64
 /// The gap between 1.0 and the next larger value.
-pub const EPSILON: f64 = 2.220446049250313e-16f64;
+pub const EPSILON: f64 = 2.220446049250313e-16f64
 
 extend f64 {
     /// Reinterpret an IEEE 754 bit pattern without numerical conversion.
     /// Preserves signed zero, infinities, subnormals, and NaN payloads.
-    pub fn from_bits(bits: u64) -> f64 with [] = *ptr_cast::<*f64>(&bits);
+    pub fn from_bits(bits: u64) -> f64 with [] = *ptr_cast::<*f64>(&bits)
 
     /// Return the IEEE 754 bit pattern without numerical conversion.
     /// Preserves signed zero, infinities, subnormals, and NaN payloads.
-    pub fn to_bits(self) -> u64 with [] = *ptr_cast::<*u64>(&self);
+    pub fn to_bits(self) -> u64 with [] = *ptr_cast::<*u64>(&self)
 
     /// Decode an IEEE 754 bit pattern in little-endian byte order.
-    pub fn from_le_bytes(bytes: [u8; 8]) -> f64 with [] = f64::from_bits(u64::from_le_bytes(bytes));
+    pub fn from_le_bytes(bytes: [u8; 8]) -> f64 with [] = f64::from_bits(u64::from_le_bytes(bytes))
 
     /// Decode an IEEE 754 bit pattern in big-endian byte order.
-    pub fn from_be_bytes(bytes: [u8; 8]) -> f64 with [] = f64::from_bits(u64::from_be_bytes(bytes));
+    pub fn from_be_bytes(bytes: [u8; 8]) -> f64 with [] = f64::from_bits(u64::from_be_bytes(bytes))
 
     /// Encode the exact IEEE 754 bit pattern in little-endian byte order.
-    pub fn to_le_bytes(self) -> [u8; 8] with [] = self.to_bits().to_le_bytes();
+    pub fn to_le_bytes(self) -> [u8; 8] with [] = self.to_bits().to_le_bytes()
 
     /// Encode the exact IEEE 754 bit pattern in big-endian byte order.
-    pub fn to_be_bytes(self) -> [u8; 8] with [] = self.to_bits().to_be_bytes();
+    pub fn to_be_bytes(self) -> [u8; 8] with [] = self.to_bits().to_be_bytes()
 }
 
 // snprintf may allocate for large precision, even with a static output buffer.
-extern rt_f64_to_str(d: f64, precision: i32) -> str with Alloc;
+extern rt_f64_to_str(d: f64, precision: i32) -> str with Alloc
 
 extend f64: Display {
-    fn display(*self) -> String = String::from_str(rt_f64_to_str(*self, -1));
+    fn display(*self) -> String = String::from_str(rt_f64_to_str(*self, -1))
 }

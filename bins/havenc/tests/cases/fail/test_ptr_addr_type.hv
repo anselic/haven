@@ -2,6 +2,6 @@
 
 @export
 fn main() -> i32 {
-    let value: u8 = 1u8;
-    return numerical_cast::<i32>(ptr_addr::<i32>(&value));
+    let value: u8 = 1u8
+    return numerical_cast::<i32>(ptr_addr::<i32>(&value))
 }

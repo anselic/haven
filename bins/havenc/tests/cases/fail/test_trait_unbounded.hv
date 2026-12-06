@@ -3,14 +3,14 @@
 //@ error: no method 'area' on type parameter 'T'
 
 trait Shape {
-    fn area(*self) -> i32;
+    fn area(*self) -> i32
 }
 
 fn bad<T>(s: *T) -> i32 {
-    return s.area();
+    return s.area()
 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

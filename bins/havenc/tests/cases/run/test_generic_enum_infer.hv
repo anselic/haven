@@ -20,93 +20,93 @@ struct Holder { slot: Option<i32> }
 
 fn unwrap_or(o: Option<i32>, default: i32) -> i32 {
     match o {
-        Option::Some(v) -> { return v; }
-        Option::None -> { return default; }
+        Option::Some(v) -> { return v }
+        Option::None -> { return default }
     }
 }
 
 fn unwrap_or64(o: Option<i64>, default: i64) -> i64 {
     match o {
-        Option::Some(v) -> { return v; }
-        Option::None -> { return default; }
+        Option::Some(v) -> { return v }
+        Option::None -> { return default }
     }
 }
 
 fn pick<T>(o: Option<T>, default: T) -> T {
     match o {
-        Option::Some(v) -> { return v; }
-        Option::None -> { return default; }
+        Option::Some(v) -> { return v }
+        Option::None -> { return default }
     }
 }
 
 fn show_res(r: Res<i32>) -> i32 {
     match r {
-        Res::Ok { val } -> { return val; }
-        Res::Err { code } -> { return 0 - code; }
+        Res::Ok { val } -> { return val }
+        Res::Err { code } -> { return 0 - code }
     }
 }
 
 // return position: the fn's return type is the expectation, for both the
 // tuple variant and the bare unit one.
 fn find(x: i32) -> Option<i32> {
-    if x > 0 { return Option::Some(x); }
-    return Option::None;
+    if x > 0 { return Option::Some(x) }
+    return Option::None
 }
 
 // inside a generic body the expectation is `Option<T>`, `T` being the
 // enclosing fn's own parameter; mono substitutes it exactly as it would a
 // forwarded turbofish `Option::Some::<T>(x)`.
-fn wrap<T>(x: T) -> Option<T> { return Option::Some(x); }
+fn wrap<T>(x: T) -> Option<T> { return Option::Some(x) }
 
 @export
 fn main() -> i32 {
     // the annotation supplies the arguments; `None` in both spellings.
-    let a: Option<i32> = Option::Some(42);
-    let b: Option<i32> = Option::None;
-    let c: Option<i32> = Option::None();
-    println(unwrap_or(a, -1)); // 42
-    println(unwrap_or(b, -1)); // -1
-    println(unwrap_or(c, -1)); // -1
+    let a: Option<i32> = Option::Some(42)
+    let b: Option<i32> = Option::None
+    let c: Option<i32> = Option::None()
+    println(unwrap_or(a, -1)) // 42
+    println(unwrap_or(b, -1)) // -1
+    println(unwrap_or(c, -1)) // -1
 
     // the width-less literal takes the width the expectation asks for.
-    let w: Option<i64> = Option::Some(42);
-    println(unwrap_or64(w, 0i64) + 4000000000i64); // 4000000042
+    let w: Option<i64> = Option::Some(42)
+    println(unwrap_or64(w, 0i64) + 4000000000i64) // 4000000042
 
     // no expectation: the payload decides.
-    let d = Option::Some(5);
-    println(unwrap_or(d, -1)); // 5
-    let f = Option::Some(2.5f32);
-    println(numerical_cast::<i32>(pick::<f32>(f, 0.0f32))); // 2
+    let d = Option::Some(5)
+    println(unwrap_or(d, -1)) // 5
+    let f = Option::Some(2.5f32)
+    println(numerical_cast::<i32>(pick::<f32>(f, 0.0f32))) // 2
 
     // a return, a call argument, a struct field.
-    println(unwrap_or(find(9), -1));  // 9
-    println(unwrap_or(find(-9), -1)); // -1
-    println(unwrap_or(Option::Some(3), -1)); // 3
-    let h: Holder = Holder { slot: Option::Some(8) };
-    println(unwrap_or(h.slot, -1)); // 8
+    println(unwrap_or(find(9), -1))  // 9
+    println(unwrap_or(find(-9), -1)) // -1
+    println(unwrap_or(Option::Some(3), -1)) // 3
+    let h: Holder = Holder { slot: Option::Some(8) }
+    println(unwrap_or(h.slot, -1)) // 8
 
     // through a generic body's own `T`.
-    println(pick::<i32>(wrap::<i32>(11), -1)); // 11
+    println(pick::<i32>(wrap::<i32>(11), -1)) // 11
 
     // struct-style variants: the expectation determines `T` where the payload
     // cannot (`Err` never mentions it), and the payload does where there is no
     // expectation.
-    let e: Res<i32> = Res::Err { code: 4 };
-    let ok = Res::Ok { val: 6 };
-    println(show_res(e));  // -4
-    println(show_res(ok)); // 6
+    let e: Res<i32> = Res::Err { code: 4 }
+    let ok = Res::Ok { val: 6 }
+    println(show_res(e))  // -4
+    println(show_res(ok)) // 6
 
     // nested: the outer expectation reaches the inner constructor through the
     // substituted payload type (`Option<Option<i32>>` asks `Option<i32>` of it).
-    let n: Option<Option<i32>> = Option::Some(Option::Some(99));
+    let n: Option<Option<i32>> = Option::Some(Option::Some(99))
     match n {
-        Option::Some(inner) -> { println(unwrap_or(inner, -1)); } // 99
-        Option::None -> { println(-2); }
+        Option::Some(inner) -> { println(unwrap_or(inner, -1)) } // 99
+        Option::None -> { println(-2) }
     }
 
     // a written turbofish still wins.
-    let x: Option<i64> = Option::Some::<i64>(1);
-    println(unwrap_or64(x, 0i64)); // 1
+    let x: Option<i64> = Option::Some::<i64>(1)
+    println(unwrap_or64(x, 0i64)) // 1
 
-    return 0;
+    return 0
 }

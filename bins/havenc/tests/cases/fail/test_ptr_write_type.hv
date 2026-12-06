@@ -8,8 +8,8 @@ import std/alloc { alloc, dealloc }
 
 @export
 fn main() -> i32 {
-    let p: *u8 = alloc::<u8>(4u64).unwrap();
-    ptr_write::<i32>(p, 7);
-    dealloc::<u8>(p);
-    return 0;
+    let p: *u8 = alloc::<u8>(4u64).unwrap()
+    ptr_write::<i32>(p, 7)
+    dealloc::<u8>(p)
+    return 0
 }

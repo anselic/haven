@@ -1,0 +1,9 @@
+// `(` on a new line never continues the line above: a call's argument list
+// belongs on the same line as the callee.
+//@ error: only calls and assignments can stand alone
+fn id(x: i32) -> i32 = x
+fn main() -> i32 {
+    let y = id
+    (2)
+    return 0
+}

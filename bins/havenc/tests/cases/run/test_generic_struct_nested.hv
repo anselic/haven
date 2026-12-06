@@ -10,8 +10,8 @@ struct Box<T> { inner: T }
 fn main() -> i32 {
     let n: Box<Option<i32>> = Box::<Option<i32>> {
         inner: Option::<i32> { present: true, value: 8 },
-    };
-    println(n.inner.value);   // 8
-    println(n.inner.value + 1); // 9
-    return 0;
+    }
+    println(n.inner.value)   // 8
+    println(n.inner.value + 1) // 9
+    return 0
 }

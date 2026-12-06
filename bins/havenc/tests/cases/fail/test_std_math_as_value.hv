@@ -7,6 +7,6 @@ import std/math
 
 @export
 fn main() -> i32 {
-    let f: fn(f32) -> f32 = math::sqrt::<f32>;
-    return 0;
+    let f: fn(f32) -> f32 = math::sqrt::<f32>
+    return 0
 }

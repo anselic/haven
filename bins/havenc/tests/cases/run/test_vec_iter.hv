@@ -9,36 +9,36 @@ import std/string { String }
 
 @export
 fn main() -> i32 {
-    let v: Vec<i32> = Vec::<i32>::new();
-    v.push(1);
-    v.push(2);
-    v.push(3);
-    v.push(4);
+    let v: Vec<i32> = Vec::<i32>::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    v.push(4)
 
-    let sum: i32 = 0;
+    let sum: i32 = 0
     for p in v.iter() {
-        sum = sum + *p;
+        sum = sum + *p
     }
-    println(sum);  // 1+2+3+4 = 10
+    println(sum)  // 1+2+3+4 = 10
 
     // An empty Vec yields nothing.
-    let e: Vec<i32> = Vec::<i32>::new();
-    let n: i32 = 0;
+    let e: Vec<i32> = Vec::<i32>::new()
+    let n: i32 = 0
     for q in e.iter() {
-        n = n + 1;
+        n = n + 1
     }
-    println(n);  // 0
+    println(n)  // 0
 
     // Owning `T`: yielding `*String` borrows each element, so nothing is moved
     // out of the Vec and its `Delete` still frees every element exactly once.
-    let ws: Vec<String> = Vec::<String>::new();
-    ws.push(String::from_str("ab"));
-    ws.push(String::from_str("cde"));
-    let total: u64 = 0u64;
+    let ws: Vec<String> = Vec::<String>::new()
+    ws.push(String::from_str("ab"))
+    ws.push(String::from_str("cde"))
+    let total: u64 = 0u64
     for s in ws.iter() {
-        total = total + s.len();
+        total = total + s.len()
     }
-    println(total);  // 2+3 = 5
+    println(total)  // 2+3 = 5
 
-    return 0;
+    return 0
 }

@@ -8,7 +8,7 @@ import std/simd { simd_splat }
 
 @export
 fn main() -> i32 {
-    let v: simd<f32, 4> = simd_splat::<f32, 4>(1.0f32);
-    if v < v { return 1; }
-    return 0;
+    let v: simd<f32, 4> = simd_splat::<f32, 4>(1.0f32)
+    if v < v { return 1 }
+    return 0
 }

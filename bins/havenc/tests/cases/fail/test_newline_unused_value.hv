@@ -1,0 +1,9 @@
+// A newline after a bare `return` ends the statement, so the value on the next
+// line is a separate statement whose result is dropped.
+//@ error: only calls and assignments can stand alone
+fn f() {
+    let x = 1
+    return
+        x
+}
+fn main() -> i32 = 0

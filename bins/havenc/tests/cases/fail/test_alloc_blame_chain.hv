@@ -12,10 +12,10 @@
 //@ error: ├ middle
 //@ error: ╰ std/fmt::rt_puts
 
-fn outer() { middle(); }
-fn middle() { println(0); }   // `println` is an unannotated extern: dirty
+fn outer() { middle() }
+fn middle() { println(0) }   // `println` is an unannotated extern: dirty
 
 @export
 fn main() without Alloc {
-    outer();
+    outer()
 }

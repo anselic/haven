@@ -5,7 +5,7 @@
 //@ exit: 10
 
 trait Display {
-    fn show(*self) -> i32;
+    fn show(*self) -> i32
 }
 
 // a primitive target. `i32` is not a name in any module's type scope - it is a
@@ -13,8 +13,8 @@ trait Display {
 // definitions.
 extend i32: Display {
     fn show(*self) -> i32 {
-        print("i32 "); println(*self);
-        return *self;
+        print("i32 "); println(*self)
+        return *self
     }
 }
 
@@ -22,27 +22,27 @@ extend i32: Display {
 // subterm of `[T]` and names no type in scope.
 extend [T]: Display {
     fn show(*self) -> i32 {
-        let n: u64 = slice_len::<T>(self);
-        print("slice of "); println(n);
-        return numerical_cast::<i32>(n);
+        let n: u64 = slice_len::<T>(self)
+        print("slice of "); println(n)
+        return numerical_cast::<i32>(n)
     }
 }
 
 // both targets satisfy the bound, and each call site dispatches statically.
 fn render<T: Display>(x: *T) -> i32 {
-    return x.show();
+    return x.show()
 }
 
 @export
 fn main() -> i32 {
-    let a: i32 = 7;
-    a.show();                       // direct receiver call on a primitive
+    let a: i32 = 7
+    a.show()                       // direct receiver call on a primitive
 
-    let arr: [i32; 3] = [1, 2, 3];
-    let sl: [i32] = arr;
-    sl.show();                      // and on a slice
+    let arr: [i32; 3] = [1, 2, 3]
+    let sl: [i32] = arr
+    sl.show()                      // and on a slice
 
     // through the bound: `Display` is satisfied by a primitive and by a
     // structural type, neither of which used to be expressible.
-    return render::<i32>(&a) + render::<[i32]>(&sl);  // 7 + 3 = 10
+    return render::<i32>(&a) + render::<[i32]>(&sl)  // 7 + 3 = 10
 }

@@ -14,33 +14,33 @@ import std/vec { Vec }
 @export
 fn main() -> i32 {
     match env::set_var("HV_ENV_PROBE", "payload") {
-        Result::Ok(_)  -> { println("set"); }
-        Result::Err(e) -> { print("set err: "); println(e.message()); }
+        Result::Ok(_)  -> { println("set") }
+        Result::Err(e) -> { print("set err: "); println(e.message()) }
     }
 
     match env::var("HV_ENV_PROBE") {
-        Option::Some(v) -> { print("got "); println(v.as_str()); }
-        Option::None    -> { println("missing"); }
+        Option::Some(v) -> { print("got "); println(v.as_str()) }
+        Option::None    -> { println("missing") }
     }
 
     // an unset variable is None, not an error.
     match env::var("HV_ENV_DEFINITELY_UNSET") {
-        Option::Some(_) -> { println("unexpected some"); }
-        Option::None    -> { println("unset -> none"); }
+        Option::Some(_) -> { println("unexpected some") }
+        Option::None    -> { println("unset -> none") }
     }
 
     // args always has argv[0].
-    let a: Vec<str> = env::args();
-    if a.len() >= 1u64 { println("has argv0"); } else { println("no args"); }
+    let a: Vec<str> = env::args()
+    if a.len() >= 1u64 { println("has argv0") } else { println("no args") }
 
     // current_dir succeeds in an ordinary process.
     match env::current_dir() {
-        Result::Ok(_)  -> { println("cwd ok"); }
-        Result::Err(e) -> { print("cwd err: "); println(e.message()); }
+        Result::Ok(_)  -> { println("cwd ok") }
+        Result::Err(e) -> { print("cwd err: "); println(e.message()) }
     }
 
     // exit diverges: "before exit" prints, the process ends with code 3, and the
     // unreachable line below never runs (the `!` return also satisfies main's i32).
-    println("before exit");
-    env::exit(3i32);
+    println("before exit")
+    env::exit(3i32)
 }

@@ -4,6 +4,6 @@
 
 @export
 fn main() -> i32 {
-    let mask: u8 = 0x100u8;
-    return 0;
+    let mask: u8 = 0x100u8
+    return 0
 }

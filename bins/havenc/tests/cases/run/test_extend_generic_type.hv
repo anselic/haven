@@ -10,7 +10,7 @@ struct Box<T> {
 
     // inherent, on a generic type: `self` is a `*Box<T>`, not a `*Box`.
     fn get(*self) -> T {
-        return self.value;
+        return self.value
     }
 }
 
@@ -18,25 +18,25 @@ struct Box<T> {
 // appears as an argument of `Box<...>` and names no type in scope.
 extend Box<T> {
     fn replace(*self, v: T) -> T {
-        let old: T = self.get();
-        self.value = v;
-        return old;
+        let old: T = self.get()
+        self.value = v
+        return old
     }
 }
 
 fn box_of<T>(v: T) -> Box<T> {
-    return Box::<T> { value: v };
+    return Box::<T> { value: v }
 }
 
 @export
 fn main() -> i32 {
-    let a: Box<i32> = box_of::<i32>(4);
+    let a: Box<i32> = box_of::<i32>(4)
     // two instances of `Box`, so two instances of each of its methods.
-    let b: Box<u64> = box_of::<u64>(100u64);
+    let b: Box<u64> = box_of::<u64>(100u64)
 
-    let old: i32 = a.replace(5);          // 4, and `a` now holds 5
-    println(old);
-    println(b.get());     // 100
+    let old: i32 = a.replace(5)          // 4, and `a` now holds 5
+    println(old)
+    println(b.get())     // 100
 
-    return old + a.get();                 // 4 + 5 = 9
+    return old + a.get()                 // 4 + 5 = 9
 }

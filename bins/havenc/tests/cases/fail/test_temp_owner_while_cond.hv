@@ -11,16 +11,16 @@ import std/alloc { alloc, dealloc }
 struct Buf { data: *i32 }
 
 extend Buf: Delete {
-    fn delete(*self) { dealloc::<i32>(self.data); }
+    fn delete(*self) { dealloc::<i32>(self.data) }
 }
 
 extend Buf {
-    fn make() -> Buf { return Buf { data: alloc::<i32>(1u64).unwrap() }; }
-    fn done(*self) -> bool { return true; }
+    fn make() -> Buf { return Buf { data: alloc::<i32>(1u64).unwrap() } }
+    fn done(*self) -> bool { return true }
 }
 
 @export
 fn main() -> i32 {
-    while Buf::make().done() { return 0; }
-    return 1;
+    while Buf::make().done() { return 0 }
+    return 1
 }

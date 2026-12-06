@@ -4,8 +4,8 @@ pub enum Turn { Quarter = 90, Half = 180 }
 
 pub fn degrees(t: Turn) -> i32 {
     match t {
-        Turn::Quarter -> { return 90; }
-        Turn::Half -> { return 180; }
+        Turn::Quarter -> { return 90 }
+        Turn::Half -> { return 180 }
     }
-    return 0;
+    return 0
 }

@@ -6,7 +6,7 @@
 
 @export
 fn main() -> i32 {
-    let x: i32 = 1;
-    print(f"{x + 1}".as_str());
-    return 0;
+    let x: i32 = 1
+    print(f"{x + 1}".as_str())
+    return 0
 }

@@ -4,6 +4,6 @@ enum Msg { Stop, Note(u8, f32) }
 
 @export
 fn main() -> i32 {
-    let m: Msg = Msg::Note(60u8);
-    return 0;
+    let m: Msg = Msg::Note(60u8)
+    return 0
 }

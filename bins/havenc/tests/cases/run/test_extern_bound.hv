@@ -7,14 +7,14 @@ extend f32: Real {}
 extend f64: Real {}
 
 @llvm_intrinsic_infer("llvm.fabs")
-extern magnitude<T: Real>(x: T) -> T with [];
+extern magnitude<T: Real>(x: T) -> T with []
 
 // through a generic caller: the bound holds on `T` itself
-fn twice_magnitude<T: Real>(x: T) -> T { return magnitude(magnitude(x)); }
+fn twice_magnitude<T: Real>(x: T) -> T { return magnitude(magnitude(x)) }
 
 @export
 fn main() -> i32 {
-    println(magnitude(-2.5f32));         // 2.5
-    println(twice_magnitude(-4.0f64));   // 4
-    return 0;
+    println(magnitude(-2.5f32))         // 2.5
+    println(twice_magnitude(-4.0f64))   // 4
+    return 0
 }

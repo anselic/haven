@@ -8,8 +8,8 @@ import std/alloc
 
 @export
 fn main() -> i32 {
-    let p: *void = alloc::rt_alloc(8u64);
-    return 0;
+    let p: *void = alloc::rt_alloc(8u64)
+    return 0
 }
 
 //@ error: 'rt_alloc' is not exported by module 'alloc'

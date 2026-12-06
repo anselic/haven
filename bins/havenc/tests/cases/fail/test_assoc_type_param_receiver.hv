@@ -3,11 +3,11 @@
 //
 //@ error: 'P::a' takes a receiver
 
-trait T { fn a(*self) -> str; }
+trait T { fn a(*self) -> str }
 struct S { n: i32 }
-extend S: T { fn a(*self) -> str { return "x"; } }
+extend S: T { fn a(*self) -> str { return "x" } }
 
-fn f<P: T>() -> str { return P::a(); }
+fn f<P: T>() -> str { return P::a() }
 
 @export
-fn main() -> i32 { return 0; }
+fn main() -> i32 { return 0 }

@@ -3,11 +3,11 @@
 //@ error: declares 2 generic parameters of its own
 
 extend [T] {
-    fn both<U, V>(self, u: U, v: V) -> U { return u; }
+    fn both<U, V>(self, u: U, v: V) -> U { return u }
 }
 
 @export
 fn main() -> i32 {
-    let xs: [i32] = [1, 2, 3];
-    return xs.both::<i32>(1, 2i64);
+    let xs: [i32] = [1, 2, 3]
+    return xs.both::<i32>(1, 2i64)
 }

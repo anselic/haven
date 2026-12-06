@@ -4,12 +4,12 @@
 
 fn pick(n: i32) -> i32 {
     if n < 0 {
-        return;
+        return
     }
-    return n;
+    return n
 }
 
 @export
 fn main() -> i32 {
-    return pick(1);
+    return pick(1)
 }

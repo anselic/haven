@@ -1,16 +1,16 @@
 //@ error: has effect clause `with []` but may allocate
 // An impl method that writes no clause inherits its trait's, so saying nothing
 // is not a way around it.
-trait Process { fn process(*self) with []; }
+trait Process { fn process(*self) with [] }
 
 struct Logger {}
 
 extend Logger: Process {
-    fn process(*self) { println("hi"); }
+    fn process(*self) { println("hi") }
 }
 
 fn main() -> i32 {
-    let l = Logger {};
-    l.process();
-    return 0;
+    let l = Logger {}
+    l.process()
+    return 0
 }

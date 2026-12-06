@@ -4,4 +4,4 @@
 import std/env { exit }
 
 @export
-fn main() without Alloc { exit(0); }
+fn main() without Alloc { exit(0) }

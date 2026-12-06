@@ -1,6 +1,6 @@
 // `.Variant` where the expected type is not an enum.
 //@ error: `.None` is an enum variant, but a value of type `i32` is expected here
 fn main() -> i32 {
-    let x: i32 = .None;
-    return x;
+    let x: i32 = .None
+    return x
 }

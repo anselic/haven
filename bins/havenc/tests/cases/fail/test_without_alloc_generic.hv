@@ -1,13 +1,13 @@
 //@ error: has effect clause `without Alloc` but may allocate
 // The source clause must survive specialization of a generic function.
 fn dirty<T>(x: T) -> T {
-    println(1);
-    return x;
+    println(1)
+    return x
 }
 
 fn wrapper<T>(x: T) -> T without Alloc {
-    return dirty::<T>(x);
+    return dirty::<T>(x)
 }
 
 @export
-fn main() -> i32 { return wrapper::<i32>(4); }
+fn main() -> i32 { return wrapper::<i32>(4) }

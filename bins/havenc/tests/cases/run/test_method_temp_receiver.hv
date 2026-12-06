@@ -13,60 +13,60 @@
 //@ exit: 0
 
 trait MyDisplay {
-    fn my_display(*self) -> str;
+    fn my_display(*self) -> str
 }
 
 extend i32: MyDisplay {
-    fn my_display(*self) -> str { return "int"; }
+    fn my_display(*self) -> str { return "int" }
 }
 
 extend f64: MyDisplay {
-    fn my_display(*self) -> str { return "float"; }
+    fn my_display(*self) -> str { return "float" }
 }
 
-const G: i32 = 9;
+const G: i32 = 9
 
 struct Point {
     x: i32,
     y: i32,
 
-    fn sum(*self) -> i32 { return self.x + self.y; }
+    fn sum(*self) -> i32 { return self.x + self.y }
     /// returns another temporary, to be the receiver of a further call.
-    fn doubled(*self) -> Point { return Point { x: self.x * 2, y: self.y * 2 }; }
-    fn bump(*self) -> void { self.x = self.x + 100; }
+    fn doubled(*self) -> Point { return Point { x: self.x * 2, y: self.y * 2 } }
+    fn bump(*self) -> void { self.x = self.x + 100 }
 }
 
-const GP: Point = Point { x: 1, y: 2 };
+const GP: Point = Point { x: 1, y: 2 }
 
-fn five() -> i32 { return 5; }
-fn origin() -> Point { return Point { x: 3, y: 4 }; }
+fn five() -> i32 { return 5 }
+fn origin() -> Point { return Point { x: 3, y: 4 } }
 
 @export
 fn main() -> i32 {
     // literal, operator result, call result, float literal
-    println(7.my_display());
-    println((1 + 2).my_display());
-    println(five().my_display());
-    println(2.5f64.my_display());
+    println(7.my_display())
+    println((1 + 2).my_display())
+    println(five().my_display())
+    println(2.5f64.my_display())
 
     // a global has storage of its own; its symbol is the address.
-    println(G.my_display());
+    println(G.my_display())
 
     // a struct temporary is produced in a slot already, so the receiver is that
     // slot rather than a fresh one.
-    println(origin().sum());
+    println(origin().sum())
     // ...including when the receiver is itself a method call's result.
-    println(origin().doubled().sum());
+    println(origin().doubled().sum())
     // a field of a temporary is a place: it lives in the temporary's slot.
-    println(origin().x.my_display());
+    println(origin().x.my_display())
 
     // a global is a *constant*, so it is copied rather than borrowed in place.
     // `*self` says nothing about whether a method writes, and every global is
     // emitted read-only, so borrowing one directly would make `bump()` undefined
     // behaviour. Mutating the copy is well defined - and the constant it was
     // copied from is still 1 afterwards, which is what this pins down.
-    GP.bump();
-    println(GP.x);
+    GP.bump()
+    println(GP.x)
 
-    return 0;
+    return 0
 }

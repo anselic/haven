@@ -2,6 +2,6 @@
 //@ error: `y` is not a parameter of this extern
 
 @llvm_intrinsic_infer("llvm.sqrt", y)
-extern vsqrt(x: f32) -> f32 with [];
+extern vsqrt(x: f32) -> f32 with []
 
-fn main() -> i32 { return 0; }
+fn main() -> i32 { return 0 }

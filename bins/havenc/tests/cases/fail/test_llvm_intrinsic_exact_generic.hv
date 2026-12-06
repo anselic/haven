@@ -3,6 +3,6 @@
 //@ error: `@llvm_intrinsic_exact` cannot be written on a generic extern
 
 @llvm_intrinsic_exact("llvm.sqrt.f32")
-extern vsqrt<T>(x: T) -> T with [];
+extern vsqrt<T>(x: T) -> T with []
 
-fn main() -> i32 { return 0; }
+fn main() -> i32 { return 0 }

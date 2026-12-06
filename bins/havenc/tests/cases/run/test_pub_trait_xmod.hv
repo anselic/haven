@@ -7,19 +7,19 @@ import helpers/greet { Greet }
 struct Hi {
     n: i32,
 
-    fn make(n: i32) -> Hi { return Hi { n: n }; }
+    fn make(n: i32) -> Hi { return Hi { n: n } }
 }
 
 extend Hi: Greet {
-    fn greet(*self) -> i32 { return self.n * 3; }
+    fn greet(*self) -> i32 { return self.n * 3 }
 }
 
 fn call_it<T: Greet>(g: *T) -> i32 {
-    return g.greet();
+    return g.greet()
 }
 
 @export
 fn main() -> i32 {
-    let h: Hi = Hi::make(4);
-    return call_it::<Hi>(&h);
+    let h: Hi = Hi::make(4)
+    return call_it::<Hi>(&h)
 }

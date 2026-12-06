@@ -23,29 +23,29 @@ struct Handle { id: i32 }
 
 extend Handle {
     fn open(id: i32) -> Self {
-        println(f"  open #{id}");
-        return Self { id };
+        println(f"  open #{id}")
+        return Self { id }
     }
 }
 
 extend Handle: Delete {
     fn delete(*self) {
-        let id = self.id;
-        println(f"  close #{id}");
+        let id = self.id
+        println(f"  close #{id}")
     }
 }
 
 /// Borrowing: `h` is a pointer, so the caller keeps ownership.
-fn peek(h: *Handle) -> i32 = h.id;
+fn peek(h: *Handle) -> i32 = h.id
 
 /// Taking by value moves the handle in; it is closed when this returns.
 fn consume(h: Handle) {
-    let id = h.id;
-    println(f"  consume #{id}");
+    let id = h.id
+    println(f"  consume #{id}")
 }
 
 /// Returning by value moves ownership out to the caller.
-fn make_pair() -> (Handle, Handle) = (Handle::open(10), Handle::open(11));
+fn make_pair() -> (Handle, Handle) = (Handle::open(10), Handle::open(11))
 
 /// A struct of owners with no `Delete` of its own. The compiler generates the
 /// cleanup: `input` and `output` are closed, and `name`'s buffer is freed.
@@ -54,72 +54,72 @@ struct Route { name: String, input: Handle, output: Handle }
 /// Moving a payload out of an `Option` consumes the `Option`.
 fn first_free(slots: Option<Handle>) -> Handle {
     match slots {
-        .Some(h) -> { return h; }
-        .None    -> { return Handle::open(99); }
+        .Some(h) -> { return h }
+        .None    -> { return Handle::open(99) }
     }
 }
 
 fn scopes() {
-    println("scopes:");
-    let a = Handle::open(1);
-    let i = 0;
+    println("scopes:")
+    let a = Handle::open(1)
+    let i = 0
     while i < 2 {
-        let b = Handle::open(2 + i);    // a fresh handle on each pass...
-        i += 1;
+        let b = Handle::open(2 + i)    // a fresh handle on each pass...
+        i += 1
     }                                   // ...closed at the end of that pass
-    println("  leaving scopes()");
+    println("  leaving scopes()")
 }                                       // #1 closes here
 
 fn moves() {
-    println("moves:");
-    let a = Handle::open(4);
-    let b = a;                          // moved: `a` is dead, nothing closes yet
-    let id = peek(&b);                  // lent, still owned by `b`
-    println(f"  b holds #{id}");
-    consume(b);                         // moved into `consume`, closed there
-    println("  after consume");
+    println("moves:")
+    let a = Handle::open(4)
+    let b = a                          // moved: `a` is dead, nothing closes yet
+    let id = peek(&b)                  // lent, still owned by `b`
+    println(f"  b holds #{id}")
+    consume(b)                         // moved into `consume`, closed there
+    println("  after consume")
 }
 
 fn aggregates() {
-    println("aggregates:");
-    let pair = make_pair();
+    println("aggregates:")
+    let pair = make_pair()
     let route = Route {
         name: String::from_str("main out"),
         input: Handle::open(5),
         output: Handle::open(6),
-    };
-    let first = pair.0.id;
-    println(f"  pair starts at #{first}");
-    println(f"  route {route.name}".as_str());
+    }
+    let first = pair.0.id
+    println(f"  pair starts at #{first}")
+    println(f"  route {route.name}".as_str())
 }                                       // route's handles and pair's both close
 
 fn containers() {
-    println("containers:");
-    let v = Vec::<Handle>::new();
-    v.push(Handle::open(7));
-    v.push(Handle::open(8));
-    let maybe: Option<Handle> = .Some(Handle::open(9));
-    let h = first_free(maybe);          // #9 moved out; `maybe` is spent
-    let n = v.len();
-    println(f"  vec holds {n}, took #9 out of the option");
+    println("containers:")
+    let v = Vec::<Handle>::new()
+    v.push(Handle::open(7))
+    v.push(Handle::open(8))
+    let maybe: Option<Handle> = .Some(Handle::open(9))
+    let h = first_free(maybe)          // #9 moved out; `maybe` is spent
+    let n = v.len()
+    println(f"  vec holds {n}, took #9 out of the option")
 }                                       // #9, then the Vec closes #7 and #8
 
 fn clones() {
-    println("clones:");
-    let a = String::from_str("kick");
-    let b = a.clone();                  // a second buffer; `a` stays usable
-    b.push_str(" (copy)");
-    println(a.as_str());
-    println(b.as_str());
+    println("clones:")
+    let a = String::from_str("kick")
+    let b = a.clone()                  // a second buffer; `a` stays usable
+    b.push_str(" (copy)")
+    println(a.as_str())
+    println(b.as_str())
 }                                       // both buffers freed, once each
 
 fn main() -> i32 {
-    scopes();
-    moves();
-    aggregates();
-    containers();
-    clones();
-    return 0;
+    scopes()
+    moves()
+    aggregates()
+    containers()
+    clones()
+    return 0
 }
 
 // The two mistakes the compiler catches. Each is rejected at compile time

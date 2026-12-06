@@ -1,13 +1,13 @@
 //@ exit: any
 @export
 fn main() {
-    let i: i32 = 0;
+    let i: i32 = 0
     while true {
-        println(i);
+        println(i)
 
-        i = i + 1;
+        i = i + 1
         if i >= 10 {
-            break;
+            break
         } else {}
     }
 }

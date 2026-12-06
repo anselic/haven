@@ -1,0 +1,10 @@
+// A line starting with `-b` (no space after `-`) is a new statement, not a
+// continuation, so it is a value nobody uses - which is an error.
+//@ error: if this line continues the one above
+fn main() -> i32 {
+    let a = 5
+    let b = 2
+    let c = a
+        -b
+    return c
+}

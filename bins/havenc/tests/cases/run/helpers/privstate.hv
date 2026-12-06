@@ -7,9 +7,9 @@
 enum State { Idle, Busy }
 
 pub fn busy_code() -> i32 {
-    let s: State = State::Busy;
+    let s: State = State::Busy
     match s {
-        State::Idle -> { return 0; }
-        State::Busy -> { return 5; }
+        State::Idle -> { return 0 }
+        State::Busy -> { return 5 }
     }
 }

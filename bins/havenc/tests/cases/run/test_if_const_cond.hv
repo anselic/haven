@@ -12,35 +12,35 @@
 // skip the rhs).
 
 fn foo() -> bool {
-    println("foo");
-    return true;
+    println("foo")
+    return true
 }
 
 @export
 fn main() -> i32 {
     if true {
-        println("then");
+        println("then")
     }
 
     if false {
-        println("unreachable");
+        println("unreachable")
     } else {
-        println("else");
+        println("else")
     }
 
     // nested, so the inner branch lowers inside an already-branched block
     if true {
         if false {
-            println("unreachable");
+            println("unreachable")
         } else {
-            println("nested else");
+            println("nested else")
         }
     }
 
     // constant lhs, rhs still evaluated
     if true && foo() {
-        println("and");
+        println("and")
     }
 
-    return 0;
+    return 0
 }

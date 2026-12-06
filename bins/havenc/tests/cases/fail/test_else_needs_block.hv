@@ -1,6 +1,6 @@
 // with no parentheses around the condition, a branch must be a block.
 //@ error: `else` must be followed by a block
 fn f(x: i32) -> i32 {
-    if x > 0 { return 1; } else return 0;
+    if x > 0 { return 1 } else return 0
 }
 fn main() -> i32 = f(1)

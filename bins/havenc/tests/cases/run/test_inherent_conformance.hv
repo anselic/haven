@@ -8,25 +8,25 @@
 // this half, "the check accepts a real match" and "the check accepts anything"
 // look the same.
 
-trait Step { fn step(*self, x: f32) -> f32; }
+trait Step { fn step(*self, x: f32) -> f32 }
 
 struct Gain { k: f32 }
 extend Gain {
-    fn step(*self, x: f32) -> f32 { return x * self.k; }
+    fn step(*self, x: f32) -> f32 { return x * self.k }
 }
 extend Gain: Step {}
 
 struct Offset { b: f32 }
 extend Offset {
-    fn step(*self, x: f32) -> f32 { return x + self.b; }
+    fn step(*self, x: f32) -> f32 { return x + self.b }
 }
 extend Offset: Step {}
 
-fn drive<B: Step>(b: B, x: f32) -> f32 { return b.step(x); }
+fn drive<B: Step>(b: B, x: f32) -> f32 { return b.step(x) }
 
 @export
 fn main() -> i32 {
-    println(drive(Gain { k: 3.0f32 }, 2.0f32));    // 6.0
-    println(drive(Offset { b: 1.5f32 }, 2.0f32));  // 3.5
-    return 0;
+    println(drive(Gain { k: 3.0f32 }, 2.0f32))    // 6.0
+    println(drive(Offset { b: 1.5f32 }, 2.0f32))  // 3.5
+    return 0
 }

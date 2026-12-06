@@ -16,30 +16,30 @@ struct Scale<T> { k: T }
 struct Pair<A, B> { a: A, b: B }
 enum Tag<T> { Some(T), None }
 
-trait Mono { fn tick(*self, x: f32) -> f32; }
+trait Mono { fn tick(*self, x: f32) -> f32 }
 
 extend Scale<f32>: Mono {
-    fn tick(*self, x: f32) -> f32 { return x * (*self).k; }
+    fn tick(*self, x: f32) -> f32 { return x * (*self).k }
 }
 
 extend Scale<f32> {
     // an associated function is reached by naming the *template*: the impl
     // declares no parameters, so there is nothing for a turbofish to bind.
-    fn unit() -> Scale<f32> { return Scale::<f32> { k: 1.0f32 }; }
+    fn unit() -> Scale<f32> { return Scale::<f32> { k: 1.0f32 } }
 }
 
 // more than one argument, so the unification that recovers them is doing real
 // work rather than degenerating to a single-slot comparison.
 extend Pair<f32, i32> {
-    fn second(*self) -> i32 { return (*self).b; }
+    fn second(*self) -> i32 { return (*self).b }
 }
 
 // enums instantiate through the same path as structs.
 extend Tag<i32> {
     fn or_zero(*self) -> i32 {
         match *self {
-            Tag::Some(v) -> { return v; }
-            Tag::None -> { return 0; }
+            Tag::Some(v) -> { return v }
+            Tag::None -> { return 0 }
         }
     }
 }
@@ -48,27 +48,27 @@ extend Tag<i32> {
 // once: this one is a template mono specializes, the ones above are not.
 struct Cell<T> { v: T }
 extend Cell<T> {
-    fn get(*self) -> T { return (*self).v; }
+    fn get(*self) -> T { return (*self).v }
 }
 
 @export
 fn main() -> i32 {
-    let s: Scale<f32> = Scale::<f32> { k: 3.0f32 };
-    println(s.tick(2.0f32));                    // 6
+    let s: Scale<f32> = Scale::<f32> { k: 3.0f32 }
+    println(s.tick(2.0f32))                    // 6
 
-    let u: Scale<f32> = Scale::unit();
-    println(u.tick(5.0f32));                    // 5
+    let u: Scale<f32> = Scale::unit()
+    println(u.tick(5.0f32))                    // 5
 
-    let p: Pair<f32, i32> = Pair::<f32, i32> { a: 1.0f32, b: 7 };
-    println(p.second());                        // 7
+    let p: Pair<f32, i32> = Pair::<f32, i32> { a: 1.0f32, b: 7 }
+    println(p.second())                        // 7
 
-    let t: Tag<i32> = Tag::Some::<i32>(9);
-    println(t.or_zero());                       // 9
+    let t: Tag<i32> = Tag::Some::<i32>(9)
+    println(t.or_zero())                       // 9
 
-    let n: Tag<i32> = Tag::None::<i32>();
-    println(n.or_zero());                       // 0
+    let n: Tag<i32> = Tag::None::<i32>()
+    println(n.or_zero())                       // 0
 
-    let c: Cell<i32> = Cell::<i32> { v: 4 };
-    println(c.get());                           // 4
-    return 0;
+    let c: Cell<i32> = Cell::<i32> { v: 4 }
+    println(c.get())                           // 4
+    return 0
 }

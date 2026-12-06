@@ -4,9 +4,9 @@ enum Option<T> { None, Some(T) }
 
 fn f(o: Option<i32>) -> i32 {
     match o {
-        Option::Some(v) -> { return v; }
+        Option::Some(v) -> { return v }
     }
 }
 
 @export
-fn main() -> i32 { return 0; }
+fn main() -> i32 { return 0 }

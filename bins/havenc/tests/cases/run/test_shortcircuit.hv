@@ -1,20 +1,20 @@
 //@ exit: any
 fn foo() -> i32 {
-    println(42);
-    return 42;
+    println(42)
+    return 42
 }
 
 @export
 fn main() {
     if true || foo() == 42 {
-        println(1);
+        println(1)
     } else {
-        println(0);
+        println(0)
     }
 
     if false && foo() == 42 {
-        println(1);
+        println(1)
     } else {
-        println(0);
+        println(0)
     }
 }

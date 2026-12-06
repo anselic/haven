@@ -13,16 +13,16 @@ struct Buf {
     tag: i32,
 
     fn make(n: i32) -> Buf {
-        let p: *i32 = alloc::<i32>(1u64).unwrap();
-        *p = n;
-        return Buf { data: p, tag: n };
+        let p: *i32 = alloc::<i32>(1u64).unwrap()
+        *p = n
+        return Buf { data: p, tag: n }
     }
 }
 
 extend Buf: Delete {
     fn delete(*self) {
-        print("  delete "); println(self.tag);
-        dealloc::<i32>(self.data);
+        print("  delete "); println(self.tag)
+        dealloc::<i32>(self.data)
     }
 }
 
@@ -35,59 +35,59 @@ struct Pair {
 
 // a by-value owner is moved into the call, so the callee destroys it.
 fn consume(b: Buf) -> i32 {
-    print("  consume "); println(b.tag);
-    return b.tag;
+    print("  consume "); println(b.tag)
+    return b.tag
 }
 
 // a pointer is a borrow: nothing is transferred and nothing is destroyed.
-fn peek(b: *Buf) -> i32 { return b.tag; }
+fn peek(b: *Buf) -> i32 { return b.tag }
 
 // the returned value reads the owned parameter, so it has to be computed
 // before that parameter is destroyed.
-fn weigh(b: Buf) -> i32 { return *b.data + b.tag; }
+fn weigh(b: Buf) -> i32 { return *b.data + b.tag }
 
 // moved out by the `return`, so this function destroys nothing.
-fn relabel(b: Buf) -> Buf { return b; }
+fn relabel(b: Buf) -> Buf { return b }
 
 fn make_pair(n: i32) -> Pair {
-    return Pair { left: Buf::make(n), n: n };
+    return Pair { left: Buf::make(n), n: n }
 }
 
 @export
 fn main() -> i32 {
-    let one: i32 = 1;
+    let one: i32 = 1
 
-    print("scope\n");
+    print("scope\n")
     if one > 0 {
-        let a: Buf = Buf::make(1);
-        print("  peek "); println(peek(&a));
+        let a: Buf = Buf::make(1)
+        print("  peek "); println(peek(&a))
     } // 1 dies here, at the end of the block that owns it
 
-    print("move\n");
-    let b: Buf = Buf::make(2);
-    let c: Buf = b;              // moved: `b` is dead, only `c` is destroyed
-    print("  peek "); println(peek(&c));
+    print("move\n")
+    let b: Buf = Buf::make(2)
+    let c: Buf = b              // moved: `b` is dead, only `c` is destroyed
+    print("  peek "); println(peek(&c))
 
-    print("consume\n");
-    let d: Buf = Buf::make(3);
-    consume(d);                  // moved into the callee, which destroys it
+    print("consume\n")
+    let d: Buf = Buf::make(3)
+    consume(d)                  // moved into the callee, which destroys it
 
-    print("reassign\n");
-    let e: Buf = Buf::make(4);
-    e = Buf::make(5);            // 4 is destroyed before 5 replaces it
+    print("reassign\n")
+    let e: Buf = Buf::make(4)
+    e = Buf::make(5)            // 4 is destroyed before 5 replaces it
 
-    print("field\n");
-    let p: Pair = make_pair(6);
-    print("  pair "); println(p.n);
+    print("field\n")
+    let p: Pair = make_pair(6)
+    print("  pair "); println(p.n)
 
-    print("weigh\n");
-    let w: i32 = weigh(Buf::make(7)); print("  = "); println(w);
+    print("weigh\n")
+    let w: i32 = weigh(Buf::make(7)); print("  = "); println(w)
 
-    print("relabel\n");
-    let m: Buf = relabel(Buf::make(8));
-    print("  = "); println(m.tag);
+    print("relabel\n")
+    let m: Buf = relabel(Buf::make(8))
+    print("  = "); println(m.tag)
 
-    print("end\n");
+    print("end\n")
     // everything still live is destroyed here, latest declaration first
-    return 0;
+    return 0
 }

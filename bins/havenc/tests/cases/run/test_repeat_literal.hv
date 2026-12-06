@@ -21,60 +21,60 @@ import std/simd { simd_fill }
 struct P { x: f32, y: f32 }
 
 fn sum(xs: [i32], n: u64) -> i32 {
-    let t: i32 = 0; let i: u64 = 0u64;
-    while i < n { t = t + xs[i]; i = i + 1u64; }
-    return t;
+    let t: i32 = 0; let i: u64 = 0u64
+    while i < n { t = t + xs[i]; i = i + 1u64 }
+    return t
 }
 
 // N forwarded from the enclosing fn's const param into the literal
-fn zeros<const N: u64>() -> [f32; N] { return [0.0f32; N]; }
+fn zeros<const N: u64>() -> [f32; N] { return [0.0f32; N] }
 
-fn count_calls() -> i32 { println("called"); return 7; }
+fn count_calls() -> i32 { println("called"); return 7 }
 
 @export
 fn main() -> i32 {
-    let a: [i32; 8] = [3; 8];
-    println(a[0]); println(a[7]);
+    let a: [i32; 8] = [3; 8]
+    println(a[0]); println(a[7])
 
     // width taken from the annotation, not from the literal's default
-    let b: [i64; 4] = [1; 4];
-    println(b[3]);
+    let b: [i64; 4] = [1; 4]
+    println(b[3])
 
     // an arbitrary runtime expression, not just a constant
-    let v: i32 = 42;
-    let c: [i32; 3] = [v * 2; 3];
-    println(c[2]);
+    let v: i32 = 42
+    let c: [i32; 3] = [v * 2; 3]
+    println(c[2])
 
     // an aggregate element: each slot gets its own copy of the inline storage
-    let d: [P; 3] = [P { x: 1.5, y: 2.5 }; 3];
-    println(d[0u64].x); println(d[2u64].y);
+    let d: [P; 3] = [P { x: 1.5, y: 2.5 }; 3]
+    println(d[0u64].x); println(d[2u64].y)
 
     // const generic count, forwarded through a generic fn
-    let z: [f32; 16] = zeros::<16>();
-    println(z[0]); println(z[15]);
+    let z: [f32; 16] = zeros::<16>()
+    println(z[0]); println(z[15])
 
     // evaluated exactly once - one "called" line, then the value in every slot
-    let e: [i32; 4] = [count_calls(); 4];
-    println(e[0]); println(e[3]);
+    let e: [i32; 4] = [count_calls(); 4]
+    println(e[0]); println(e[3])
 
     // a size worth having the feature for
-    let big: [f32; 512] = [0.25f32; 512];
-    println(big[0]); println(big[511]);
+    let big: [f32; 512] = [0.25f32; 512]
+    println(big[0]); println(big[511])
 
     // in a slice position the literal coerces to a fat pointer, exactly as the
     // comma-separated form does - so it reaches anything taking a `[T]`,
     // `std/simd`'s buffer procs included.
-    let sl: [i32] = [7; 4];
-    println(sum(sl, 4u64));            // 28
-    println(sum([3; 5], 5u64));        // 15, passed straight as an argument
-    let fs: [f32] = [1.5f32; 8];
-    simd_fill::<f32, 4>(fs, 2.0f32, 8u64);
-    println(fs[0]); println(fs[7]);
+    let sl: [i32] = [7; 4]
+    println(sum(sl, 4u64))            // 28
+    println(sum([3; 5], 5u64))        // 15, passed straight as an argument
+    let fs: [f32] = [1.5f32; 8]
+    simd_fill::<f32, 4>(fs, 2.0f32, 8u64)
+    println(fs[0]); println(fs[7])
 
     // N == 1 is an ordinary move, so it is legal even for an owning element
-    let s: String = String::from_str("owned");
-    let one: [String; 1] = [s; 1];
-    print("one="); println(one[0u64].as_str());
+    let s: String = String::from_str("owned")
+    let one: [String; 1] = [s; 1]
+    print("one="); println(one[0u64].as_str())
 
-    return 0;
+    return 0
 }

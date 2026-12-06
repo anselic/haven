@@ -4,32 +4,32 @@ struct Stereo {
 }
 
 fn bump(s: Stereo) -> f32 {
-    s.l = s.l + 1.0f32;
-    return s.l + s.r;
+    s.l = s.l + 1.0f32
+    return s.l + s.r
 }
 
 // takes a pointer, mutate s
 fn bump_ref(s: *Stereo) {
-    s.l = s.l + 1.0f32;
+    s.l = s.l + 1.0f32
 }
 
 @export
 fn main() -> i32 {
-    let x: Stereo = Stereo { l: 1.0f32, r: 0.25f32 };
+    let x: Stereo = Stereo { l: 1.0f32, r: 0.25f32 }
 
     // pass-by-value: x.l must stay 1.0 after the call
-    let y: f32 = bump(x);
-    println(y);   // expect 2.25
-    println(x.l); // expect 1.0
+    let y: f32 = bump(x)
+    println(y)   // expect 2.25
+    println(x.l) // expect 1.0
 
     // copy-on-assign: z is independent of x
-    let z: Stereo = x;
-    z.l = 9.0f32;
-    println(x.l); // expect 1.0
+    let z: Stereo = x
+    z.l = 9.0f32
+    println(x.l) // expect 1.0
 
     // pass-by-reference: bump_ref mutates the caller's struct
-    bump_ref(&x);
-    println(x.l); // expect 2.0
+    bump_ref(&x)
+    println(x.l) // expect 2.0
 
-    return 0;
+    return 0
 }

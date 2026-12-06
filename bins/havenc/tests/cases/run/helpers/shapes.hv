@@ -10,19 +10,19 @@ pub enum Kind { Small, Large }
 extend Kind {
     pub fn rank(*self) -> i32 {
         match *self {
-            Kind::Small -> { return 1; }
-            Kind::Large -> { return 9; }
+            Kind::Small -> { return 1 }
+            Kind::Large -> { return 9 }
         }
-        return 0;
+        return 0
     }
 }
 
 extend Kind: Ranked {
-    fn ranked(*self) -> i32 { return self.rank() * 2; }
+    fn ranked(*self) -> i32 { return self.rank() * 2 }
 }
 
 pub trait Ranked {
-    fn ranked(*self) -> i32;
+    fn ranked(*self) -> i32
 }
 
 // A struct with an associated function, reached cross-module as `Geo::make`.
@@ -30,6 +30,6 @@ pub struct Geo {
     w: i32,
     h: i32,
 
-    pub fn make(w: i32, h: i32) -> Geo { return Geo { w: w, h: h }; }
-    pub fn area(*self) -> i32 { return self.w * self.h; }
+    pub fn make(w: i32, h: i32) -> Geo { return Geo { w: w, h: h } }
+    pub fn area(*self) -> i32 { return self.w * self.h }
 }

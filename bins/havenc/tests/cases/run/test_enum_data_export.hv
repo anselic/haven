@@ -15,14 +15,14 @@ enum Ptrish { A(*i32) }
 @export
 fn take(m: Msg) -> i32 {
     match m {
-        Msg::Note(a, b) -> { return numerical_cast::<i32>(a) + numerical_cast::<i32>(b); }
-        Msg::Stop -> { return -1; }
+        Msg::Note(a, b) -> { return numerical_cast::<i32>(a) + numerical_cast::<i32>(b) }
+        Msg::Stop -> { return -1 }
     }
 }
 
 @export
 fn make(v: u8, f: f32) -> Msg {
-    return Msg::Note(v, f);
+    return Msg::Note(v, f)
 }
 
 @export
@@ -30,13 +30,13 @@ fn main() -> i32 {
     // sizeof::<Ptrish>(): tag (i32, 4/4) padded up to the pointer's 8-byte
     // alignment, then the 8-byte pointer payload - 16, not the 12 a naive
     // `[8 x i8]` byte-blob placement would give.
-    println(sizeof::<Ptrish>()); // 16
+    println(sizeof::<Ptrish>()) // 16
 
-    println(take(Msg::Stop));          // -1
-    println(take(Msg::Note(5u8, 6.0f32))); // 11
+    println(take(Msg::Stop))          // -1
+    println(take(Msg::Note(5u8, 6.0f32))) // 11
 
-    let m: Msg = make(7u8, 8.0f32);
-    println(take(m));                  // 15
+    let m: Msg = make(7u8, 8.0f32)
+    println(take(m))                  // 15
 
-    return 0;
+    return 0
 }

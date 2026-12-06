@@ -14,7 +14,7 @@
 
 @export
 fn main() -> i32 {
-    let s: String = String::from_str("hi");
-    let a: [String; 3] = [s; 3];
-    return numerical_cast::<i32>(a[0u64].len());
+    let s: String = String::from_str("hi")
+    let a: [String; 3] = [s; 3]
+    return numerical_cast::<i32>(a[0u64].len())
 }

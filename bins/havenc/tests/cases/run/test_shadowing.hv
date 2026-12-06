@@ -6,52 +6,52 @@
 
 // a local shadowing a parameter must not disturb the parameter's slot.
 fn shadow_param(a: i32) -> i32 {
-    print("param a=");
-    println(a);        // 7
-    print("\n");
+    print("param a=")
+    println(a)        // 7
+    print("\n")
     if a > 0 {
-        let a: i32 = 100; // shadows the param
-        print("inner a=");
-        println(a);     // 100
-        print("\n");
+        let a: i32 = 100 // shadows the param
+        print("inner a=")
+        println(a)     // 100
+        print("\n")
     }
-    print("after a=");
-    println(a);         // 7 - param slot untouched
-    print("\n");
-    return a;
+    print("after a=")
+    println(a)         // 7 - param slot untouched
+    print("\n")
+    return a
 }
 
 @export
 fn main() -> i32 {
     // 1) nested same-type shadow: inner write must not clobber the outer.
-    let x: i32 = 1;
+    let x: i32 = 1
     if 1 == 1 {
-        let x: i32 = 99;
-        print("inner x=");
-        println(x);     // 99
-        print("\n");
+        let x: i32 = 99
+        print("inner x=")
+        println(x)     // 99
+        print("\n")
     }
-    print("outer x=");
-    println(x);         // 1
-    print("\n");
+    print("outer x=")
+    println(x)         // 1
+    print("\n")
 
     // 2) sibling-scope shadows with DIFFERENT types. Each `y` gets its own slot;
     //    previously these shared one alloca and produced invalid IR.
     if 1 == 1 {
-        let y: i32 = 5;
-        print("y i32=");
-        println(y);     // 5
-        print("\n");
+        let y: i32 = 5
+        print("y i32=")
+        println(y)     // 5
+        print("\n")
     }
     if 1 == 1 {
-        let y: f32 = 2.5f32;
-        print("y f32=");
-        println(y);   // 2.500000
-        print("\n");
+        let y: f32 = 2.5f32
+        print("y f32=")
+        println(y)   // 2.500000
+        print("\n")
     }
 
     // 3) local shadowing a param.
-    shadow_param(7);
+    shadow_param(7)
 
-    return 0;
+    return 0
 }

@@ -18,37 +18,37 @@ struct Res<T> { k: T }
 struct Holder<T> { item: T, tag: i32 }
 
 extend Res<i32>: Delete {
-    fn delete(*self) { print("delete Res "); println((*self).k); }
+    fn delete(*self) { print("delete Res "); println((*self).k) }
 }
 
 extend Holder<T>: Delete where T: Delete {
-    fn delete(*self) { println("delete Holder"); }
+    fn delete(*self) { println("delete Holder") }
 }
 
 fn consume(r: Res<i32>) {
-    println("consumed");
+    println("consumed")
 }
 
 @export
 fn main() -> i32 {
-    let a: Res<i32> = Res::<i32> { k: 1 };
-    println("made a");
+    let a: Res<i32> = Res::<i32> { k: 1 }
+    println("made a")
 
     // the instance owns something, so this is a move: `a` is dead afterwards
     // and its `delete` runs at the end of `consume`, not at the end of main.
-    consume(a);
+    consume(a)
 
     // no destructor for this one, so it is still `Copy` and this is not a move.
-    let plain: Holder<i32> = Holder::<i32> { item: 7, tag: 3 };
-    let copied: Holder<i32> = plain;
-    println(copied.tag);
+    let plain: Holder<i32> = Holder::<i32> { item: 7, tag: 3 }
+    let copied: Holder<i32> = plain
+    println(copied.tag)
 
     // the conditional impl does cover this one, because the bound `T: Delete`
     // is satisfied by the concrete impl above.
-    let held: Holder<Res<i32>> = Holder::<Res<i32>> { item: Res::<i32> { k: 9 }, tag: 4 };
-    println(held.tag);
+    let held: Holder<Res<i32>> = Holder::<Res<i32>> { item: Res::<i32> { k: 9 }, tag: 4 }
+    println(held.tag)
 
-    let b: Res<i32> = Res::<i32> { k: 2 };
-    println("made b");
-    return 0;
+    let b: Res<i32> = Res::<i32> { k: 2 }
+    println("made b")
+    return 0
 }

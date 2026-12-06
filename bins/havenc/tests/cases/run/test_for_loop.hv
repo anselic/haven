@@ -8,12 +8,12 @@ import std/option { Option }
 struct RangeIter { cur: i32, end: i32 }
 
 extend RangeIter: Iterator {
-    type Item = i32;
+    type Item = i32
     fn next(*self) -> Option<i32> {
-        if self.cur >= self.end { return Option::None::<i32>(); } else {}
-        let v: i32 = self.cur;
-        self.cur = self.cur + 1;
-        return Option::Some::<i32>(v);
+        if self.cur >= self.end { return Option::None::<i32>() } else {}
+        let v: i32 = self.cur
+        self.cur = self.cur + 1
+        return Option::Some::<i32>(v)
     }
 }
 
@@ -22,20 +22,20 @@ struct Holder { it: RangeIter }
 @export
 fn main() -> i32 {
     // variable iterand
-    let it: RangeIter = RangeIter { cur: 0, end: 5 };
-    let sum: i32 = 0;
+    let it: RangeIter = RangeIter { cur: 0, end: 5 }
+    let sum: i32 = 0
     for x in it {
-        sum = sum + x;
+        sum = sum + x
     }
-    println(sum);   // 0+1+2+3+4 = 10
+    println(sum)   // 0+1+2+3+4 = 10
 
     // field-access iterand
-    let h: Holder = Holder { it: RangeIter { cur: 0, end: 4 } };
-    let s2: i32 = 0;
+    let h: Holder = Holder { it: RangeIter { cur: 0, end: 4 } }
+    let s2: i32 = 0
     for y in h.it {
-        s2 = s2 + y;
+        s2 = s2 + y
     }
-    println(s2);    // 0+1+2+3 = 6
+    println(s2)    // 0+1+2+3 = 6
 
-    return 0;
+    return 0
 }

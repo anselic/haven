@@ -6,46 +6,46 @@ struct Vec2 { x: f32, y: f32 }
 
 // same generic instantiated at multiple types
 fn id<T>(x: T) -> T {
-    let y: T = x;
-    return y;
+    let y: T = x
+    return y
 }
 
 // generic calling another generic, forwarding its own type param (transitivity)
 fn twice<T>(x: T) -> T {
-    return id::<T>(x);
+    return id::<T>(x)
 }
 
 // type param behind a pointer
 fn deref<T>(p: *T) -> T {
-    return *p;
+    return *p
 }
 
 // struct type argument (exercises struct-return / sret through a generic)
 fn pick<T>(a: T, b: T) -> T {
-    return a;
+    return a
 }
 
 // this generic is never called: it must be dropped entirely, not emitted
-fn unused<T>(x: T) -> T { return x; }
+fn unused<T>(x: T) -> T { return x }
 
 @export
 fn main() -> i32 {
-    let a: i32 = id::<i32>(7);
-    let b: f32 = id::<f32>(1.5f32);
-    let c: i32 = twice::<i32>(a);
+    let a: i32 = id::<i32>(7)
+    let b: f32 = id::<f32>(1.5f32)
+    let c: i32 = twice::<i32>(a)
 
-    let n: i32 = 99;
-    let d: i32 = deref::<i32>(&n);
+    let n: i32 = 99
+    let d: i32 = deref::<i32>(&n)
 
-    let v: Vec2 = Vec2 { x: 1.0f32, y: 2.0f32 };
-    let w: Vec2 = pick::<Vec2>(v, v);
+    let v: Vec2 = Vec2 { x: 1.0f32, y: 2.0f32 }
+    let w: Vec2 = pick::<Vec2>(v, v)
 
-    println(a);          // 7
-    println(b);        // 1.5
-    println(c);          // 7
-    println(d);          // 99
-    println(w.x);      // 1.0
-    println(pick::<i32>(3, 4)); // 3
+    println(a)          // 7
+    println(b)        // 1.5
+    println(c)          // 7
+    println(d)          // 99
+    println(w.x)      // 1.0
+    println(pick::<i32>(3, 4)) // 3
 
-    return 0;
+    return 0
 }

@@ -4,33 +4,33 @@
 // dispatches to its own impl.
 
 trait Meta {
-    fn tag() -> str;
-    fn scale(x: i32) -> i32;
-    fn make() -> Self;
-    fn val(*self) -> i32;
+    fn tag() -> str
+    fn scale(x: i32) -> i32
+    fn make() -> Self
+    fn val(*self) -> i32
 }
 struct A { n: i32 }
 extend A: Meta {
-    fn tag() -> str { return "A"; }
-    fn scale(x: i32) -> i32 { return x + 1; }
-    fn make() -> A { return A { n: 10 }; }
-    fn val(*self) -> i32 { return self.n; }
+    fn tag() -> str { return "A" }
+    fn scale(x: i32) -> i32 { return x + 1 }
+    fn make() -> A { return A { n: 10 } }
+    fn val(*self) -> i32 { return self.n }
 }
 struct B { n: i32 }
 extend B: Meta {
-    fn tag() -> str { return "B"; }
-    fn scale(x: i32) -> i32 { return x * 10; }
-    fn make() -> B { return B { n: 20 }; }
-    fn val(*self) -> i32 { return self.n; }
+    fn tag() -> str { return "B" }
+    fn scale(x: i32) -> i32 { return x * 10 }
+    fn make() -> B { return B { n: 20 } }
+    fn val(*self) -> i32 { return self.n }
 }
 fn describe<P: Meta>() -> void {
-    println(P::tag());
-    print("scale="); println(P::scale(5));
-    let v: P = P::make();
-    print("val="); println(v.val());
+    println(P::tag())
+    print("scale="); println(P::scale(5))
+    let v: P = P::make()
+    print("val="); println(v.val())
 }
 @export fn main() -> i32 {
-    describe::<A>();
-    describe::<B>();
-    return 0;
+    describe::<A>()
+    describe::<B>()
+    return 0
 }

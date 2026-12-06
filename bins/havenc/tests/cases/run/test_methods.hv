@@ -9,23 +9,23 @@ struct Point {
 
     // associated function (no receiver), called as `Point::new(...)`
     fn new(x: i32, y: i32) -> Point {
-        return Point { x: x, y: y };
+        return Point { x: x, y: y }
     }
 
     // pointer receiver: `self.x` auto-derefs `*self`
     fn sum(*self) -> i32 {
-        return self.x + self.y;
+        return self.x + self.y
     }
 
     fn shifted(*self, dx: i32, dy: i32) -> Point {
-        return Point { x: self.x + dx, y: self.y + dy };
+        return Point { x: self.x + dx, y: self.y + dy }
     }
 }
 
 // methods added out-of-body; `doubled` calls `sum` on the same `*self`
 extend Point {
     fn doubled(*self) -> i32 {
-        return self.sum() * 2;
+        return self.sum() * 2
     }
 }
 
@@ -39,25 +39,25 @@ enum Dir {
     // value receiver: `match (self)` scrutinizes the enum by value
     fn turn_cost(self) -> i32 {
         match self {
-            Dir::North -> { return 1; }
-            Dir::East  -> { return 2; }
-            Dir::South -> { return 3; }
-            Dir::West  -> { return 4; }
+            Dir::North -> { return 1 }
+            Dir::East  -> { return 2 }
+            Dir::South -> { return 3 }
+            Dir::West  -> { return 4 }
         }
     }
 }
 
 @export
 fn main() -> i32 {
-    let p: Point = Point::new(3, 4);
-    println(p.sum());       // 7   (autoref: &p)
-    println(p.doubled());   // 14
+    let p: Point = Point::new(3, 4)
+    println(p.sum())       // 7   (autoref: &p)
+    println(p.doubled())   // 14
 
-    let q: Point = p.shifted(1, 1);       // (4, 5)
-    println(q.sum());       // 9
+    let q: Point = p.shifted(1, 1)       // (4, 5)
+    println(q.sum())       // 9
 
-    let d: Dir = Dir::West;
-    println(d.turn_cost()); // 4
+    let d: Dir = Dir::West
+    println(d.turn_cost()) // 4
 
-    return p.sum() + q.sum();             // 7 + 9 = 16
+    return p.sum() + q.sum()             // 7 + 9 = 16
 }

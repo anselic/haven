@@ -22,43 +22,43 @@ pub struct Ring<T> {
     pub fn with_capacity(cap: u64) -> Ring<T> {
         if cap == 0u64 {
             return Ring::<T> {
-                data: null::<*T>(), head: 0u64, len: 0u64, mask: 0u64, cap: 0u64 };
+                data: null::<*T>(), head: 0u64, len: 0u64, mask: 0u64, cap: 0u64 }
         }
-        let n: u64 = cap.next_power_of_two();
+        let n: u64 = cap.next_power_of_two()
         return Ring::<T> {
-            data: alloc::<T>(n).unwrap(), head: 0u64, len: 0u64, mask: n - 1u64, cap: n };
+            data: alloc::<T>(n).unwrap(), head: 0u64, len: 0u64, mask: n - 1u64, cap: n }
     }
 
     /// The number of live elements.
     @noalias
-    pub fn len(*self) -> u64 without Alloc = self.len;
+    pub fn len(*self) -> u64 without Alloc = self.len
     /// The allocated slot count: zero or a power of two.
     @noalias
-    pub fn cap(*self) -> u64 without Alloc = self.cap;
+    pub fn cap(*self) -> u64 without Alloc = self.cap
     /// Whether the ring is empty.
     @noalias
-    pub fn is_empty(*self) -> bool without Alloc = self.len == 0u64;
+    pub fn is_empty(*self) -> bool without Alloc = self.len == 0u64
     /// Whether the next `push` will fail.
     @noalias
-    pub fn is_full(*self) -> bool without Alloc = self.len >= self.cap;
+    pub fn is_full(*self) -> bool without Alloc = self.len >= self.cap
 
     /// Return the slot `i` elements after the front, wrapping at the buffer end.
     /// Does not check bounds.
     @noalias
-    fn slot(*self, i: u64) -> *T without Alloc = &self.data[(self.head + i) & self.mask];
+    fn slot(*self, i: u64) -> *T without Alloc = &self.data[(self.head + i) & self.mask]
 
     /// Append `value`. Return `true` on success, or destroy it and return `false`
     /// if full. There is no `without Alloc` clause because destroying `T`
     /// may call the allocator.
     pub fn push(*self, value: T) -> bool {
         if self.len >= self.cap {
-            return false;
+            return false
         }
         // This slot is unused or was removed by `pop`. Initialize it without
         // trying to destroy its old contents.
-        ptr_write::<T>(self.slot(self.len), value);
-        self.len += 1u64;
-        return true;
+        ptr_write::<T>(self.slot(self.len), value)
+        self.len += 1u64
+        return true
     }
 
     /// Append `value`, returning `None` on success or `Some(value)` if full.
@@ -66,11 +66,11 @@ pub struct Ring<T> {
     @noalias
     pub fn try_push(*self, value: T) -> Option<T> without Alloc {
         if self.len >= self.cap {
-            return Option::Some(value);
+            return Option::Some(value)
         }
-        ptr_write::<T>(self.slot(self.len), value);
-        self.len += 1u64;
-        return Option::None;
+        ptr_write::<T>(self.slot(self.len), value)
+        self.len += 1u64
+        return Option::None
     }
 
     /// Append `value`, dropping the oldest element if full. Return `true` if no
@@ -78,18 +78,18 @@ pub struct Ring<T> {
     /// Dropping an element may call the allocator.
     pub fn push_overwrite(*self, value: T) -> bool {
         if self.cap == 0u64 {
-            return false;
+            return false
         }
         if self.len < self.cap {
-            ptr_write::<T>(self.slot(self.len), value);
-            self.len += 1u64;
-            return true;
+            ptr_write::<T>(self.slot(self.len), value)
+            self.len += 1u64
+            return true
         }
         // Drop the front, then advance `head` so its old slot becomes the back.
-        drop_in_place::<T>(self.slot(0u64), 1u64);
-        self.head = (self.head + 1u64) & self.mask;
-        ptr_write::<T>(self.slot(self.len - 1u64), value);
-        return false;
+        drop_in_place::<T>(self.slot(0u64), 1u64)
+        self.head = (self.head + 1u64) & self.mask
+        ptr_write::<T>(self.slot(self.len - 1u64), value)
+        return false
     }
 
     /// Remove the front element and return a pointer to its slot, or `None`
@@ -99,21 +99,21 @@ pub struct Ring<T> {
     @noalias
     pub fn pop(*self) -> Option<*T> without Alloc {
         if self.len == 0u64 {
-            return Option::None;
+            return Option::None
         }
-        let p: *T = self.slot(0u64);
-        self.head = (self.head + 1u64) & self.mask;
-        self.len -= 1u64;
-        return Option::Some(p);
+        let p: *T = self.slot(0u64)
+        self.head = (self.head + 1u64) & self.mask
+        self.len -= 1u64
+        return Option::Some(p)
     }
 
     /// A pointer to the front element without removing it, or `none` when empty.
     @noalias
     pub fn peek(*self) -> Option<*T> without Alloc {
         if self.len == 0u64 {
-            return Option::None;
+            return Option::None
         }
-        return Option::Some(self.slot(0u64));
+        return Option::Some(self.slot(0u64))
     }
 
     /// Return a pointer to element `i`, counting from the front, or `None`
@@ -122,9 +122,9 @@ pub struct Ring<T> {
     @noalias
     pub fn get_ptr(*self, i: u64) -> Option<*T> without Alloc {
         if i >= self.len {
-            return Option::None;
+            return Option::None
         }
-        return Option::Some(self.slot(i));
+        return Option::Some(self.slot(i))
     }
 
     /// Copy element `i`, counting from the front, or return `None` if out of bounds.
@@ -132,29 +132,29 @@ pub struct Ring<T> {
     @noalias
     pub fn get(*self, i: u64) -> Option<T> without Alloc {
         if i >= self.len {
-            return Option::None;
+            return Option::None
         }
-        return Option::Some(*self.slot(i));
+        return Option::Some(*self.slot(i))
     }
 
     /// Destroy all live elements and empty the ring, keeping its buffer.
     /// Has no `without Alloc` clause because element cleanup may allocate.
     pub fn clear(*self) {
-        let i: u64 = 0u64;
+        let i: u64 = 0u64
         while i < self.len {
             // The live elements may wrap past the buffer end, so drop them
             // individually instead of treating them as one contiguous range.
-            drop_in_place::<T>(self.slot(i), 1u64);
-            i += 1u64;
+            drop_in_place::<T>(self.slot(i), 1u64)
+            i += 1u64
         }
-        self.head = 0u64;
-        self.len = 0u64;
+        self.head = 0u64
+        self.len = 0u64
     }
 
     /// Iterate the live elements by pointer, front to back:
     /// `for p in r.iter() { ... *p ... }`.
     @noalias
-    pub fn iter(*self) -> RingIter<T> without Alloc = RingIter::<T> { ring: self, pos: 0u64 };
+    pub fn iter(*self) -> RingIter<T> without Alloc = RingIter::<T> { ring: self, pos: 0u64 }
 }
 
 /// Walk a ring from front to back by pointer. The ring must outlive this
@@ -165,15 +165,15 @@ pub struct RingIter<T> {
 }
 
 extend RingIter<T>: Iterator {
-    type Item = *T;
+    type Item = *T
     @noalias
     fn next(*self) -> Option<*T> without Alloc {
         if self.pos >= self.ring.len() {
-            return Option::None;
+            return Option::None
         }
-        let p: *T = self.ring.get_ptr(self.pos).unwrap();
-        self.pos += 1u64;
-        return Option::Some(p);
+        let p: *T = self.ring.get_ptr(self.pos).unwrap()
+        self.pos += 1u64
+        return Option::Some(p)
     }
 }
 
@@ -188,36 +188,36 @@ pub struct RingIntoIter<T> {
 }
 
 extend RingIntoIter<T>: Iterator {
-    type Item = T;
+    type Item = T
 
     @noalias
     fn next(*self) -> Option<T> {
         if self.len == 0u64 {
-            return Option::None;
+            return Option::None
         }
 
-        let slot: *T = &self.data[self.head];
-        self.head = (self.head + 1u64) & self.mask;
-        self.len -= 1u64;
-        return Option::Some(ptr_read::<T>(slot));
+        let slot: *T = &self.data[self.head]
+        self.head = (self.head + 1u64) & self.mask
+        self.len -= 1u64
+        return Option::Some(ptr_read::<T>(slot))
     }
 }
 
 extend RingIntoIter<T>: Delete {
     fn delete(*self) {
-        let i: u64 = 0u64;
+        let i: u64 = 0u64
         while i < self.len {
-            drop_in_place::<T>(&self.data[(self.head + i) & self.mask], 1u64);
-            i += 1u64;
+            drop_in_place::<T>(&self.data[(self.head + i) & self.mask], 1u64)
+            i += 1u64
         }
         if self.cap != 0u64 {
-            dealloc::<T>(self.data);
+            dealloc::<T>(self.data)
         }
     }
 }
 
 extend Ring<T>: IntoIterator {
-    type IntoIter = RingIntoIter<T>;
+    type IntoIter = RingIntoIter<T>
 
     fn into_iter(self) -> RingIntoIter<T> {
         let iter: RingIntoIter<T> = RingIntoIter::<T> {
@@ -226,14 +226,14 @@ extend Ring<T>: IntoIterator {
             len: self.len,
             mask: self.mask,
             cap: self.cap,
-        };
+        }
 
-        self.data = null::<*T>();
-        self.head = 0u64;
-        self.len = 0u64;
-        self.mask = 0u64;
-        self.cap = 0u64;
-        return iter;
+        self.data = null::<*T>()
+        self.head = 0u64
+        self.len = 0u64
+        self.mask = 0u64
+        self.cap = 0u64
+        return iter
     }
 }
 
@@ -241,13 +241,13 @@ extend Ring<T>: IntoIterator {
 /// Drop each element separately because the live region may wrap.
 extend Ring<T>: Delete {
     fn delete(*self) {
-        let i: u64 = 0u64;
+        let i: u64 = 0u64
         while i < self.len {
-            drop_in_place::<T>(&self.data[(self.head + i) & self.mask], 1u64);
-            i += 1u64;
+            drop_in_place::<T>(&self.data[(self.head + i) & self.mask], 1u64)
+            i += 1u64
         }
         if self.cap != 0u64 {
-            dealloc::<T>(self.data);
+            dealloc::<T>(self.data)
         }
     }
 }
@@ -256,30 +256,30 @@ extend Ring<T>: Delete {
 /// The new ring starts at slot 0. Requires `T: Clone`.
 extend Ring<T>: Clone where T: Clone {
     fn clone(*self) -> Ring<T> {
-        let out: Ring<T> = Ring::<T>::with_capacity(self.cap());
-        let i: u64 = 0u64;
+        let out: Ring<T> = Ring::<T>::with_capacity(self.cap())
+        let i: u64 = 0u64
         while i < self.len() {
-            out.push(self.get_ptr(i).unwrap().clone());
-            i += 1u64;
+            out.push(self.get_ptr(i).unwrap().clone())
+            i += 1u64
         }
-        return out;
+        return out
     }
 }
 
 /// Format as `[front, .., back]`, following queue order.
 extend Ring<T>: Display where T: Display {
     fn display(*self) -> String {
-        let s: String = String::from_str("[");
-        let n: u64 = self.len();
-        let i: u64 = 0u64;
+        let s: String = String::from_str("[")
+        let n: u64 = self.len()
+        let i: u64 = 0u64
         while i < n {
-            if i > 0u64 { s.push_str(", "); }
-            let ep: *T = self.get_ptr(i).unwrap();
-            let part: String = ep.display();
-            s.push_str(part.as_str());
-            i += 1u64;
+            if i > 0u64 { s.push_str(", ") }
+            let ep: *T = self.get_ptr(i).unwrap()
+            let part: String = ep.display()
+            s.push_str(part.as_str())
+            i += 1u64
         }
-        s.push_byte(93u8); // ']'
-        return s;
+        s.push_byte(93u8) // ']'
+        return s
     }
 }

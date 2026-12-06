@@ -15,36 +15,36 @@ struct Buf<T, const N: u64> {
     data: [T; N],
 
     // an inherent method sees the same parameters an out-of-line block infers.
-    fn capacity(*self) -> u64 { return N; }
+    fn capacity(*self) -> u64 { return N }
 }
 
 extend Buf<T, N> {
-    fn count(*self) -> u64 { return N; }
+    fn count(*self) -> u64 { return N }
     // the const param in arithmetic, and indexing derived from it
-    fn last(*self) -> T { return (*self).data[N - 1u64]; }
-    fn half(*self) -> u64 { return N / 2u64; }
+    fn last(*self) -> T { return (*self).data[N - 1u64] }
+    fn half(*self) -> u64 { return N / 2u64 }
 }
 
 // a plain generic fn forwarding a const param into a struct type - the same
 // symbolic forwarding, reached from a written binder rather than an `extend`.
 fn first_of<T, const N: u64>(b: *Buf<T, N>) -> T {
-    return (*b).data[0u64];
+    return (*b).data[0u64]
 }
 
 @export
 fn main() -> i32 {
-    let b: Buf<i32, 4> = Buf::<i32, 4> { data: [10, 20, 30, 40] };
-    println(b.capacity());  // 4
-    println(b.count());     // 4
-    println(b.last());      // 40
-    println(b.half());      // 2
-    println(first_of::<i32, 4>(&b)); // 10
+    let b: Buf<i32, 4> = Buf::<i32, 4> { data: [10, 20, 30, 40] }
+    println(b.capacity())  // 4
+    println(b.count())     // 4
+    println(b.last())      // 40
+    println(b.half())      // 2
+    println(first_of::<i32, 4>(&b)) // 10
 
     // a distinct N makes a distinct instance, with its own baked-in constant.
-    let c: Buf<f32, 2> = Buf::<f32, 2> { data: [1.5f32, 2.5f32] };
-    println(c.count());     // 2
-    println(c.last());      // 2.5
-    println(c.half());      // 1
+    let c: Buf<f32, 2> = Buf::<f32, 2> { data: [1.5f32, 2.5f32] }
+    println(c.count())     // 2
+    println(c.last())      // 2.5
+    println(c.half())      // 1
 
-    return 0;
+    return 0
 }

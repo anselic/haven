@@ -5,19 +5,19 @@
 enum Option<T> { None, Some(T) }
 
 trait Iterator {
-    type Item;
-    fn next(*self) -> Option<Self::Item>;
+    type Item
+    fn next(*self) -> Option<Self::Item>
 }
 
 struct R { cur: i32 }
 
 extend R: Iterator {
     fn next(*self) -> Option<i32> {
-        return Option::None::<i32>();
+        return Option::None::<i32>()
     }
 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

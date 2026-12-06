@@ -1,8 +1,8 @@
 //@ error: division by zero in constant expression
 
-const BAD: i32 = 4 / (2 - 2);
+const BAD: i32 = 4 / (2 - 2)
 
 @export
 fn main() -> i32 {
-    return BAD;
+    return BAD
 }

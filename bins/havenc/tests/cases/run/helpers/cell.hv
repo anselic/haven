@@ -7,7 +7,7 @@
 pub struct Cell<T> {
     v: T,
 
-    pub fn of(v: T) -> Cell<T> { return Cell::<T> { v: v }; }
+    pub fn of(v: T) -> Cell<T> { return Cell::<T> { v: v } }
 
-    pub fn get(*self) -> T { return self.v; }
+    pub fn get(*self) -> T { return self.v }
 }

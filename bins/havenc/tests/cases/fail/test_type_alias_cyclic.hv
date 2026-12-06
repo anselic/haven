@@ -7,11 +7,11 @@
 //@ error: type alias is cyclic
 //@ error: cannot name itself
 
-type A = B;
-type B = A;
+type A = B
+type B = A
 
 @export
 fn main() -> i32 {
-    let x: A = 0;
-    return 0;
+    let x: A = 0
+    return 0
 }

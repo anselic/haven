@@ -6,11 +6,11 @@
 //@ exit: 101
 
 fn checked(x: i32) -> i32 {
-    if x >= 0 { return x; }
-    return abort("checked got a negative value");
+    if x >= 0 { return x }
+    return abort("checked got a negative value")
 }
 
 @export
 fn main() -> i32 {
-    return checked(-1);
+    return checked(-1)
 }

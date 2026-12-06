@@ -7,6 +7,6 @@ import helpers/exported { Vec2 }
 
 @export
 fn main() -> i32 {
-    let v: Vec2 = Vec2::make(3, 4);
-    return v.sum();
+    let v: Vec2 = Vec2::make(3, 4)
+    return v.sum()
 }

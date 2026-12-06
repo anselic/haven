@@ -1,19 +1,19 @@
 //@ error: associated type 'Iter' for 'BadSource' does not satisfy bound 'Iterator'
 
 trait Iterator {
-    type Item;
-    fn next(*self) -> Option<Self::Item>;
+    type Item
+    fn next(*self) -> Option<Self::Item>
 }
 
 trait Source {
-    type Iter: Iterator;
+    type Iter: Iterator
 }
 
 struct NotStep {}
 struct BadSource {}
 
 extend BadSource: Source {
-    type Iter = NotStep;
+    type Iter = NotStep
 }
 
-@export fn main() -> i32 { return 0; }
+@export fn main() -> i32 { return 0 }

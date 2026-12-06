@@ -1,12 +1,12 @@
 //@ error: has effect clause `without Alloc`
 // println comes from the prelude; an extern without a no-allocation clause is
 // treated as dirty (may allocate), so anything calling it becomes dirty too
-fn dirty() { println(0); }
+fn dirty() { println(0) }
 
 @export
 fn main() without Alloc {
-    dirty();
-    dirty2();
+    dirty()
+    dirty2()
 }
 
-fn dirty2() { dirty(); }
+fn dirty2() { dirty() }

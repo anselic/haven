@@ -10,9 +10,9 @@ enum Shape {
 
 fn area(s: Shape) -> f32 {
     match s {
-        .Dot -> { return 0.0; }
-        .Circle(r) -> { return 3.0 * r * r; }
-        Shape::Rect { w, h } -> { return w * h; }
+        .Dot -> { return 0.0 }
+        .Circle(r) -> { return 3.0 * r * r }
+        Shape::Rect { w, h } -> { return w * h }
     }
 }
 
@@ -20,18 +20,18 @@ fn area(s: Shape) -> f32 {
 fn unit_circle() -> Shape = .Circle(1.0)
 
 fn first_even(xs: [i32], n: u64) -> Option<i32> {
-    let i = 0u64;
+    let i = 0u64
     while i < n {
-        if xs[i] % 2 == 0 { return .Some(xs[i]); }
-        i += 1u64;
+        if xs[i] % 2 == 0 { return .Some(xs[i]) }
+        i += 1u64
     }
-    return .None;
+    return .None
 }
 
 fn describe(o: Option<i32>) -> i32 {
     match o {
-        .Some(v) -> { return v; }
-        .None -> { return -1; }
+        .Some(v) -> { return v }
+        .None -> { return -1 }
     }
 }
 
@@ -39,27 +39,27 @@ enum Level { Low = 1, High = 9 }
 
 fn level_value(l: Level) -> i32 {
     match l {
-        .Low -> { return 1; }
-        .High -> { return 9; }
+        .Low -> { return 1 }
+        .High -> { return 9 }
     }
 }
 
 fn main() -> i32 {
     // an annotated `let`, a call argument, a struct-style variant
-    let d: Shape = .Dot;
-    println(area(d));
-    println(area(unit_circle()));
-    println(area(.Rect { w: 2.0, h: 3.0 }));
+    let d: Shape = .Dot
+    println(area(d))
+    println(area(unit_circle()))
+    println(area(.Rect { w: 2.0, h: 3.0 }))
 
     // a generic enum: the type arguments come from the expected type too
-    let xs: [i32] = [3, 5, 8, 9];
-    println(describe(first_even(xs, 4u64)));
-    let none: Option<i32> = .None;
-    println(describe(none));
-    let wide: Option<i64> = .Some(5000000000);
-    println(wide.unwrap());
+    let xs: [i32] = [3, 5, 8, 9]
+    println(describe(first_even(xs, 4u64)))
+    let none: Option<i32> = .None
+    println(describe(none))
+    let wide: Option<i64> = .Some(5000000000)
+    println(wide.unwrap())
 
     // a field-less enum
-    println(level_value(.High));
-    return 0;
+    println(level_value(.High))
+    return 0
 }

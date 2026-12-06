@@ -3,45 +3,45 @@
 // initializer, (2) one built inside a generic body, and (3) two instantiations
 // minting distinct instances that dispatch a trait method differently.
 
-trait Node { fn value(*self) -> i32; }
+trait Node { fn value(*self) -> i32 }
 
 struct A { n: i32 }
-extend A: Node { fn value(*self) -> i32 { return self.n + 100; } }
+extend A: Node { fn value(*self) -> i32 { return self.n + 100 } }
 struct B { n: i32 }
-extend B: Node { fn value(*self) -> i32 { return self.n * 2; } }
+extend B: Node { fn value(*self) -> i32 { return self.n * 2 } }
 
 @repr(C)
 struct Vt { call: fn(*void) -> i32 }
 
 // a generic wrapper: recover the concrete type and dispatch its trait method.
 fn wrap<P: Node>(p: *void) -> i32 {
-    let self: *P = ptr_cast::<*P>(p);
-    return self.value();
+    let self: *P = ptr_cast::<*P>(p)
+    return self.value()
 }
 
 // build a vtable inside a generic body (fn-pointer value position).
 fn vt_of<P: Node>() -> Vt {
-    return Vt { call: wrap::<P> };
+    return Vt { call: wrap::<P> }
 }
 
 // a plain (non-generic) callback, referenced as a const fn-pointer.
-fn plain(p: *void) -> i32 { return 7; }
-const CONST_VT: Vt = Vt { call: plain };
+fn plain(p: *void) -> i32 { return 7 }
+const CONST_VT: Vt = Vt { call: plain }
 
 // a generic fn-pointer in a *const* initializer (turbofish fully concrete).
-const A_VT: Vt = Vt { call: wrap::<A> };
+const A_VT: Vt = Vt { call: wrap::<A> }
 
 @export
 fn main() -> i32 {
-    let a: A = A { n: 5 };
-    let b: B = B { n: 5 };
+    let a: A = A { n: 5 }
+    let b: B = B { n: 5 }
 
-    print("const="); println(CONST_VT.call(ptr_cast::<*void>(&a)));   // 7
-    print("const-generic="); println(A_VT.call(ptr_cast::<*void>(&a))); // 105
+    print("const="); println(CONST_VT.call(ptr_cast::<*void>(&a)))   // 7
+    print("const-generic="); println(A_VT.call(ptr_cast::<*void>(&a))) // 105
 
-    let va: Vt = vt_of::<A>();
-    let vb: Vt = vt_of::<B>();
-    print("A="); println(va.call(ptr_cast::<*void>(&a)));  // 105
-    print("B="); println(vb.call(ptr_cast::<*void>(&b)));  // 10
-    return 0;
+    let va: Vt = vt_of::<A>()
+    let vb: Vt = vt_of::<B>()
+    print("A="); println(va.call(ptr_cast::<*void>(&a)))  // 105
+    print("B="); println(vb.call(ptr_cast::<*void>(&b)))  // 10
+    return 0
 }

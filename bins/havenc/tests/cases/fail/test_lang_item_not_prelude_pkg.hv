@@ -14,10 +14,10 @@
 
 @lang(delete)
 pub trait Marker {
-    fn mark(*self);
+    fn mark(*self)
 }
 
 @export
 fn main() -> i32 {
-    return 0;
+    return 0
 }

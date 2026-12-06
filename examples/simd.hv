@@ -27,10 +27,10 @@ import std/math { sin, abs, clamp, sqrt, tau_f32 }
 /// The per-sample curve, shared by both paths: drive, cubic soft clip, then
 /// silence anything under the gate threshold.
 fn shape(x: f32, drive: f32, gate: f32) -> f32 with [] {
-    let c = clamp(x * drive, -1.0, 1.0);
-    let y = c * (1.5 - 0.5 * c * c);
-    if abs(y) < gate { return 0.0; }
-    return y;
+    let c = clamp(x * drive, -1.0, 1.0)
+    let y = c * (1.5 - 0.5 * c * c)
+    if abs(y) < gate { return 0.0 }
+    return y
 }
 
 /// The vector path. Returns how many 8-sample chunks had at least one sample
@@ -38,46 +38,46 @@ fn shape(x: f32, drive: f32, gate: f32) -> f32 with [] {
 @inline(never)
 fn process_simd(buf: [f32], n: u64, drive: f32, gate: f32) -> u64 with [] {
     // Constants are splatted once, outside the loop.
-    let d = simd_splat::<f32, 8>(drive);
-    let g = simd_splat::<f32, 8>(gate);
-    let one = simd_splat::<f32, 8>(1.0);
-    let lo = simd_splat::<f32, 8>(-1.0);
-    let k = simd_splat::<f32, 8>(1.5);
-    let h = simd_splat::<f32, 8>(0.5);
-    let zero = simd_splat::<f32, 8>(0.0);
+    let d = simd_splat::<f32, 8>(drive)
+    let g = simd_splat::<f32, 8>(gate)
+    let one = simd_splat::<f32, 8>(1.0)
+    let lo = simd_splat::<f32, 8>(-1.0)
+    let k = simd_splat::<f32, 8>(1.5)
+    let h = simd_splat::<f32, 8>(0.5)
+    let zero = simd_splat::<f32, 8>(0.0)
 
-    let clipped = 0u64;
-    let i = 0u64;
+    let clipped = 0u64
+    let i = 0u64
     while i + 8u64 <= n {
-        let x = simd_load::<f32, 8>(buf, i) * d;
+        let x = simd_load::<f32, 8>(buf, i) * d
 
         // A comparison gives one bool per lane; `any` folds the mask.
-        if any(abs(x) > one) { clipped = clipped + 1u64; }
+        if any(abs(x) > one) { clipped = clipped + 1u64 }
 
-        let c = clamp(x, lo, one);
-        let y = c * (k - h * c * c);
+        let c = clamp(x, lo, one)
+        let y = c * (k - h * c * c)
 
         // Branch-free gate: `select` picks per lane, so there is no `if`
         // inside the vector loop.
-        simd_store::<f32, 8>(buf, i, select(abs(y) < g, zero, y));
-        i += 8u64;
+        simd_store::<f32, 8>(buf, i, select(abs(y) < g, zero, y))
+        i += 8u64
     }
 
     // The tail that does not fill a whole vector.
     while i < n {
-        buf[i] = shape(buf[i], drive, gate);
-        i += 1u64;
+        buf[i] = shape(buf[i], drive, gate)
+        i += 1u64
     }
-    return clipped;
+    return clipped
 }
 
 /// The reference path, one sample at a time.
 @inline(never)
 fn process_scalar(buf: [f32], n: u64, drive: f32, gate: f32) with [] {
-    let i = 0u64;
+    let i = 0u64
     while i < n {
-        buf[i] = shape(buf[i], drive, gate);
-        i += 1u64;
+        buf[i] = shape(buf[i], drive, gate)
+        i += 1u64
     }
 }
 
@@ -88,52 +88,52 @@ fn process_scalar(buf: [f32], n: u64, drive: f32, gate: f32) with [] {
 @inline(never)
 @fastmath(reassoc, nsz)
 fn rms(buf: [f32], n: u64) -> f32 with [] {
-    let sum = 0.0f32;
-    let i = 0u64;
+    let sum = 0.0f32
+    let i = 0u64
     while i < n {
-        sum += buf[i] * buf[i];
-        i += 1u64;
+        sum += buf[i] * buf[i]
+        i += 1u64
     }
-    return sqrt(sum / numerical_cast::<f32>(n));
+    return sqrt(sum / numerical_cast::<f32>(n))
 }
 
 /// Fill `buf` with a decaying sine, loud at the start and quiet at the end,
 /// so that both the clipper and the gate have something to do.
 fn fill(buf: [f32], n: u64) {
-    let i = 0u64;
+    let i = 0u64
     while i < n {
-        let t = numerical_cast::<f32>(i) / numerical_cast::<f32>(n);
-        buf[i] = sin(t * 40.0 * tau_f32()) * (1.0 - t);
-        i += 1u64;
+        let t = numerical_cast::<f32>(i) / numerical_cast::<f32>(n)
+        buf[i] = sin(t * 40.0 * tau_f32()) * (1.0 - t)
+        i += 1u64
     }
 }
 
 fn main() -> i32 {
     // 1001 is deliberately not a multiple of 8, so the tail loop runs.
-    let n = 1001u64;
-    let a: [f32] = [0.0f32; 1001];
-    let b: [f32] = [0.0f32; 1001];
-    fill(a, n);
-    fill(b, n);
+    let n = 1001u64
+    let a: [f32] = [0.0f32; 1001]
+    let b: [f32] = [0.0f32; 1001]
+    fill(a, n)
+    fill(b, n)
 
-    let before = rms(a, n);
-    let clipped = process_simd(a, n, 3.0, 0.05);
-    process_scalar(b, n, 3.0, 0.05);
-    let after = rms(a, n);
+    let before = rms(a, n)
+    let clipped = process_simd(a, n, 3.0, 0.05)
+    process_scalar(b, n, 3.0, 0.05)
+    let after = rms(a, n)
 
     // Same operations in the same order per lane, so the results should be
     // identical, not just close.
-    let mismatches = 0u64;
-    let i = 0u64;
+    let mismatches = 0u64
+    let i = 0u64
     while i < n {
-        if a[i] != b[i] { mismatches = mismatches + 1u64; }
-        i += 1u64;
+        if a[i] != b[i] { mismatches = mismatches + 1u64 }
+        i += 1u64
     }
 
-    println(f"rms before: {before}");
-    println(f"rms after:  {after}");
-    println(f"chunks that clipped: {clipped} of 125");
-    println(f"simd vs scalar mismatches: {mismatches}");
-    if mismatches != 0u64 { return 1; }
-    return 0;
+    println(f"rms before: {before}")
+    println(f"rms after:  {after}")
+    println(f"chunks that clipped: {clipped} of 125")
+    println(f"simd vs scalar mismatches: {mismatches}")
+    if mismatches != 0u64 { return 1 }
+    return 0
 }

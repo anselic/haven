@@ -3,7 +3,7 @@
 struct NotTrait {}
 
 trait Broken {
-    type Item: NotTrait;
+    type Item: NotTrait
 }
 
-@export fn main() -> i32 { return 0; }
+@export fn main() -> i32 { return 0 }

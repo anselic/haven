@@ -3,6 +3,6 @@
 
 @export
 fn main() -> i32 {
-    let w: simd<f32, 4> = numerical_cast::<simd<f32, 4>>(1i32);
-    return 0;
+    let w: simd<f32, 4> = numerical_cast::<simd<f32, 4>>(1i32)
+    return 0
 }

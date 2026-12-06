@@ -181,6 +181,10 @@ pub enum Token<'a> {
     LBracket, RBracket,
 
     Dot, Comma, Semicolon,
+    /// A statement-ending newline: inserted by the lexer's newline pass (see
+    /// `haven_front::parse::lex`) wherever a line break ends a statement, so the
+    /// parser can treat it like `;`. Never written in source.
+    Newline,
     Colon, ColonColon, Assign, At,
     Arrow,
     /// A compound assignment operator: `+=`, `-=`, `*=`, ... The shifts
@@ -223,6 +227,7 @@ impl Display for Token<'_> {
             Token::Dot          => write!(f, "."),
             Token::Comma        => write!(f, ","),
             Token::Semicolon    => write!(f, ";"),
+            Token::Newline      => write!(f, "end of line"),
             Token::Colon        => write!(f, ":"),
             Token::ColonColon   => write!(f, "::"),
             Token::Assign       => write!(f, "="),

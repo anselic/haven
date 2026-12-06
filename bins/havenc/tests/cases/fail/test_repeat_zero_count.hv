@@ -8,6 +8,6 @@
 
 @export
 fn main() -> i32 {
-    let a: [i32; 1] = [0; 0];
-    return a[0];
+    let a: [i32; 1] = [0; 0]
+    return a[0]
 }

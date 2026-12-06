@@ -5,31 +5,31 @@
 
 @export
 fn main() -> i32 {
-    let a: i32 = 12;
-    let b: i32 = 10;
+    let a: i32 = 12
+    let b: i32 = 10
 
-    println(a & b);   // 8   (and)
-    println(a | b);   // 14  (or)
-    println(a ^ b);   // 6   (xor)
-    println(a << 2);  // 48  (shl)
-    println(a >> 1);  // 6   (ashr, positive)
-    println(-16 >> 2);// -4  (ashr, sign-preserving)
+    println(a & b)   // 8   (and)
+    println(a | b)   // 14  (or)
+    println(a ^ b)   // 6   (xor)
+    println(a << 2)  // 48  (shl)
+    println(a >> 1)  // 6   (ashr, positive)
+    println(-16 >> 2)// -4  (ashr, sign-preserving)
 
     // precedence (C order): shift tighter than |, & tighter than |,
     // additive tighter than shift.
-    println(2 | 1 << 2); // 6   = 2 | (1<<2)
-    println(6 & 3 | 8);  // 10  = (6&3) | 8
-    println(1 + 1 << 2); // 8   = (1+1) << 2
+    println(2 | 1 << 2) // 6   = 2 | (1<<2)
+    println(6 & 3 | 8)  // 10  = (6&3) | 8
+    println(1 + 1 << 2) // 8   = (1+1) << 2
 
     // compile-only: unsigned `>>` must emit `lshr`, not `ashr`.
-    let u: u32 = 128u32;
-    let lsr: u32 = u >> 1u32;
-    let uand: u32 = u & 64u32;
+    let u: u32 = 128u32
+    let lsr: u32 = u >> 1u32
+    let uand: u32 = u & 64u32
 
     // compile-only: `&` still parses as prefix address-of, `*` as deref.
-    let x: i32 = 42;
-    let xp: *i32 = &x;
-    let xv: i32 = *xp;
+    let x: i32 = 42
+    let xp: *i32 = &x
+    let xv: i32 = *xp
 
-    return 0;
+    return 0
 }

@@ -14,17 +14,17 @@ import std/alloc { alloc, dealloc }
 struct Res { data: *i32 }
 
 extend Res: Delete {
-    fn delete(*self) { dealloc::<i32>(self.data); }
+    fn delete(*self) { dealloc::<i32>(self.data) }
 }
 
 fn sweep(p: *Res, n: u64) without Alloc {
-    drop_in_place::<Res>(p, n);
+    drop_in_place::<Res>(p, n)
 }
 
 @export
 fn main() -> i32 {
-    let r: *Res = alloc::<Res>(1u64).unwrap();
-    sweep(r, 0u64);
-    dealloc::<Res>(r);
-    return 0;
+    let r: *Res = alloc::<Res>(1u64).unwrap()
+    sweep(r, 0u64)
+    dealloc::<Res>(r)
+    return 0
 }

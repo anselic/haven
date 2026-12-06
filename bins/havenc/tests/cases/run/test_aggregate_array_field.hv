@@ -37,34 +37,34 @@ struct Guarded { s: [A4; 2], tail: i32 }
 
 @export
 fn main() -> i32 {
-    let h4: H4 = H4 { s: [A4 { a: 1.0 }, A4 { a: 2.0 }, A4 { a: 3.0 }] };
-    println(h4.s[0u64].a + h4.s[1u64].a + h4.s[2u64].a);          // 6
+    let h4: H4 = H4 { s: [A4 { a: 1.0 }, A4 { a: 2.0 }, A4 { a: 3.0 }] }
+    println(h4.s[0u64].a + h4.s[1u64].a + h4.s[2u64].a)          // 6
 
     let h8: H8 = H8 { s: [A8 { a: 1.0, b: 10.0 }, A8 { a: 2.0, b: 20.0 },
-                          A8 { a: 3.0, b: 30.0 }] };
-    println(h8.s[0u64].a + h8.s[1u64].b + h8.s[2u64].a);          // 24
+                          A8 { a: 3.0, b: 30.0 }] }
+    println(h8.s[0u64].a + h8.s[1u64].b + h8.s[2u64].a)          // 24
 
     let h12: H12 = H12 { s: [A12 { a: 1.0, b: 0.0, c: 4.0 },
                              A12 { a: 2.0, b: 0.0, c: 5.0 },
-                             A12 { a: 3.0, b: 0.0, c: 6.0 }] };
-    println(h12.s[0u64].a + h12.s[2u64].c);                       // 7
+                             A12 { a: 3.0, b: 0.0, c: 6.0 }] }
+    println(h12.s[0u64].a + h12.s[2u64].c)                       // 7
 
     let h16: H16 = H16 { s: [A16 { a: 1.0, b: 0.0 }, A16 { a: 2.0, b: 0.0 },
-                             A16 { a: 3.0, b: 9.0 }] };
-    println(h16.s[2u64].a + h16.s[2u64].b);                       // 12
+                             A16 { a: 3.0, b: 9.0 }] }
+    println(h16.s[2u64].a + h16.s[2u64].b)                       // 12
 
-    let hs: HS = HS { s: [1.0f32, 2.0f32, 3.0f32] };
-    println(hs.s[0u64] + hs.s[2u64]);                             // 4
+    let hs: HS = HS { s: [1.0f32, 2.0f32, 3.0f32] }
+    println(hs.s[0u64] + hs.s[2u64])                             // 4
 
     // the neighbouring field must survive the array copy
-    let g: Guarded = Guarded { s: [A4 { a: 7.0 }, A4 { a: 8.0 }], tail: 42 };
-    println(g.s[1u64].a);                                         // 8
-    println(g.tail);                                              // 42
+    let g: Guarded = Guarded { s: [A4 { a: 7.0 }, A4 { a: 8.0 }], tail: 42 }
+    println(g.s[1u64].a)                                         // 8
+    println(g.tail)                                              // 42
 
     // writing an element after construction still lands in the right slot
-    g.s[0u64].a = 5.0;
-    println(g.s[0u64].a + g.s[1u64].a);                           // 13
-    println(g.tail);                                              // 42
+    g.s[0u64].a = 5.0
+    println(g.s[0u64].a + g.s[1u64].a)                           // 13
+    println(g.tail)                                              // 42
 
-    return 0;
+    return 0
 }

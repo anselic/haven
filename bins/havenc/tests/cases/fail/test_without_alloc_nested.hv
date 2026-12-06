@@ -2,14 +2,14 @@
 // `without Alloc` uses the post-monomorphization allocation inference.
 // Calls inside an array literal must be part of the caller's effect.
 fn dirty() -> i32 {
-    println(1);
-    return 3;
+    println(1)
+    return 3
 }
 
-fn wrapper() -> i32 { return dirty(); }
+fn wrapper() -> i32 { return dirty() }
 
 @export
 fn main() -> i32 without Alloc {
-    let values: [i32; 2] = [wrapper(), 4];
-    return values[0u64];
+    let values: [i32; 2] = [wrapper(), 4]
+    return values[0u64]
 }

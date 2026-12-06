@@ -10,21 +10,21 @@ import std/option { Option }
 
 struct R { c: i32 }
 extend R: Iterator {
-    type Item = i32;
+    type Item = i32
     fn next(*self) -> Option<i32> {
-        if self.c >= 3 { return Option::None::<i32>(); } else {}
-        let v = self.c;
-        self.c = self.c + 1;
-        return Option::Some::<i32>(v);
+        if self.c >= 3 { return Option::None::<i32>() } else {}
+        let v = self.c
+        self.c = self.c + 1
+        return Option::Some::<i32>(v)
     }
 }
 
-fn mk() -> R { return R { c: 0 }; }
+fn mk() -> R { return R { c: 0 } }
 
 @export
 fn main() -> i32 {
     for x in mk() {
-        println(x);
+        println(x)
     }
-    return 0;
+    return 0
 }

@@ -1,13 +1,13 @@
 struct Marker { tag: i32 }
 
 extend Marker: Delete {
-    fn delete(*self) { println(self.tag); }
+    fn delete(*self) { println(self.tag) }
 }
 
 @export
 fn main() -> i32 {
-    let source: (Marker, i32) = (Marker { tag: 5 }, 1);
-    let moved: (Marker, i32) = source;
-    println(moved.1);
-    return 0;
+    let source: (Marker, i32) = (Marker { tag: 5 }, 1)
+    let moved: (Marker, i32) = source
+    println(moved.1)
+    return 0
 }
