@@ -1,0 +1,59 @@
+// Reading a field of (or indexing) an owning temporary borrows it, so the
+// temporary is spilled and destroyed at the end of the statement. It used to be
+// read and then dropped on the floor, never destroyed.
+
+struct Noisy { id: i32 }
+
+extend Noisy {
+    fn make(id: i32) -> Noisy = Noisy { id }
+    fn spawn(*self) -> Noisy = Noisy { id: self.id + 10 }
+    fn get(*self) -> i32 = self.id
+}
+
+extend Noisy: Delete {
+    fn delete(*self) {
+        let id: i32 = self.id
+        println(f"  delete {id}")
+    }
+}
+
+struct Pair { n: Noisy, k: i32 }
+
+fn mkpair(id: i32) -> Pair = Pair { n: Noisy::make(id), k: id + 1 }
+
+fn mkarr() -> [Noisy; 2] = [Noisy::make(30), Noisy::make(31)]
+
+fn main() -> i32 {
+    println("let = temp.field:")
+    let k: i32 = Noisy::make(1).id
+    println(f"  k {k}")
+
+    println("let = temp.field (owner nested):")
+    let k2: i32 = mkpair(2).k
+    println(f"  k2 {k2}")
+
+    println("method on a field of a temp:")
+    let k3: i32 = mkpair(4).n.get()
+    println(f"  k3 {k3}")
+
+    println("if condition:")
+    if Noisy::make(5).spawn().id == 15 { println("  in if") }
+
+    println("expression statement:")
+    println(Noisy::make(6).id)
+
+    println("index of a temp array:")
+    let k4: i32 = mkarr()[1u64].id
+    println(f"  k4 {k4}")
+
+    println("return temp.field:")
+    let k5: i32 = field_of_temp()
+    println(f"  k5 {k5}")
+
+    println("-- end of main")
+    return 0
+}
+
+fn field_of_temp() -> i32 {
+    return Noisy::make(7).id
+}

@@ -1,0 +1,19 @@
+// Moving an owning field out of a temporary is a partial move, rejected exactly
+// as it is for a local: the rest of the temporary would be left without an owner.
+//@ error: out of a field of a temporary
+
+struct Noisy { id: i32 }
+
+extend Noisy: Delete {
+    fn delete(*self) { }
+}
+
+struct Pair { n: Noisy, m: Noisy }
+
+fn mkpair() -> Pair = Pair { n: Noisy { id: 1 }, m: Noisy { id: 2 } }
+
+@export
+fn main() -> i32 {
+    let n: Noisy = mkpair().n
+    return n.id
+}

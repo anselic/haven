@@ -1,0 +1,29 @@
+method on a temporary:
+  delete 1
+  have 11
+&temporary argument:
+  delete 2
+  have 22
+reassigned later:
+  delete 3
+  delete 13
+  reassigned
+moved later:
+  delete 5
+  take 15
+  delete 15
+owning container, iterated:
+  delete 6
+  got 106
+  delete 106
+  got 206
+  delete 206
+split on a temporary String:
+ab
+cde
+f
+  total 6
+-- end of main
+  delete 4
+  delete 22
+  delete 11

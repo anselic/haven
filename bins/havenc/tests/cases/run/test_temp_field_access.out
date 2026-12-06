@@ -1,0 +1,24 @@
+let = temp.field:
+  delete 1
+  k 1
+let = temp.field (owner nested):
+  delete 2
+  k2 3
+method on a field of a temp:
+  delete 4
+  k3 4
+if condition:
+  in if
+  delete 15
+  delete 5
+expression statement:
+6
+  delete 6
+index of a temp array:
+  delete 30
+  delete 31
+  k4 31
+return temp.field:
+  delete 7
+  k5 7
+-- end of main

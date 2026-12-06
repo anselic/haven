@@ -378,8 +378,18 @@ impl<'a, 'c> Checker<'a, 'c> {
                     self.read(b, e.span, e.id);
                 }
             }
-            ExprNode::Access { base, .. } => self.visit(base),
-            ExprNode::Index { slice, index } => { self.visit(slice); self.visit(index); }
+            // a field access borrows its base. Statements have spilled an owning
+            // temporary there already; one left over (a `while` condition) has
+            // no owner and would leak.
+            ExprNode::Access { base, .. } => {
+                self.visit(base);
+                self.borrowed_temp(base);
+            }
+            ExprNode::Index { slice, index } => {
+                self.visit(slice);
+                self.borrowed_temp(slice);
+                self.visit(index);
+            }
             // `&<temporary>` spills the value into a slot and borrows it - fine for
             // a `Copy` value, but an owning temporary belongs to no scope and its
             // `delete` would never run, the same leak `borrowed_temp` rejects for a
@@ -498,17 +508,27 @@ impl<'a, 'c> Checker<'a, 'c> {
         }
     }
 
-    /// Walk `e` for owning temporaries in borrow position - the operand of a `&`
-    /// and the receiver of a `&self` method call, exactly where `borrowed_temp`
-    /// would object - and spill each. Children are visited first, so a temporary
-    /// nested inside another is spilled before the one enclosing it and the
-    /// outer `let` refers to the inner's spill local, not to a live temporary.
+    /// Walk `e` for owning temporaries in borrow position - the operand of a `&`,
+    /// the receiver of a `&self` method call and the base of a field access,
+    /// exactly where `borrowed_temp` would object - and spill each. Children are
+    /// visited first, so a temporary nested inside another is spilled before the
+    /// one enclosing it and the outer `let` refers to the inner's spill local,
+    /// not to a live temporary.
     fn hoist_temps(&mut self, e: &mut Expr<'a>, decls: &mut Vec<Stmt<'a>>) {
         let id = e.id;
         match &mut e.value {
-            ExprNode::Access { base, .. } => self.hoist_temps(base, decls),
+            // `make().field` reads through the temporary without consuming it, so
+            // the temporary needs an owner to destroy it. Spilled, it is a local:
+            // reading a `Copy` field is fine, and moving an owning field out of it
+            // is the ordinary partial move, rejected as it is for any local.
+            ExprNode::Access { base, .. } => {
+                self.hoist_temps(base, decls);
+                self.spill(base, decls);
+            }
+            // indexing an inline array borrows it the same way.
             ExprNode::Index { slice, index } => {
                 self.hoist_temps(slice, decls);
+                self.spill(slice, decls);
                 self.hoist_temps(index, decls);
             }
             ExprNode::Unary { op: UnaryOp::AddrOf, operand } => {
@@ -594,8 +614,14 @@ impl<'a, 'c> Checker<'a, 'c> {
             Root::Field(b) => {
                 let name = self.binding_name(b);
                 let shown = self.cx.show(&ty);
+                // a spilled temporary has no source name to show.
+                let whose = if name == SPILL_TEMP {
+                    "a temporary".to_string()
+                } else {
+                    format!("'{}'", name)
+                };
                 self.push(Error::new(e.span, format!(
-                    "cannot move a '{}' out of a field of '{}'", shown, name))
+                    "cannot move a '{}' out of a field of {}", shown, whose))
                     .with_label(e.span, "it owns a resource")
                     .with_note("moving one field out of a value would leave the rest without \
                                 an owner; borrow it with '&' instead"));
@@ -991,15 +1017,43 @@ impl<'a, 'c> Checker<'a, 'c> {
     fn one(&mut self, stmt: Stmt<'a>, out: &mut Vec<Stmt<'a>>) -> bool {
         let Metadata { span, id, mut value } = stmt;
 
-        // spill borrowed owning temporaries into `let`s, then wrap the statement
-        // in a block that owns them: the block's scope-end unwind destroys each
-        // one at the end of the enclosing statement. Re-processing the wrapped
-        // statement finds nothing left to hoist, so this recurs exactly once.
+        // spill borrowed owning temporaries into `let`s that live in a scope of
+        // their own, process the statement inside it, then destroy the spills at
+        // the end of the statement. Re-processing the statement finds nothing
+        // left to hoist, so this recurs exactly once.
+        //
+        // The statement is *not* wrapped in a block: a `let` here declares a
+        // binding that the rest of the enclosing block uses (name resolution has
+        // already pointed every use at it), so its slot has to outlive the
+        // spills. Anything the statement itself declares is handed down to the
+        // enclosing scope once the spills are gone.
         let mut decls = Vec::new();
         self.hoist_stmt(&mut value, &mut decls);
         if !decls.is_empty() {
-            decls.push(Metadata { span, id, value });
-            return self.one(Metadata::new(StmtNode::Block(decls), span), out);
+            let spills: Vec<Binding<'a>> = decls.iter().map(|d| Binding::Local(d.id)).collect();
+            self.scopes.push(Vec::new());
+            for decl in decls {
+                // a spill's initializer is an expression; it cannot leave.
+                self.one(decl, out);
+            }
+            let diverged = self.one(Metadata { span, id, value }, out);
+            let depth = self.scopes.len() - 1;
+            // if control left, the `return`/`break`/`continue` already unwound
+            // this scope, spills included.
+            if !diverged {
+                for index in (0..self.scopes[depth].len()).rev() {
+                    if spills.contains(&self.scopes[depth][index].binding) {
+                        let drops = self.destroy(depth, index, span);
+                        out.extend(drops);
+                    }
+                }
+            }
+            let rest: Vec<Slot<'a>> = self.scopes.pop().unwrap()
+                .into_iter()
+                .filter(|s| !spills.contains(&s.binding))
+                .collect();
+            self.scopes.last_mut().unwrap().extend(rest);
+            return diverged;
         }
 
         match value {

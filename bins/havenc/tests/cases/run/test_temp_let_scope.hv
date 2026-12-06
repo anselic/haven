@@ -1,0 +1,80 @@
+// A `let` whose initializer borrows an owning temporary (a `*self` method on a
+// temporary, or `&<temporary>`). The temporary is spilled to a hidden local that
+// dies with the statement; the `let`'s own binding must not die with it. It used
+// to: the statement was wrapped in a block, so the binding was destroyed at the
+// end of its own `let` (use after free), its later moves went untracked (double
+// free) and a reassignment was never destroyed (leak).
+
+struct Noisy { id: i32 }
+
+extend Noisy {
+    fn make(id: i32) -> Noisy = Noisy { id }
+    fn spawn(*self) -> Noisy = Noisy { id: self.id + 10 }
+    fn spawn_many(*self) -> Vec<Noisy> {
+        let out: Vec<Noisy> = Vec::<Noisy>::new()
+        out.push(Noisy { id: self.id + 100 })
+        out.push(Noisy { id: self.id + 200 })
+        return out
+    }
+}
+
+extend Noisy: Delete {
+    fn delete(*self) {
+        let id: i32 = self.id
+        println(f"  delete {id}")
+    }
+}
+
+fn from_ref(n: *Noisy) -> Noisy = Noisy { id: n.id + 20 }
+
+fn take(n: Noisy) {
+    let id: i32 = n.id
+    println(f"  take {id}")
+}
+
+fn split_words(src: str) -> u64 {
+    let total: u64 = 0u64
+    for w in String::from_str(src).split(32u8) {
+        total += w.len()
+    }
+    let words: Vec<String> = String::from_str(src).split(32u8)
+    for w in words {
+        println(w.as_str())
+    }
+    return total
+}
+
+fn main() -> i32 {
+    println("method on a temporary:")
+    let a: Noisy = Noisy::make(1).spawn()
+    let aid: i32 = a.id
+    println(f"  have {aid}")
+
+    println("&temporary argument:")
+    let b: Noisy = from_ref(&Noisy::make(2))
+    let bid: i32 = b.id
+    println(f"  have {bid}")
+
+    println("reassigned later:")
+    let c: Noisy = Noisy::make(3).spawn()
+    c = Noisy::make(4)
+    println("  reassigned")
+
+    println("moved later:")
+    let d: Noisy = Noisy::make(5).spawn()
+    take(d)
+
+    println("owning container, iterated:")
+    let v: Vec<Noisy> = Noisy::make(6).spawn_many()
+    for n in v {
+        let id: i32 = n.id
+        println(f"  got {id}")
+    }
+
+    println("split on a temporary String:")
+    let total: u64 = split_words("ab cde f")
+    println(f"  total {total}")
+
+    println("-- end of main")
+    return 0
+}

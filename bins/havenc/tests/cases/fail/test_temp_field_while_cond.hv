@@ -1,0 +1,18 @@
+// A field read of an owning temporary in a `while` condition has no statement to
+// spill it into, so (like a `*self` receiver there) it is an error rather than
+// a leak on every iteration.
+//@ error: owns a resource
+
+struct Noisy { id: i32 }
+
+extend Noisy: Delete {
+    fn delete(*self) { }
+}
+
+fn make() -> Noisy = Noisy { id: 0 }
+
+@export
+fn main() -> i32 {
+    while make().id > 0 { return 1 }
+    return 0
+}
