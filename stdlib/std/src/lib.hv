@@ -41,6 +41,7 @@ import alloc
 import atomic
 import env
 import fs
+import parse
 import process
 import rand
 import ring

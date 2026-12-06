@@ -1,0 +1,51 @@
+-- i64
+ok 42
+ok -17
+ok 8
+ok 7
+ok 9223372036854775807
+ok -9223372036854775808
+err: number too large to fit in target type
+err: number too small to fit in target type
+err: cannot parse a number from an empty string
+err: invalid character in number
+err: invalid character in number
+err: invalid character in number
+err: invalid character in number
+-- u8
+ok 255
+err: number too large to fit in target type
+err: invalid character in number
+err: invalid character in number
+-- i16 / i32 / u64
+ok -32768
+err: number too large to fit in target type
+ok -2147483648
+err: number too large to fit in target type
+ok 18446744073709551615
+err: number too large to fit in target type
+-- f64
+ok 1.5
+ok -0.25
+ok 3
+ok 1
+ok 0.5
+ok 6.02e+23
+ok 0.001
+ok inf
+ok inf
+ok -inf
+err: cannot parse a number from an empty string
+err: invalid character in number
+err: invalid character in number
+err: invalid character in number
+err: invalid character in number
+err: invalid character in number
+nan is nan: true
+-- f32
+ok 0.1
+ok -250
+-- String
+ok 123
+ok 4.5
+err: invalid character in number

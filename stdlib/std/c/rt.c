@@ -23,6 +23,53 @@ char* rt_f64_to_str(double d, int32_t precision) {
     return buf;
 }
 
+// Text -> float, exposed to the language via `std/parse`. Each checks `s`
+// against Rust's float grammar first - `[+-]` then `digits[.digits][e[+-]digits]`
+// (one side of the `.` may be empty) or `inf`/`infinity`/`nan` in any case -
+// because strtod alone would also take leading whitespace, hex floats and
+// trailing junk. On a match the value is written to `*out` and 1 returned; on
+// a mismatch `*out` is untouched and 0 returned. Out-of-range values become
+// +-HUGE_VAL (infinity) or underflow toward zero, as Rust's parse does.
+static int rt_ascii_ieq(const char* s, const char* word) {
+    for (; *word; s++, word++) {
+        char c = *s;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != *word) return 0;
+    }
+    return *s == '\0';
+}
+static int rt_is_digit(char c) { return c >= '0' && c <= '9'; }
+static int rt_float_syntax_ok(const char* s) {
+    const char* p = s;
+    if (*p == '+' || *p == '-') p++;
+    if (rt_ascii_ieq(p, "inf") || rt_ascii_ieq(p, "infinity") || rt_ascii_ieq(p, "nan"))
+        return 1;
+    int digits = 0;
+    while (rt_is_digit(*p)) { p++; digits++; }
+    if (*p == '.') {
+        p++;
+        while (rt_is_digit(*p)) { p++; digits++; }
+    }
+    if (digits == 0) return 0;
+    if (*p == 'e' || *p == 'E') {
+        p++;
+        if (*p == '+' || *p == '-') p++;
+        if (!rt_is_digit(*p)) return 0;
+        while (rt_is_digit(*p)) p++;
+    }
+    return *p == '\0';
+}
+int32_t rt_str_to_f64(const char* s, double* out) {
+    if (!rt_float_syntax_ok(s)) return 0;
+    *out = strtod(s, NULL);
+    return 1;
+}
+int32_t rt_str_to_f32(const char* s, float* out) {
+    if (!rt_float_syntax_ok(s)) return 0;
+    *out = strtof(s, NULL);
+    return 1;
+}
+
 // Heap allocation, exposed to the language via `std/alloc`.
 // On failure these return NULL rather than aborting: `std/alloc` wraps the result
 // in `Option<*T>`, so out-of-memory surfaces as `none` for the caller to handle.

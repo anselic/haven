@@ -10,6 +10,8 @@
 //! no value to return on `None`, so they `abort` - guard with `is_some` (or use
 //! `unwrap_or`) when `None` is a real possibility.
 
+import result { Result }
+
 pub enum Option<T> {
     None,
     Some(T),
@@ -49,6 +51,17 @@ pub enum Option<T> {
         match self {
             .Some(v) -> { return v }
             .None    -> { return default }
+        }
+    }
+
+    /// Turn the `Option` into a `Result`: `Some(v)` becomes `Ok(v)` and `None`
+    /// becomes `Err(err)`. Consumes the `Option` and, on the `Some` path,
+    /// destroys the unused `err`. Pairs with `match` where `None` is a failure
+    /// worth naming: `v.pop().ok_or(MyError::Empty)`.
+    pub fn ok_or<E>(self, err: E) -> Result<T, E> {
+        match self {
+            .Some(v) -> { return .Ok(v) }
+            .None    -> { return .Err(err) }
         }
     }
 

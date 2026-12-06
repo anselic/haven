@@ -1,0 +1,184 @@
+//! Parsing numbers out of text: the `FromStr` trait, its impls for the integer
+//! and float types, and `parse::<T>()` on `str` and `String`.
+//!
+//! ```hv
+//! match token.parse::<f64>() {
+//!     .Ok(num) -> { println(f"got {num}") }
+//!     .Err(e)  -> { println(f"not a number: {e}") }
+//! }
+//! ```
+//!
+//! The accepted syntax follows Rust's `str::parse`. Integers are an optional
+//! sign then one or more decimal digits; `-` is rejected for unsigned types.
+//! Floats are an optional sign then `digits[.digits][e[sign]digits]` (either
+//! side of the `.` may be empty, not both), or `inf`, `infinity` or `nan` in
+//! any case. Nothing else is skipped or allowed: no surrounding whitespace, no
+//! `_` separators, no hex. A float too large for its type becomes infinity, as
+//! in Rust, rather than an error.
+
+extern rt_str_as_bytes(s: str) -> *u8 with []
+extern strlen(s: str) -> u64 with []
+extern rt_str_to_f64(s: str, out: *f64) -> i32 with []
+extern rt_str_to_f32(s: str, out: *f32) -> i32 with []
+
+/// Why a string did not parse as a number.
+pub enum ParseError {
+    /// The string was empty.
+    Empty,
+    /// The string was not a number of the requested kind: a stray character,
+    /// a lone sign, a `-` for an unsigned type, or malformed float syntax.
+    Invalid,
+    /// The integer was too large for the target type.
+    PosOverflow,
+    /// The integer was too small (too negative) for the target type.
+    NegOverflow,
+}
+
+extend ParseError: Display {
+    fn display(*self) -> String {
+        match *self {
+            .Empty       -> { return String::from_str("cannot parse a number from an empty string") }
+            .Invalid     -> { return String::from_str("invalid character in number") }
+            .PosOverflow -> { return String::from_str("number too large to fit in target type") }
+            .NegOverflow -> { return String::from_str("number too small to fit in target type") }
+        }
+    }
+}
+
+/// A type that can be built from text, which is what `parse::<T>()` calls.
+pub trait FromStr {
+    /// Parse the whole of `s` as a `Self`, or say why it is not one.
+    fn from_str(s: str) -> Result<Self, ParseError>
+}
+
+extend str {
+    /// Parse this text as a `T`, e.g. `"42".parse::<i32>()`. The same as
+    /// `T::from_str(text)`; see the module docs for the accepted syntax.
+    pub fn parse<T: FromStr>(*self) -> Result<T, ParseError> = T::from_str(*self)
+}
+
+extend String {
+    /// Parse this String as a `T`, e.g. `s.parse::<f64>()`. A String with an
+    /// embedded NUL byte is `Invalid` (a `str` would silently stop at the NUL).
+    pub fn parse<T: FromStr>(*self) -> Result<T, ParseError> {
+        let text: str = self.as_str()
+        if strlen(text) != self.len() { return .Err(.Invalid) }
+        return T::from_str(text)
+    }
+}
+
+// The one integer parser behind every integer type. `pos_max` is the type's
+// largest value and `neg_max` the magnitude of its smallest (0 for unsigned
+// types, which also reject `-`). A negative result comes back as the
+// two's-complement bits of the value, so the caller's `numerical_cast` to its
+// own width recovers it.
+fn parse_int_bits(s: str, signed: bool, pos_max: u64, neg_max: u64) -> Result<u64, ParseError> {
+    let p: *u8 = rt_str_as_bytes(s)
+    if p[0u64] == 0u8 { return .Err(.Empty) }
+    let i: u64 = 0u64
+    let neg: bool = false
+    if p[0u64] == 43u8 {            // '+'
+        i = 1u64
+    } else if p[0u64] == 45u8 {     // '-'
+        if !signed { return .Err(.Invalid) }
+        neg = true
+        i = 1u64
+    }
+    if p[i] == 0u8 { return .Err(.Invalid) }    // a sign with no digits
+    let limit: u64 = pos_max
+    if neg { limit = neg_max }
+    let mag: u64 = 0u64
+    while p[i] != 0u8 {
+        let b: u8 = p[i]
+        if b < 48u8 || b > 57u8 { return .Err(.Invalid) }   // not '0'..='9'
+        let d: u64 = numerical_cast::<u64>(b - 48u8)
+        // mag * 10 + d <= limit, rearranged so it cannot itself overflow
+        if mag > (limit - d) / 10u64 {
+            if neg { return .Err(.NegOverflow) }
+            return .Err(.PosOverflow)
+        }
+        mag = mag * 10u64 + d
+        i += 1u64
+    }
+    if neg { return .Ok(0u64 - mag) }
+    return .Ok(mag)
+}
+
+extend u8: FromStr {
+    fn from_str(s: str) -> Result<u8, ParseError> {
+        match parse_int_bits(s, false, 255u64, 0u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<u8>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}
+
+extend u16: FromStr {
+    fn from_str(s: str) -> Result<u16, ParseError> {
+        match parse_int_bits(s, false, 65535u64, 0u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<u16>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}
+
+extend u32: FromStr {
+    fn from_str(s: str) -> Result<u32, ParseError> {
+        match parse_int_bits(s, false, 4294967295u64, 0u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<u32>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}
+
+extend u64: FromStr {
+    fn from_str(s: str) -> Result<u64, ParseError> = parse_int_bits(s, false, 0xffffffffffffffffu64, 0u64)
+}
+
+extend i16: FromStr {
+    fn from_str(s: str) -> Result<i16, ParseError> {
+        match parse_int_bits(s, true, 32767u64, 32768u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<i16>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}
+
+extend i32: FromStr {
+    fn from_str(s: str) -> Result<i32, ParseError> {
+        match parse_int_bits(s, true, 2147483647u64, 2147483648u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<i32>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}
+
+extend i64: FromStr {
+    fn from_str(s: str) -> Result<i64, ParseError> {
+        match parse_int_bits(s, true, 0x7fffffffffffffffu64, 0x8000000000000000u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<i64>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}
+
+// Floats go through libc's strtod/strtof, which round correctly; the runtime
+// shim first checks the text against the grammar above, since strtod alone
+// would also accept leading whitespace, hex floats and trailing junk.
+extend f64: FromStr {
+    fn from_str(s: str) -> Result<f64, ParseError> {
+        if rt_str_as_bytes(s)[0u64] == 0u8 { return .Err(.Empty) }
+        let v: f64 = 0.0f64
+        if rt_str_to_f64(s, &v) == 0i32 { return .Err(.Invalid) }
+        return .Ok(v)
+    }
+}
+
+extend f32: FromStr {
+    fn from_str(s: str) -> Result<f32, ParseError> {
+        if rt_str_as_bytes(s)[0u64] == 0u8 { return .Err(.Empty) }
+        let v: f32 = 0.0f32
+        if rt_str_to_f32(s, &v) == 0i32 { return .Err(.Invalid) }
+        return .Ok(v)
+    }
+}

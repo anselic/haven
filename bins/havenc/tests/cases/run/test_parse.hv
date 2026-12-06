@@ -1,0 +1,125 @@
+// `str::parse::<T>()` / `String::parse::<T>()` over std/parse's `FromStr`
+// impls: integer ranges and overflow at both ends, sign rules, rejected
+// syntax, and floats checked against Rust's grammar before strtod.
+
+import std/parse { ParseError }
+
+fn show_i64(r: Result<i64, ParseError>) {
+    match r {
+        .Ok(v)  -> { println(f"ok {v}") }
+        .Err(e) -> { println(f"err: {e}") }
+    }
+}
+
+fn show_u8(r: Result<u8, ParseError>) {
+    match r {
+        .Ok(v)  -> { println(f"ok {v}") }
+        .Err(e) -> { println(f"err: {e}") }
+    }
+}
+
+fn show_i16(r: Result<i16, ParseError>) {
+    match r {
+        .Ok(v)  -> { println(f"ok {v}") }
+        .Err(e) -> { println(f"err: {e}") }
+    }
+}
+
+fn show_u64(r: Result<u64, ParseError>) {
+    match r {
+        .Ok(v)  -> { println(f"ok {v}") }
+        .Err(e) -> { println(f"err: {e}") }
+    }
+}
+
+fn show_i32(r: Result<i32, ParseError>) {
+    match r {
+        .Ok(v)  -> { println(f"ok {v}") }
+        .Err(e) -> { println(f"err: {e}") }
+    }
+}
+
+fn show_f64(r: Result<f64, ParseError>) {
+    match r {
+        .Ok(v)  -> { println(f"ok {v}") }
+        .Err(e) -> { println(f"err: {e}") }
+    }
+}
+
+fn show_f32(r: Result<f32, ParseError>) {
+    match r {
+        .Ok(v)  -> { println(f"ok {v}") }
+        .Err(e) -> { println(f"err: {e}") }
+    }
+}
+
+fn main() -> i32 {
+    println("-- i64")
+    show_i64("42".parse::<i64>())
+    show_i64("-17".parse::<i64>())
+    show_i64("+8".parse::<i64>())
+    show_i64("007".parse::<i64>())
+    show_i64("9223372036854775807".parse::<i64>())
+    show_i64("-9223372036854775808".parse::<i64>())
+    show_i64("9223372036854775808".parse::<i64>())
+    show_i64("-9223372036854775809".parse::<i64>())
+    show_i64("".parse::<i64>())
+    show_i64("-".parse::<i64>())
+    show_i64("12a".parse::<i64>())
+    show_i64(" 1".parse::<i64>())
+    show_i64("1_000".parse::<i64>())
+
+    println("-- u8")
+    show_u8("255".parse::<u8>())
+    show_u8("256".parse::<u8>())
+    show_u8("-1".parse::<u8>())
+    show_u8("-0".parse::<u8>())
+
+    println("-- i16 / i32 / u64")
+    show_i16("-32768".parse::<i16>())
+    show_i16("32768".parse::<i16>())
+    show_i32("-2147483648".parse::<i32>())
+    show_i32("2147483648".parse::<i32>())
+    show_u64("18446744073709551615".parse::<u64>())
+    show_u64("18446744073709551616".parse::<u64>())
+
+    println("-- f64")
+    show_f64("1.5".parse::<f64>())
+    show_f64("-0.25".parse::<f64>())
+    show_f64("3".parse::<f64>())
+    show_f64("1.".parse::<f64>())
+    show_f64(".5".parse::<f64>())
+    show_f64("6.02e23".parse::<f64>())
+    show_f64("1E-3".parse::<f64>())
+    show_f64("1e999".parse::<f64>())
+    show_f64("inf".parse::<f64>())
+    show_f64("-Infinity".parse::<f64>())
+    show_f64("".parse::<f64>())
+    show_f64(".".parse::<f64>())
+    show_f64("1e".parse::<f64>())
+    show_f64("1.5abc".parse::<f64>())
+    show_f64(" 1.5".parse::<f64>())
+    show_f64("0x10".parse::<f64>())
+    match "NaN".parse::<f64>() {
+        .Ok(v)  -> {
+            let is_nan: bool = v != v
+            println(f"nan is nan: {is_nan}")
+        }
+        .Err(_) -> { println("nan rejected") }
+    }
+
+    println("-- f32")
+    show_f32("0.1".parse::<f32>())
+    show_f32("-2.5e2".parse::<f32>())
+
+    println("-- String")
+    let s: String = String::from_str("123")
+    show_i64(s.parse::<i64>())
+    let t: String = String::from_str("4.5")
+    show_f64(t.parse::<f64>())
+    let u: String = String::from_str("1")
+    u.push_byte(0u8)
+    u.push_byte(50u8)
+    show_i64(u.parse::<i64>())
+    return 0
+}

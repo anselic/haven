@@ -43,5 +43,10 @@ fn main() -> i32 {
     if Option::Some::<i32>(0).and_then::<i32>(half_opt).is_none() { acc = acc + 5 } // 91
     if Option::None::<i32>().and_then::<i32>(half_opt).is_none()  { acc = acc + 8 } // 99
 
+    // ok_or: Some(v) -> Ok(v), None -> Err(err); a wrong answer exits early
+    // with a code other than 99. `E` is inferred from the argument.
+    if Option::Some::<i32>(6).ok_or(0u8).unwrap() != 6 { return 1 }
+    if Option::None::<i32>().ok_or(9u8).unwrap_err() != 9u8 { return 2 }
+
     return acc   // 99
 }
