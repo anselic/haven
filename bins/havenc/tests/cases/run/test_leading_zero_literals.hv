@@ -1,0 +1,12 @@
+// Leading zeros in a decimal literal mean nothing: `010` is ten, not C's
+// octal eight. Handy for lining numbers up.
+
+fn main() -> i32 {
+    println(010)          // 10
+    println(007u8)        // 7
+    println(000)          // 0
+    println(00.5)         // 0.5
+    let t = (1, 2)
+    println(t.1 + 0100)   // 102
+    return 0
+}

@@ -179,7 +179,7 @@ fn fits_inline(src: &str, start: usize, end: usize, msg: &str) -> bool {
     col + msg.chars().count() + LABEL_GUTTER <= LABEL_LINE_BUDGET
 }
 
-/// AST/chumsky spans are byte offsets, but ariadne's renderer indexes labels by
+/// AST spans are byte offsets, but ariadne's renderer indexes labels by
 /// char offset. Convert here so multibyte source still underlines the right span
 fn byte_to_char(src: &str, byte: usize) -> usize {
     src[..byte.min(src.len())].chars().count()

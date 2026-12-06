@@ -7,4 +7,3 @@ edition.workspace = true
 ariadne.workspace = true
 yansi.workspace = true
 bumpalo.workspace = true
-chumsky.workspace = true

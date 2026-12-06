@@ -34,22 +34,6 @@ impl Span {
     }
 }
 
-impl chumsky::span::Span for Span {
-    type Context = FileId;
-    type Offset = usize;
-
-    fn context(&self) -> Self::Context { self.file }
-    fn new(context: Self::Context, range: std::ops::Range<Self::Offset>) -> Self {
-        Self {
-            file: context,
-            start: range.start,
-            end: range.end,
-        }
-    }
-    fn start(&self) -> usize { self.start }
-    fn end(&self) -> usize { self.end }
-}
-
 /// One diagnostic, in the shape ariadne renders: a short headline, a primary
 /// span, any number of extra labelled spans, and an optional trailing note.
 ///
@@ -182,7 +166,7 @@ pub enum Token<'a> {
 
     Dot, Comma, Semicolon,
     /// A statement-ending newline: inserted by the lexer's newline pass (see
-    /// `haven_front::parse::lex`) wherever a line break ends a statement, so the
+    /// `haven_front::lexer::lex`) wherever a line break ends a statement, so the
     /// parser can treat it like `;`. Never written in source.
     Newline,
     Colon, ColonColon, Assign, At,
