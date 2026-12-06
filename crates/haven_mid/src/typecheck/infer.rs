@@ -1736,6 +1736,23 @@ pub(crate) fn infer<'a>(
                     cx.node_types.insert(metadata.id, return_type.clone());
                     return Ok(return_type);
                 }
+                // no method by that name. The path below only helps when it is
+                // a struct field holding a fn pointer; otherwise it would
+                // report a missing *field*, when what was written is a call.
+                let fields_ty = match &base_ty {
+                    Type::Pointer(inner) => inner.as_ref(),
+                    t => t,
+                };
+                let has_field = match fields_ty {
+                    Type::Named { def, .. } => cx.types.get(def)
+                        .is_some_and(|i| i.fields.iter().any(|(n, _)| n == field)),
+                    _ => false,
+                };
+                if !has_field {
+                    return Err(Error::new(span, format!(
+                        "no method '{}' on type '{}'", field, cx.show(&base_ty)))
+                        .with_label(span, "called here"));
+                }
             }
 
             // an associated call through a type parameter, `P::new(args)`:
@@ -1912,6 +1929,10 @@ pub(crate) fn check_stmt<'a>(
                 // check it against, so a width-less literal in it defaults
                 // (`let n = 0;` is an `i32`), and an expression that cannot be
                 // typed on its own asks for the annotation back.
+                // a `$`-named local is one the parser made up (`$for_iter`);
+                // naming it would only confuse, and the error already points
+                // at the expression the user wrote.
+                None if name.starts_with('$') => infer(cx, value)?,
                 None => infer(cx, value)
                     .map_err(|e| e.context(format!("cannot infer the type of '{}'", name)))?,
             };

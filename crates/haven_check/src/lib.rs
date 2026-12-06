@@ -2,10 +2,12 @@
 //! typecheck it, handing back the diagnostics and everything the stages learned.
 //!
 //! This is the part of compilation that an editor wants and a build wants
-//! alike. `havenc` calls [`check`] and carries on to monomorphization and
-//! codegen; a language server calls it and stops, reading types and definitions
-//! out of the [`Program`]. Nothing here prints or exits, so the caller decides
-//! what a diagnostic becomes.
+//! alike. [`check`] loads and typechecks the program as written, generics as
+//! templates; [`concretize`] then runs the checks that need concrete types
+//! (monomorphization, ownership, effects). `havenc` carries on from there to
+//! codegen; a language server stops, reading types and definitions out of the
+//! [`Program`]. Nothing here prints or exits, so the caller decides what a
+//! diagnostic becomes.
 
 pub mod deps;
 
@@ -19,7 +21,7 @@ use haven_common::diag::{Diagnostic, Files};
 use haven_common::target::TargetSpec;
 use haven_front::module::{self, LoadFailure, PreludeSource, ReadSource};
 use haven_meta::HavenMeta;
-use haven_mid::typecheck;
+use haven_mid::{effects, mono, own, typecheck};
 
 /// What to check, and against which dependencies. Mirrors the arguments of
 /// [`module::load_and_merge`], which documents each in full.
@@ -109,6 +111,65 @@ pub fn check<'a>(input: &CheckInput<'_>, arena: &'a Bump) -> Checked<'a> {
     }
 }
 
+/// A program with every generic expanded into its concrete instances, checked
+/// again as a whole, with ownership's destructor calls inserted. What codegen
+/// lowers.
+pub struct Concrete<'a> {
+    pub ast: Vec<ast::TopLevel<'a>>,
+    /// The types of the concrete program; describes `ast`, not the
+    /// [`Program`]'s templates.
+    pub cx: typecheck::Context<'a>,
+}
+
+/// Run the checks that need concrete types: monomorphization, the second
+/// typecheck over the instances it creates, ownership, and effects.
+///
+/// Call it only on a [`Program`] whose [`check`] came back without
+/// diagnostics. `program.ast` is left as it was, so whatever was read out of
+/// it (types, definitions) still holds; `program.defs` gains an entry per
+/// instance. Each stage needs the previous one to have passed, so on failure
+/// the diagnostics are all from one stage.
+pub fn concretize<'a>(program: &mut Program<'a>, arena: &'a Bump)
+    -> Result<Concrete<'a>, Vec<Diagnostic>>
+{
+    let Program { ast, defs, impls, cx: template_cx, .. } = program;
+    let errors = |stage: &'static str, errs: &[ast::Error]|
+        errs.iter().map(|e| Diagnostic::error(stage, e)).collect::<Vec<_>>();
+
+    // mono extends `defs` with one entry per instance it mints, which is what
+    // lets the second typecheck below match a match-arm pattern (which names
+    // the template) against a scrutinee whose type names the instance.
+    let mut concrete = mono::monomorphize(
+        ast, defs, arena, &template_cx.node_types, &template_cx.inferred_type_args,
+        &template_cx.variant_enums, impls,
+    ).map_err(|e| errors("Monomorphization error", &[e]))?;
+
+    // mono dropped every trait node and substituted every bounded type param,
+    // so the concrete program has no impls left to check. A method of a
+    // generic `extend` is a template, and mono rewrote each call to one into a
+    // direct call on its instance; what is left in the member table is the
+    // concrete impls, plus the per-instance destructors ownership reads.
+    // TODO: this re-checks the whole program (prelude, std, every concrete fn)
+    // from scratch, when only the new instances need checking.
+    let mut cx = typecheck::Context::new();
+    let errs = typecheck::typecheck_program(&mut cx, &concrete, &[], defs);
+    if !errs.is_empty() {
+        return Err(errors("Typecheck error", &errs));
+    }
+
+    // reject use-after-move and insert the `delete` calls that destroy every
+    // owner exactly once. Runs where every type's `Copy`-ness is decidable,
+    // and before effects, so a `without Alloc` function is judged on the
+    // destructors it actually ends up calling.
+    own::ownership_check(&mut concrete, &mut cx, defs.lang().delete, impls)
+        .map_err(|errs| errors("Ownership error", &errs))?;
+
+    effects::check_program(&concrete, defs, &cx.node_types)
+        .map_err(|errs| errors("Check error", &errs))?;
+
+    Ok(Concrete { ast: concrete, cx })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +234,70 @@ mod tests {
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(diags[0].starts_with("Error: cannot read entry file"), "{diags:?}");
         assert!(!has_program);
+    }
+
+    /// Check `src` freestanding, then run [`concretize`] on it. Returns the
+    /// late diagnostics as `stage: msg`.
+    fn late(src: &str) -> Vec<String> {
+        let (_dir, entry) = entry_with(src);
+        let arena = Bump::new();
+        let target = TargetSpec::host().unwrap();
+        let (deps, direct_deps) = (HashMap::new(), HashSet::new());
+        let mut checked = check(&CheckInput {
+            entry: &entry,
+            package: None,
+            prelude: PreludeSource::None,
+            deps: &deps,
+            direct_deps: &direct_deps,
+            default_std: None,
+            target: &target,
+            read: &module::read_from_disk,
+        }, &arena);
+        assert!(checked.diags.is_empty(), "{:?}", checked.diags);
+        match concretize(checked.program.as_mut().unwrap(), &arena) {
+            Ok(_) => Vec::new(),
+            Err(diags) => diags.iter().map(|d| format!("{}: {}", d.stage, d.msg)).collect(),
+        }
+    }
+
+    #[test]
+    fn a_generic_program_concretizes_cleanly() {
+        let diags = late("fn id<T>(x: T) -> T { return x }\nfn main() -> i32 { return id(0) }\n");
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    /// An effect violation passes the first typecheck and is caught only by
+    /// the late stages, which hand it back as data instead of exiting.
+    #[test]
+    fn an_effect_error_comes_back_as_data() {
+        let diags = late("extern io() -> i32 with IO\n\
+                          fn main() -> i32 with [] { return io() }\n");
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(diags[0].starts_with("Check error: "), "{diags:?}");
+    }
+
+    /// A type name that resolves to nothing is reported at the name, not at
+    /// the whole item that wrote it.
+    #[test]
+    fn an_unknown_type_is_reported_at_its_name() {
+        let src = "fn f(x: Nope) -> i32 { return 0 }\nfn main() -> i32 { return 0 }\n";
+        let (_dir, entry) = entry_with(src);
+        let arena = Bump::new();
+        let target = TargetSpec::host().unwrap();
+        let (deps, direct_deps) = (HashMap::new(), HashSet::new());
+        let checked = check(&CheckInput {
+            entry: &entry,
+            package: None,
+            prelude: PreludeSource::None,
+            deps: &deps,
+            direct_deps: &direct_deps,
+            default_std: None,
+            target: &target,
+            read: &module::read_from_disk,
+        }, &arena);
+        assert_eq!(checked.diags.len(), 1, "{:?}", checked.diags);
+        let span = checked.diags[0].span.expect("a placed diagnostic");
+        assert_eq!(&src[span.start..span.end], "Nope", "{:?}", checked.diags[0]);
     }
 
     /// The source hook wins over the file on disk: this is how an editor's

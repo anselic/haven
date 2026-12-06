@@ -359,6 +359,9 @@ pub struct Defs<'a> {
     prelude: Option<ModId>,
     /// Compiler-known definitions, resolved from `prelude` at load time.
     lang: LangItems,
+    /// Every named type written in the program and resolved: where it was
+    /// written, and what it names. See [`Defs::type_refs`].
+    type_refs: Vec<(Span, DefId)>,
 }
 
 impl<'a> Defs<'a> {
@@ -414,6 +417,21 @@ impl<'a> Defs<'a> {
     }
 
     pub fn members(&self) -> &MemberTable<'a> { &self.members }
+
+    /// Record where each named type was written, once resolution is done.
+    pub fn set_type_refs(&mut self, refs: Vec<(Span, DefId)>) {
+        self.type_refs = refs;
+    }
+
+    /// Every type name the program wrote that resolved to a definition: the
+    /// `String` in `x: String`, the `Result` and the `String` in
+    /// `-> Result<f64, String>`, as the span of the name and the struct, enum,
+    /// or alias it names. A name that resolved to a type parameter is not
+    /// in here. Spans point into whichever module wrote the name, std included;
+    /// an alias is recorded as the alias, not what it expands to.
+    pub fn type_refs(&self) -> &[(Span, DefId)] {
+        &self.type_refs
+    }
 
     /// Mint the synthetic payload struct for one data variant of `enum_`. Its
     /// symbol is `<enum symbol>$<variant>`, which is why it is `Fixed`: it is

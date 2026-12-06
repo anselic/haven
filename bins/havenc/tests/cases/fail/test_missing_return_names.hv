@@ -1,0 +1,11 @@
+//@ error: function 'parse': not all paths return a value
+//@ error: declared return type is 'core/result::Result<f64, std/string::String>'
+// the message names the function and its return type as written, not the
+// mangled symbol (`pkg$parse`) or a raw definition id (`#358<f64, #13>`)
+fn parse(s: String) -> Result<f64, String> {
+    if s.len() > 0 {
+        return Result::Ok(1.0)
+    }
+}
+
+fn main() -> i32 { return 0 }

@@ -211,6 +211,8 @@ fn inherent_extend<'a>(name: &'a str, generics: &[GenericParam<'a>], methods: Ve
                 GenericArg::Type(Type::path(Path::single(name))),
             GenericParam::Const(name, _) => GenericArg::Const(ConstVal::Param(name)),
         }).collect(),
+        // made up, not written: the struct's own name is its declaration.
+        span: Loc::unknown(),
     };
     TopLevelNode::Extend {
         target,
@@ -1021,6 +1023,8 @@ impl<'a> Parser<'a> {
     fn named_ty(&mut self) -> PResult<Type<'a>> {
         let start = self.pos;
         let path = self.path("a type name")?;
+        // where the name itself was written, without any `<...>` after it.
+        let at = Loc(self.span_from(start));
         // the built-in names are keywords, so they only ever appear unqualified:
         // `geo::i32` names a type called `i32` in `geo`.
         let scalar = match path.as_single() {
@@ -1040,7 +1044,7 @@ impl<'a> Parser<'a> {
             _ => None,
         };
         if !self.eat(&Token::BinaryOp(BinaryOp::Lt)) {
-            return Ok(scalar.unwrap_or(Type::Path { path, args: Vec::new() }));
+            return Ok(scalar.unwrap_or(Type::Path { path, args: Vec::new(), span: at }));
         }
         // an integer is a size; anything else parses as a type, and a bare name
         // that turns out to be a const parameter is reclassified downstream.
@@ -1065,7 +1069,7 @@ impl<'a> Parser<'a> {
                 Err(x) if x > 0 && x <= 64 => ConstVal::Lit(x as usize),
                 Err(x) => return Err(SyntaxError::new(span, format!(
                     "invalid SIMD size parameter: {x} (must be between 1 and 64)"))),
-                Ok(Type::Path { ref path, ref args }) if args.is_empty() && path.as_single().is_some() =>
+                Ok(Type::Path { ref path, ref args, .. }) if args.is_empty() && path.as_single().is_some() =>
                     ConstVal::Param(path.as_single().unwrap()),
                 Ok(_) => return Err(SyntaxError::new(span,
                     "simd<...> lane count (second argument) must be an integer or a const parameter")),
@@ -1081,7 +1085,7 @@ impl<'a> Parser<'a> {
                     "const argument '{x}' in generic type '{path}<...>' must be between 0 and {MAX_CONST_ARG}"))),
             });
         }
-        Ok(Type::Path { path, args: gargs })
+        Ok(Type::Path { path, args: gargs, span: at })
     }
 }
 

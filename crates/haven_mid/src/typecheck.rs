@@ -287,13 +287,15 @@ fn check_toplevel<'a>(
     node: &TopLevel<'a>,
 ) -> Result<(), Error> {
     match &node.value {
-        TopLevelNode::Function { name, attributes, generics, params, return_type, body, .. } => {
+        TopLevelNode::Function { def, attributes, generics, params, return_type, body, .. } => {
+            // how the item reads in a message: its source name, not its symbol.
+            let shown = cx.name_of(*def);
             if attributes.iter().any(|a| a.value.name == "export") {
                 // monomorphization isn't implemented yet, so a generic function
                 // has no single concrete ABI to export
                 if !generics.is_empty() {
                     return Err(Error::new(node.span, format!(
-                        "@export function '{}' cannot be generic", name)));
+                        "@export function '{}' cannot be generic", shown)));
                 }
                 for (param_name, ty) in params {
                     // resolve enum names first (@export can't be generic) so an
@@ -301,14 +303,14 @@ fn check_toplevel<'a>(
                     let ty = ty.clone();
                     if let Err(msg) = check_export_type(&ty, &cx.types, &cx.enums, &cx.names) {
                         return Err(Error::new(node.span, format!(
-                            "parameter '{}' in @export function '{}': {}", param_name, name, msg))
+                            "parameter '{}' in @export function '{}': {}", param_name, shown, msg))
                             .with_label(node.span, format!("parameter '{}'", param_name)));
                     }
                 }
                 let return_type = return_type.clone();
                 if let Err(msg) = check_export_type(&return_type, &cx.types, &cx.enums, &cx.names) {
                     return Err(Error::new(node.span, format!(
-                        "return type in @export function '{}': {}", name, msg))
+                        "return type in @export function '{}': {}", shown, msg))
                         .with_label(node.span, "return type"));
                 }
             }
@@ -337,7 +339,7 @@ fn check_toplevel<'a>(
                     for b in bounds {
                         if !cx.traits.contains_key(&b.def) {
                             return Err(Error::new(node.span, format!(
-                                "unknown trait '{}' in bound '{}: {}' of '{}'", b, pn, b, name)));
+                                "unknown trait '{}' in bound '{}: {}' of '{}'", b, pn, b, shown)));
                         }
                     }
                 }
@@ -350,18 +352,18 @@ fn check_toplevel<'a>(
             for (pname, ty) in params {
                 if let Err(msg) = check_const_scope(&cx.const_generics, ty) {
                     return Err(Error::new(node.span, format!(
-                        "parameter '{}' of '{}': {}", pname, name, msg))
+                        "parameter '{}' of '{}': {}", pname, shown, msg))
                         .with_label(node.span, format!("parameter '{}'", pname)));
                 }
             }
             if let Err(msg) = check_const_scope(&cx.const_generics, return_type) {
-                return Err(Error::new(node.span, format!("return type of '{}': {}", name, msg))
+                return Err(Error::new(node.span, format!("return type of '{}': {}", shown, msg))
                     .with_label(node.span, "return type"));
             }
 
             let return_ty = return_type.clone();
             if let Err(msg) = check_type_resolves(cx, &return_ty) {
-                return Err(Error::new(node.span, format!("return type of '{}': {}", name, msg))
+                return Err(Error::new(node.span, format!("return type of '{}': {}", shown, msg))
                     .with_label(node.span, "return type"));
             }
 
@@ -381,7 +383,7 @@ fn check_toplevel<'a>(
                 let resolved = ty.clone();
                 if let Err(msg) = check_type_resolves(cx, &resolved) {
                     return Err(Error::new(node.span, format!(
-                        "parameter '{}' of '{}': {}", pname, name, msg))
+                        "parameter '{}' of '{}': {}", pname, shown, msg))
                         .with_label(node.span, format!("parameter '{}'", pname)));
                 }
                 cx.insert(pname, Some(Binding::Param(pname)), resolved);
@@ -403,15 +405,15 @@ fn check_toplevel<'a>(
                 // control can fall off its end, not that a value is missing.
                 return Err(if return_ty == Type::Never {
                     Error::new(node.span,
-                        format!("function '{}' can fall off its end", name))
+                        format!("function '{}' can fall off its end", shown))
                         .with_label(node.span,
                             "declared '!', so it must never return")
                         .with_note("end it with `abort(...)` or a call that never returns")
                 } else {
                     Error::new(node.span,
-                        format!("function '{}': not all paths return a value", name))
+                        format!("function '{}': not all paths return a value", shown))
                         .with_label(node.span,
-                            format!("declared return type is '{}'", return_type))
+                            format!("declared return type is '{}'", cx.show(return_type)))
                 });
             }
 
@@ -424,18 +426,20 @@ fn check_toplevel<'a>(
         // extern declarations have no body to check, but their signature types
         // must still resolve (so an unknown or not-yet-supported generic struct
         // type is caught at typecheck, not by a codegen panic).
-        TopLevelNode::Extern { name, params, return_type, .. } => {
+        TopLevelNode::Extern { name, def, params, return_type, .. } => {
+            // how the item reads in a message: its source name, not its symbol.
+            let shown = cx.name_of(*def);
             for (pname, ty) in params {
                 let resolved = ty.clone();
                 if let Err(msg) = check_type_resolves(cx, &resolved) {
                     return Err(Error::new(node.span, format!(
-                        "parameter '{}' of extern '{}': {}", pname, name, msg))
+                        "parameter '{}' of extern '{}': {}", pname, shown, msg))
                         .with_label(node.span, format!("parameter '{}'", pname)));
                 }
             }
             let resolved_ret = return_type.clone();
             if let Err(msg) = check_type_resolves(cx, &resolved_ret) {
-                return Err(Error::new(node.span, format!("return type of extern '{}': {}", name, msg))
+                return Err(Error::new(node.span, format!("return type of extern '{}': {}", shown, msg))
                     .with_label(node.span, "return type"));
             }
             // a mask (`simd<bool, N>`) is LLVM's bit-packed `<N x i1>`, which has
@@ -446,17 +450,19 @@ fn check_toplevel<'a>(
                 if let Some((pname, _)) = params.iter().find(|(_, t)| is_mask(t)) {
                     return Err(Error::new(node.span, format!(
                         "parameter '{}' of extern '{}': a mask (`simd<bool, N>`) is not allowed across `extern`",
-                        pname, name))
+                        pname, shown))
                         .with_note("pass integer lanes instead: `simd_mask_to_int::<T, N>(mask)`"));
                 }
                 if is_mask(return_type) {
                     return Err(Error::new(node.span, format!(
-                        "return type of extern '{}': a mask (`simd<bool, N>`) is not allowed across `extern`", name)));
+                        "return type of extern '{}': a mask (`simd<bool, N>`) is not allowed across `extern`", shown)));
                 }
             }
         }
 
-        TopLevelNode::Struct { name, generics, fields, .. } => {
+        TopLevelNode::Struct { def, generics, fields, .. } => {
+            // how the item reads in a message: its source name, not its symbol.
+            let shown = cx.name_of(*def);
             // the struct's own type and const params are in scope inside its fields:
             // `T` resolves to `Param`, and a `[T; N]` size names the const param `N`.
             let const_params: Vec<&'a str> = generics.iter().filter_map(|g| match g {
@@ -468,30 +474,32 @@ fn check_toplevel<'a>(
             for (field_name, field_ty) in fields {
                 if !seen.insert(*field_name) {
                     return Err(Error::new(node.span, format!(
-                        "Duplicate field '{}' in struct '{}'", field_name, name)));
+                        "Duplicate field '{}' in struct '{}'", field_name, shown)));
                 }
                 // resolve the struct's own type params to `Param` first, so they
                 // aren't reported as unknown struct names.
                 let resolved = field_ty.clone();
                 if let Err(msg) = check_type_resolves(cx, &resolved) {
                     return Err(Error::new(node.span, format!(
-                        "in field '{}' of struct '{}': {}", field_name, name, msg))
+                        "in field '{}' of struct '{}': {}", field_name, shown, msg))
                         .with_label(node.span, format!("field '{}'", field_name)));
                 }
                 // every `ConstVal::Param` in the field (an `[T; N]` size) must name
                 // one of the struct's declared const params.
                 if let Err(msg) = check_const_scope(&const_params, &resolved) {
                     return Err(Error::new(node.span, format!(
-                        "in field '{}' of struct '{}': {}", field_name, name, msg))
+                        "in field '{}' of struct '{}': {}", field_name, shown, msg))
                         .with_label(node.span, format!("field '{}'", field_name)));
                 }
             }
         }
 
-        TopLevelNode::Global { name, ty, value, .. } => {
+        TopLevelNode::Global { def, ty, value, .. } => {
+            // how the item reads in a message: its source name, not its symbol.
+            let shown = cx.name_of(*def);
             if let Err(msg) = check_type_resolves(cx, ty) {
-                return Err(Error::new(node.span, format!("in global '{}': {}", name, msg))
-                    .with_label(node.span, format!("global '{}'", name)));
+                return Err(Error::new(node.span, format!("in global '{}': {}", shown, msg))
+                    .with_label(node.span, format!("global '{}'", shown)));
             }
             check_const_initializer(cx, value)?;
             check_expr(cx, ty, value)?;

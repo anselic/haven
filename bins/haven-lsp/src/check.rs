@@ -90,7 +90,7 @@ fn check(plan: &Plan, docs: &Docs, anchor: &Url) -> (Vec<(Url, Diagnostic)>, Fou
     };
 
     let arena = Bump::new();
-    let Checked { files, diags, program } = haven_check::check(&CheckInput {
+    let Checked { files, mut diags, mut program } = haven_check::check(&CheckInput {
         entry: &plan.entry,
         package: plan.package.as_deref(),
         prelude,
@@ -106,6 +106,14 @@ fn check(plan: &Plan, docs: &Docs, anchor: &Url) -> (Vec<(Url, Diagnostic)>, Fou
         index: program.as_ref().map(|p| index::build(p, &files, &sources)).unwrap_or_default(),
         library_roots: sources.library_roots(),
     };
+    // the checks that need concrete types (ownership, effects, ...) run only
+    // on a program that typechecked, as they do in a build. They leave the
+    // program the index was read from as it was.
+    if let Some(program) = program.as_mut().filter(|_| diags.is_empty())
+        && let Err(late) = haven_check::concretize(program, &arena)
+    {
+        diags = late;
+    }
     (diags.iter().map(|d| convert(d, &files, docs, anchor)).collect(), found)
 }
 

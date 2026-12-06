@@ -1,9 +1,9 @@
 //! `haven-lsp`: a Language Server Protocol server for Haven.
 //!
 //! It speaks LSP over stdin/stdout. Whenever an open document changes, it
-//! re-checks the package that document belongs to - the same load, resolve, and
-//! typecheck `havenc` runs, through `haven_check` - and publishes the
-//! diagnostics. Unsaved edits are checked as they stand in the editor, not as
+//! re-checks the package that document belongs to - every check `havenc` runs
+//! before codegen (load, resolve, typecheck, monomorphization, ownership,
+//! effects), through `haven_check` - and publishes the diagnostics. Unsaved edits are checked as they stand in the editor, not as
 //! they are on disk. Each check also leaves behind an index of the package's
 //! files (see [`index`]), so hover and go-to-definition are answered from the
 //! latest check.

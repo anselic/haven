@@ -129,6 +129,7 @@ pub fn build(program: &Program<'_>, files: &Files<'_>, sources: &Sources) -> Ind
     for item in &program.ast {
         b.top_level(item);
     }
+    b.type_refs();
     b.out
 }
 
@@ -247,10 +248,15 @@ impl<'c, 'a> Builder<'c, 'a> {
 
     /// Where definition `def` is named at its declaration.
     fn def_target(&self, def: DefId) -> Option<Target> {
-        let item = self.by_def.get(&def)?;
+        // an alias is not in the program any more (resolution expanded every
+        // use and dropped it), but its definition still says where it was.
+        let span = match self.by_def.get(&def) {
+            Some(item) => item.span,
+            None => self.p.defs.get(def).span,
+        };
         let name = self.declared_name(def);
-        let at = find_word(self.source(&item.span)?, item.span.start, item.span.end, name)?;
-        self.target(&item.span, at, at + name.len())
+        let at = find_word(self.source(&span)?, span.start, span.end, name)?;
+        self.target(&span, at, at + name.len())
     }
 
     /// Where struct field or enum variant `member` of `owner` is declared.
@@ -288,7 +294,7 @@ impl<'c, 'a> Builder<'c, 'a> {
         if links.is_empty() {
             String::new()
         } else {
-            format!("\n---\nGo to {}", links.join(" | "))
+            format!("\n\n---\n\nGo to {}", links.join(" | "))
         }
     }
 
@@ -307,7 +313,7 @@ impl<'c, 'a> Builder<'c, 'a> {
 
         let traits = if mentions_param(ty) { Vec::new() } else { self.notable_traits(ty) };
         if !traits.is_empty() {
-            md.push_str("\n---\nImplements ");
+            md.push_str("\n\n---\n\nImplements ");
             md.push_str(&traits.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(", "));
         }
 
@@ -322,8 +328,9 @@ impl<'c, 'a> Builder<'c, 'a> {
             None => {}
         }
         if !layout.is_empty() {
-            md.push_str("\n---\n");
+            md.push_str("\n\n---\n\n`");
             md.push_str(&layout.join(", "));
+            md.push('`');
         }
         md
     }
@@ -399,6 +406,28 @@ impl<'c, 'a> Builder<'c, 'a> {
                     self.item_markdown(item));
             }
             TopLevelNode::Extend { .. } => {}
+        }
+    }
+
+    /// Every type name written in the package's files - `String` in
+    /// `x: String`, each of `Result` and `String` in `-> Result<f64, String>` -
+    /// hovers as the type's declaration and goes to it.
+    fn type_refs(&mut self) {
+        for &(span, def) in self.p.defs.type_refs() {
+            // `record_to` keeps only the package's own files.
+            let markdown = match self.by_def.get(&def).copied() {
+                Some(item) => self.item_markdown(item),
+                // an alias, dropped from the program: show it as written.
+                None => match self.source(&self.p.defs.get(def).span) {
+                    Some(src) => {
+                        let at = self.p.defs.get(def).span;
+                        code(src.get(at.start..at.end).unwrap_or("").trim())
+                    }
+                    None => continue,
+                },
+            };
+            let target = self.def_target(def);
+            self.record_to(span, span.start, span.end, markdown, target);
         }
     }
 
@@ -681,7 +710,7 @@ impl<'c, 'a> Builder<'c, 'a> {
         md.push_str(&code(&format!("{}: {}", field, self.show(&ty))));
         md.push_str(&self.type_facts(&ty));
         if let Some(docs) = owner.and_then(|o| self.member_docs(o, field)) {
-            md.push_str("\n---\n");
+            md.push_str("\n\n---\n\n");
             md.push_str(&docs);
         }
         md.push_str(&self.type_links(&ty));
@@ -743,7 +772,7 @@ impl<'c, 'a> Builder<'c, 'a> {
             md.push_str(&self.type_facts(&Type::Named { def, args: Vec::new() }));
         }
         if let Some(docs) = self.source(&item.span).and_then(|src| docs_above(src, item.span.start)) {
-            md.push_str("\n---\n");
+            md.push_str("\n\n---\n\n");
             md.push_str(&docs);
         }
         md
@@ -892,7 +921,7 @@ impl<'c, 'a> Builder<'c, 'a> {
         };
         md.push_str(&code(&shown.unwrap_or_else(|| variant.to_string())));
         if let Some(docs) = self.member_docs(enum_def, variant) {
-            md.push_str("\n---\n");
+            md.push_str("\n\n---\n\n");
             md.push_str(&docs);
         }
         md
@@ -1221,7 +1250,7 @@ fn main() -> i32 {
     }
 
     /// The facts line of an `i32`, and of anything else that is 4 plain bytes.
-    const I32: &str = "\n---\nsize = 4, align = 0x4, no Delete";
+    const I32: &str = "\n\n---\n\n`size = 4, align = 0x4, no Delete`";
 
     #[test]
     fn hovers_show_types_signatures_and_docs() {
@@ -1232,7 +1261,7 @@ fn main() -> i32 {
         assert_eq!(hover(&e, "total", 1, 1), code("let total: i32") + I32);
         // a named type links to its definition.
         let p = hover(&e, "p = P", 0, 0);
-        assert!(p.starts_with(&format!("{}{I32}\n---\nGo to [P](file:///", code("let p: P"))), "{p}");
+        assert!(p.starts_with(&format!("{}{I32}\n\n---\n\nGo to [P](file:///", code("let p: P"))), "{p}");
         assert!(p.ends_with("main.hv#L2,8)"), "{p}");
         // a parameter.
         assert_eq!(hover(&e, "a + b", 0, 0), code("a: i32") + I32);
@@ -1243,6 +1272,7 @@ fn main() -> i32 {
 {}", code("main"),
             code("fn add(a: i32, b: i32) -> i32"))), "{add}");
         assert!(add.ends_with("---
+
 Adds two numbers.
 
 Wraps on overflow."), "{add}");
@@ -1253,14 +1283,18 @@ Wraps on overflow."), "{add}");
         let get = hover(&e, "get()", 0, 1);
         assert_eq!(get, format!("{}
 {}
+
 ---
+
 Get x.", code("P"), code("fn get(*self) -> i32")));
 
         // a field read, with the field's own docs.
         let x = hover(&e, "p.x", 0, 2);
         assert_eq!(x, format!("{}
 {}{I32}
+
 ---
+
 The x coordinate.", code("P"), code("x: i32")));
 
         // a struct literal's name shows the struct.
@@ -1269,12 +1303,15 @@ The x coordinate.", code("P"), code("x: i32")));
     x: i32,
 }"), "{p}");
         assert!(p.ends_with("---
+
 A point."), "{p}");
 
         // enum variants, spelled out and as `.Variant`, in expressions and patterns.
         let circle = format!("{}
 {}
+
 ---
+
 Round.", code("Shape"), code("Circle(i32)"));
         assert_eq!(hover(&e, "Shape::Circle(2)", 0, 8), circle);
         assert_eq!(hover(&e, ".Circle(radius)", 0, 2), circle);
@@ -1377,23 +1414,23 @@ fn main() -> i32 {
             let offset = FACTS.find(needle).unwrap_or_else(|| panic!("no {needle:?}")) + 4;
             let md = hover_at(&e, offset).unwrap_or_else(|| panic!("no hover at {needle:?}")).markdown.clone();
             // the facts sit between the type and the links.
-            md.split("\n---\nGo to").next().unwrap().to_string()
+            md.split("\n\n---\n\nGo to").next().unwrap().to_string()
         };
 
-        assert_eq!(at("let r ="), code("let r: Res") + "\n---\nsize = 4, align = 0x4, needs Delete");
+        assert_eq!(at("let r ="), code("let r: Res") + "\n\n---\n\n`size = 4, align = 0x4, needs Delete`");
         assert_eq!(at("let pair ="),
-            code("let pair: Pair<i64>") + "\n---\nsize = 16 (0x10), align = 0x8, no Delete");
+            code("let pair: Pair<i64>") + "\n\n---\n\n`size = 16 (0x10), align = 0x8, no Delete`");
         // a destructor is needed by whatever holds a value that has one.
         assert_eq!(at("let held ="),
-            code("let held: Pair<Res>") + "\n---\nsize = 8, align = 0x4, needs Delete");
+            code("let held: Pair<Res>") + "\n\n---\n\n`size = 8, align = 0x4, needs Delete`");
         // an `i32` tag, then the payload aligned for its `i64`.
         assert_eq!(at("let o:"),
-            code("let o: Opt<i64>") + "\n---\nsize = 16 (0x10), align = 0x8, no Delete");
+            code("let o: Opt<i64>") + "\n\n---\n\n`size = 16 (0x10), align = 0x8, no Delete`");
         assert_eq!(at("let c ="), code("let c: Count")
-            + "\n---\nImplements `Iterator<Item = i64>`\n---\nsize = 8, align = 0x8, no Delete");
+            + "\n\n---\n\nImplements `Iterator<Item = i64>`\n\n---\n\n`size = 8, align = 0x8, no Delete`");
 
         // a type's own hover measures it, unless it is generic.
-        assert!(at("ct Res").ends_with("\n---\nsize = 4, align = 0x4, needs Delete"), "{}", at("ct Res"));
+        assert!(at("ct Res").ends_with("\n\n---\n\n`size = 4, align = 0x4, needs Delete`"), "{}", at("ct Res"));
         assert!(!at("ct Pair").contains("size ="), "{}", at("ct Pair"));
     }
 
@@ -1434,6 +1471,65 @@ fn main() -> i32 {
 
         // an operator or a literal has nothing to go to, even inside a call.
         assert!(definition_at(&e, offset("radius * 3", 0, 7)).is_none());
+    }
+
+    /// A type name written in a type - a parameter's, a return type, a nested
+    /// generic argument, a `let` annotation, a field, an alias's body - goes to
+    /// the type's declaration and hovers as it.
+    #[test]
+    fn type_names_in_annotations_go_to_their_declarations() {
+        const TYPES: &str = "struct P { x: i32 }
+
+enum E<T> { A(T), B }
+
+type Ps = E<P>
+
+struct Holder { p: P, e: E<P> }
+
+fn take(p: P, e: E<P>) -> E<P> { return e }
+
+fn alias(v: Ps) -> Ps { return v }
+
+fn main() -> i32 {
+    let q: P = P { x: 1 }
+    let h: Holder = Holder { p: q, e: E::B }
+    return 0
+}
+";
+        let (e, _) = entries_of(TYPES, false);
+        let at = |needle: &str, nth: usize| TYPES.match_indices(needle).nth(nth)
+            .unwrap_or_else(|| panic!("no occurrence {nth} of {needle:?}")).0;
+        let goes_to = |needle: &str, nth: usize, skip: usize| definition_at(&e, at(needle, nth) + skip)
+            .unwrap_or_else(|| panic!("no definition at {needle:?} #{nth}")).range.start;
+        let decl = |needle: &str, skip: usize| {
+            let b = at(needle, 0) + skip;
+            let (line, character) = diag::line_col(TYPES, b);
+            Position { line: line as u32, character: character as u32 }
+        };
+        let p = decl("struct P", 7);
+        let en = decl("enum E", 5);
+
+        // a parameter's type, and both halves of a generic one.
+        assert_eq!(goes_to("p: P,", 0, 3), p);
+        assert_eq!(goes_to("e: E<P>)", 0, 3), en);
+        assert_eq!(goes_to("e: E<P>)", 0, 5), p);
+        // the return type.
+        assert_eq!(goes_to("-> E<P>", 0, 3), en);
+        assert_eq!(goes_to("-> E<P>", 0, 5), p);
+        // a field's type, and an alias's body.
+        assert_eq!(goes_to("p: P, e", 0, 3), p);
+        assert_eq!(goes_to("type Ps = E<P>", 0, 10), en);
+        // an alias goes to the alias, not to what it expands to.
+        assert_eq!(goes_to("v: Ps", 0, 3), decl("type Ps", 5));
+        // a `let` annotation.
+        assert_eq!(goes_to("q: P", 0, 3), p);
+        assert_eq!(goes_to("h: Holder", 0, 3), decl("struct Holder", 7));
+
+        // the hover is the type's own.
+        let md = hover_at(&e, at("q: P", 0) + 3).unwrap().markdown.clone();
+        assert!(md.contains("struct P {"), "{md}");
+        // a scalar names no declaration.
+        assert!(definition_at(&e, at("x: i32", 0) + 3).is_none());
     }
 
     #[test]

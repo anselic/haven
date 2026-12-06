@@ -32,6 +32,35 @@ impl Span {
     pub fn unknown() -> Self {
         Self { file: FileId::UNKNOWN, start: 0, end: 0 }
     }
+
+    /// Whether this is the placeholder [`Span::unknown`], pointing at nothing.
+    pub fn is_unknown(&self) -> bool {
+        self.file == FileId::UNKNOWN
+    }
+}
+
+/// Where a piece of syntax was written, carried inside a value that is compared
+/// and hashed by meaning: two [`Type`]s naming `Vec<i32>` are the same type
+/// wherever each was written. So a `Loc` is always equal to every other `Loc`
+/// and hashes to nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct Loc(pub Span);
+
+impl Loc {
+    /// No position: for syntax the compiler made up rather than read.
+    pub fn unknown() -> Self {
+        Loc(Span::unknown())
+    }
+}
+
+impl PartialEq for Loc {
+    fn eq(&self, _: &Self) -> bool { true }
+}
+
+impl Eq for Loc {}
+
+impl std::hash::Hash for Loc {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
 }
 
 /// One diagnostic, in the shape ariadne renders: a short headline, a primary
@@ -409,7 +438,10 @@ pub enum Type<'a> {
     /// This is what used to be spelled `Struct { name }` in parser output, where
     /// "struct" was a lie roughly a third of the time and both typecheck and
     /// monomorphization had to re-disambiguate it independently.
-    Path { path: Path<'a>, args: Vec<GenericArg<'a>> },
+    ///
+    /// `span` covers the path as written (`geo::Point` in `geo::Point<i32>`),
+    /// so a tool can say where a resolved type was named.
+    Path { path: Path<'a>, args: Vec<GenericArg<'a>>, span: Loc },
     /// A resolved named type. Its definition records whether it is a struct,
     /// enum, or synthetic payload type.
     ///
@@ -432,7 +464,7 @@ pub enum Type<'a> {
 impl<'a> Type<'a> {
     /// A named type as written, before resolution.
     pub fn path(path: Path<'a>) -> Self {
-        Type::Path { path, args: Vec::new() }
+        Type::Path { path, args: Vec::new(), span: Loc::unknown() }
     }
 
     /// A resolved named type with no generic arguments - the common case, and
@@ -491,8 +523,8 @@ impl<'a> Display for Type<'a> {
             Simd(inner, size) => write!(f, "simd[{}, {}]", inner, size),
             Str => write!(f, "str"),
             Never => write!(f, "!"),
-            Path { path, args } if args.is_empty() => write!(f, "{}", path),
-            Path { path, args } => {
+            Path { path, args, .. } if args.is_empty() => write!(f, "{}", path),
+            Path { path, args, .. } => {
                 let args_str = args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ");
                 write!(f, "{}<{}>", path, args_str)
             },

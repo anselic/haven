@@ -1,0 +1,10 @@
+//@ error: no method 'split_whitespace' on type 'std/string::String'
+// a missing method in a `for` iterand: no "has no field", and no mention of
+// the hidden local the `for` desugars into
+fn main() -> i32 {
+    let s = "a b".to_string()
+    for w in s.split_whitespace() {
+        println(w)
+    }
+    return 0
+}

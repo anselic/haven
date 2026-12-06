@@ -631,7 +631,7 @@ fn alias_deps_ready<'a>(
 ) -> bool {
     let ready = |t: &Type<'a>| alias_deps_ready(t, scopes, declared, resolved);
     match ty {
-        Type::Path { path, args } => {
+        Type::Path { path, args, .. } => {
             if let Some(def) = type_def_of(scopes, path)
                 && declared.contains(&def) && !resolved.contains_key(&def) { return false; }
             args.iter().all(|a| match a {
@@ -688,7 +688,7 @@ fn impl_generics<'a, 'd>(
         if let Some(GenericParam::Const(_, cty)) = slot {
             let name = match a {
                 GenericArg::Const(ConstVal::Param(n)) => Some(*n),
-                GenericArg::Type(Type::Path { path, args }) if args.is_empty() =>
+                GenericArg::Type(Type::Path { path, args, .. }) if args.is_empty() =>
                     path.as_single().filter(|n| !known(n)),
                 _ => None,
             };
@@ -713,7 +713,7 @@ fn impl_generics<'a, 'd>(
         out: &mut Vec<GenericParam<'a>>,
     ) {
         match ty {
-            Type::Path { path, args } => {
+            Type::Path { path, args, .. } => {
                 match path.as_single() {
                     Some(one) if args.is_empty() && !known(one) => push_ty(one, out),
                     _ => {}
@@ -742,12 +742,12 @@ fn impl_generics<'a, 'd>(
     // A bare unknown target is a blanket parameter (`extend I: Trait where ...`).
     // A known bare name remains an ordinary concrete type.
     match target {
-        Type::Path { path, args } if args.is_empty()
+        Type::Path { path, args, .. } if args.is_empty()
             && path.as_single().is_some_and(|name| !known(name)) =>
         {
             push_ty(path.as_single().unwrap(), &mut out);
         }
-        Type::Path { path, args } => {
+        Type::Path { path, args, .. } => {
             let params = decl(path);
             for (i, a) in args.iter().enumerate() {
                 arg(a, params.and_then(|p| p.get(i)), known, decl, &mut out);
@@ -785,6 +785,8 @@ fn resolve_extend_target<'a>(
         errs: &mut errs,
         locals: Vec::new(),
         span: Span::new(file, 0, 0),
+        // the target is resolved again, and recorded, as `self`'s type in pass 2.
+        type_refs: &mut Vec::new(),
     };
     let mut resolved = target.clone();
     rw.ty(&mut resolved, &generic_names(generics));
@@ -820,7 +822,7 @@ fn target_key(ty: &Type<'_>) -> String {
 /// structural targets; type positions always receive the full target.
 fn self_subst_type<'a>(ty: &mut Type<'a>, target: &Type<'a>, assoc: &[(&'a str, Type<'a>)]) {
     match ty {
-        Type::Path { path, args } => {
+        Type::Path { path, args, .. } => {
             if path.segments.as_slice() == ["Self"] {
                 *ty = target.clone();
                 return;
@@ -1543,6 +1545,9 @@ struct Rewriter<'x, 'a> {
     /// the impl's - so "is it defined and imported into this module?" is asking
     /// about a module the reader is not looking at.
     in_default_of: Option<&'a str>,
+    /// every named type resolved so far, as the span it was written at and the
+    /// definition it names. See [`Defs::type_refs`].
+    type_refs: &'x mut Vec<(Span, DefId)>,
 }
 
 impl<'x, 'a> Rewriter<'x, 'a> {
@@ -1641,7 +1646,8 @@ impl<'x, 'a> Rewriter<'x, 'a> {
     /// prelude bug).
     fn ty(&mut self, ty: &mut Type<'a>, gparams: &HashSet<&str>) {
         match ty {
-            Type::Path { path, args } => {
+            Type::Path { path, args, span: Loc(at) } => {
+                let at = *at;
                 // `T::Item` where `T` is an in-scope type parameter is an
                 // associated-type projection, not a module-qualified name.
                 // Which bound supplies `Item` is checked by typecheck, where the
@@ -1669,8 +1675,17 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                 }
                 let mut args = std::mem::take(args);
                 let last = path.last();
-                *ty = match self.type_head(path, gparams) {
+                // a name that resolves to nothing is reported at the name
+                // itself, when the parser saw where it was written.
+                let enclosing = self.span;
+                if !at.is_unknown() { self.span = at; }
+                let head = self.type_head(path, gparams);
+                self.span = enclosing;
+                *ty = match head {
                     TypeHead::Def(def) => {
+                        // recorded before an alias expands away, so the name
+                        // leads to the alias that was written.
+                        if !at.is_unknown() { self.type_refs.push((at, def)); }
                         self.normalize_const_args(def, &mut args);
                         match self.aliases.get(&def) {
                             Some(_) => self.expand_alias(def, args, last),
@@ -1800,7 +1815,7 @@ impl<'x, 'a> Rewriter<'x, 'a> {
     /// untouched and a bounded parameter projection can use the general path.
     fn self_assoc(&mut self, ty: &mut Type<'a>, trait_: DefId, assoc: &HashSet<&'a str>) {
         match ty {
-            Type::Path { path, args } => {
+            Type::Path { path, args, .. } => {
                 let segs = &path.segments;
                 if segs.len() >= 2 && segs[0] == "Self" {
                     if assoc.contains(segs[1]) {
@@ -3757,6 +3772,9 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
             pending.push((id, sym.def, generics.clone(), ty.clone(), tl.span));
         }
     }
+    // every named type written in the program, as aliases and pass 2 resolve
+    // them; handed to `defs` once resolution is done.
+    let mut type_refs = Vec::new();
     let no_members_yet = MemberTable::new();
     while !pending.is_empty() {
         let mut progressed = false;
@@ -3779,6 +3797,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                 errs: &mut errs,
                 locals: Vec::new(),
                 span,
+                type_refs: &mut type_refs,
             };
             let mut body = ty;
             rw.ty(&mut body, &generic_names(&generics));
@@ -3960,6 +3979,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
             errs: &mut errs,
             locals: Vec::new(),
             span: Span::new(m.file, 0, 0),
+            type_refs: &mut type_refs,
         };
         for tl in &mut m.items {
             rw.in_default_of = match &tl.value {
@@ -4109,6 +4129,8 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
         diags.extend(merge_errs.iter().map(|e| Diagnostic::error("Merge error", e)));
         fail!();
     }
+
+    defs.set_type_refs(type_refs);
 
     // the resolved package name is returned so the driver names artifacts (a
     // lib's `.hvmeta`) under exactly the name that shaped the symbols, with no
