@@ -265,7 +265,7 @@ fn check_global_cycles<'a>(cx: &Context<'a>, program: &[TopLevel<'a>], errors: &
             };
             if next == *name {
                 // the emitted names are package-anchored (`pkg$A`); show the source name
-                let short = |n: &str| n.rsplit('$').next().unwrap_or(n).to_string();
+                let short = |n: &str| cx.show_sym(n);
                 let chain = path.iter().chain(std::iter::once(name)).map(|n| short(n)).collect::<Vec<_>>().join(" -> ");
                 errors.push(Error::new(value.span, format!("global '{}' refers to itself", short(name)))
                     .with_note(format!("the chain is {}", chain)));

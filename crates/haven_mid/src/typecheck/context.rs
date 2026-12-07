@@ -219,6 +219,10 @@ pub struct Context<'a> {
     /// `Defs`, rebuilt at the start of each pass, so a message can name a type
     /// without the whole typechecker having to borrow `Defs`.
     pub names: HashMap<DefId, String>,
+    /// The same names keyed by emitted symbol, for the paths that only hold a
+    /// symbol: a resolved callee is a `Var("std.vec$Vec$new")`, and that string
+    /// must never reach a message. See [`Context::show_sym`].
+    pub sym_names: HashMap<String, String>,
 }
 
 /// A declared enum's definition: the discriminant repr, variant discriminant
@@ -279,6 +283,7 @@ impl<'a> Context<'a> {
             instances: Instances::new(),
             payloads: HashMap::new(),
             names: HashMap::new(),
+            sym_names: HashMap::new(),
         }
     }
 
@@ -478,6 +483,19 @@ impl<'a> Context<'a> {
         self.names = (0..defs.len() as u32)
             .map(|i| (DefId(i), defs.show(DefId(i))))
             .collect();
+        self.sym_names = self.names.iter()
+            .map(|(id, shown)| (defs.symbol_string(*id), shown.clone()))
+            .collect();
+    }
+
+    /// How a name that may be an emitted symbol reads in a diagnostic:
+    /// `std.vec$Vec$new` -> `std/vec::Vec::new`, `pkg$mk` -> `mk`. Anything
+    /// that names no definition (a local, an unresolved name, a method name or
+    /// an `Enum::Variant` path some caller already spelled) is returned as is,
+    /// so a message can pass every name through here without first asking
+    /// which kind it holds.
+    pub fn show_sym(&self, name: &str) -> String {
+        self.sym_names.get(name).cloned().unwrap_or_else(|| name.to_string())
     }
 
     /// How a definition reads in a diagnostic.

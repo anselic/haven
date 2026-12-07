@@ -1,0 +1,6 @@
+//@ error: id() expects 1 argument, got 2
+
+fn id<T>(x: T) -> T = x
+
+@export
+fn main() -> i32 { return id(1, 2) }

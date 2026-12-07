@@ -311,6 +311,9 @@ pub(crate) fn check_generic_call<'a>(
     args: &[Expr<'a>],
     span: &Span,
 ) -> Result<(Type<'a>, Option<Vec<GenericArg<'a>>>), Error> {
+    // `name` is the callee's symbol; from here on it is only ever printed.
+    let shown = cx.show_sym(name);
+    let name = shown.as_str();
     // value-arg arity is the same both ways, and the inference path relies on
     // args lining up one-to-one with params, so check it once up front.
     if args.len() != sig.params.len() {
@@ -485,6 +488,7 @@ impl TargSite {
     }
     /// How to write the turbofish explicitly instead.
     fn example(self, name: &str) -> String {
+        let name = writable(name);
         match self {
             TargSite::Call => format!("specify it explicitly, e.g. `{}::<...>(...)`", name),
             TargSite::StructLit =>
@@ -493,6 +497,16 @@ impl TargSite {
                 "annotate what it is assigned to (`let x: E<..> = ...`), or specify it \
                  explicitly, e.g. `{}::<...>()`", name),
         }
+    }
+}
+
+/// A displayed name as code can spell it: the module part of
+/// `std/vec::Vec::new` is a way of saying where the item lives, not a path
+/// anyone can write, so an example built from it starts at `Vec::new`.
+fn writable(shown: &str) -> &str {
+    match shown.rfind('/') {
+        Some(i) => shown[i..].find("::").map_or(shown, |j| &shown[i + j + 2..]),
+        None => shown,
     }
 }
 

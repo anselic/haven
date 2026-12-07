@@ -1,0 +1,12 @@
+// Arity errors name the callee - generic or not - by its source name. The
+// plain-function path used to say only "expected 0 argument(s), got 1".
+//@ error: P::new() expects 0 arguments, got 1
+
+struct P { x: i32 }
+extend P { fn new() -> P = P { x: 0 } }
+
+@export
+fn main() -> i32 {
+    let p = P::new(1)
+    return 0
+}

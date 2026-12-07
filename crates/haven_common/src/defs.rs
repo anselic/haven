@@ -558,13 +558,20 @@ impl<'a> Defs<'a> {
     /// The name this definition is emitted under. The single source of truth for
     /// mangling; nothing else may construct a symbol name.
     pub fn symbol(&self, id: DefId, arena: &'a Bump) -> &'a str {
+        match self.get(id).linkage {
+            Linkage::Fixed(name) => name,
+            Linkage::Mangled => arena.alloc_str(&self.symbol_string(id)),
+        }
+    }
+
+    /// [`Self::symbol`] without an arena, for a stage that only needs to
+    /// recognise a symbol (diagnostics), not hand one on.
+    pub fn symbol_string(&self, id: DefId) -> String {
         let def = self.get(id);
         match def.linkage {
-            Linkage::Fixed(name) => name,
-            Linkage::Mangled => {
-                let slug = &self.module(def.module).slug;
-                arena.alloc_str(&format!("{}${}", slug, def.source_name))
-            }
+            Linkage::Fixed(name) => name.to_string(),
+            Linkage::Mangled =>
+                format!("{}${}", self.module(def.module).slug, def.source_name),
         }
     }
 

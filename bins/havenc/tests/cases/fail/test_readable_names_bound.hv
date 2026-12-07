@@ -1,0 +1,10 @@
+// The unsatisfied-bound note names the generic function by its source name.
+//@ error: type `i32` does not implement trait `Show`
+//@ error: required by `f`
+//@ error: `f` declares the bound `T: Show`
+
+trait Show { fn show(*self) -> i32 }
+fn f<T: Show>(x: T) -> i32 = 0
+
+@export
+fn main() -> i32 { return f(1) }

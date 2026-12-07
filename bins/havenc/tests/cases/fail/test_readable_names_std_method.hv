@@ -1,0 +1,11 @@
+// An `extend` method lowers to a free function named `std.vec$Vec$new`; the
+// message names it `std/vec::Vec::new`, and the suggested turbofish drops the
+// module part, which no one can write, so it reads `Vec::new::<...>`.
+//@ error: cannot infer type argument `T` for `std/vec::Vec::new`
+//@ error: e.g. `Vec::new::<...>(...)`
+
+@export
+fn main() -> i32 with Alloc {
+    let v = Vec::new()
+    return 0
+}

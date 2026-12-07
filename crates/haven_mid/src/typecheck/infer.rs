@@ -1267,7 +1267,7 @@ pub(crate) fn infer<'a>(
 
         ExprNode::Var(name) => {
             let Some((binding, ty)) = cx.lookup(name) else {
-                let msg = format!("Undefined variable '{}'", name);
+                let msg = format!("Undefined variable '{}'", cx.show_sym(name));
                 return Err(Error::new(span, msg));
             };
             let binding = *binding;
@@ -1300,21 +1300,21 @@ pub(crate) fn infer<'a>(
                 // here that isn't a generic fn is either undefined or a plain fn
                 // wrongly given type arguments.
                 let msg = if cx.lookup(fname).is_some() {
-                    format!("'{}' takes no type arguments", fname)
+                    format!("'{}' takes no type arguments", cx.show_sym(fname))
                 } else {
-                    format!("unknown function '{}'", fname)
+                    format!("unknown function '{}'", cx.show_sym(fname))
                 };
                 return Err(Error::new(span, msg));
             };
             if type_args.len() != sig.generics.len() {
                 return Err(Error::new(span, format!(
                     "{}() expects {} generic argument{} in `::<...>`, got {}",
-                    fname, sig.generics.len(),
+                    cx.show_sym(fname), sig.generics.len(),
                     if sig.generics.len() == 1 { "" } else { "s" }, type_args.len(),
                 )));
             }
             let (type_bindings, const_bindings) =
-                bind_turbofish(cx, fname, &sig.generics, type_args, &span)?;
+                bind_turbofish(cx, &cx.show_sym(fname), &sig.generics, type_args, &span)?;
             let params: Vec<Type<'a>> = sig.params.iter()
                 .map(|p| subst_param_type(cx, &type_bindings, &const_bindings, p)).collect();
             let ret = subst_param_type(cx, &type_bindings, &const_bindings, &sig.return_type);
@@ -1799,7 +1799,7 @@ pub(crate) fn infer<'a>(
                 // syntax message hides
                 if let ExprNode::Var(name) = &func.value
                     && cx.lookup(name).is_none() {
-                        return Err(Error::new(span, format!("unknown function '{}'", name))
+                        return Err(Error::new(span, format!("unknown function '{}'", cx.show_sym(name)))
                             .with_note("is it defined and imported into this module?"));
                     }
                 return Err(Error::new(span, "unexpected type arguments")
@@ -1813,8 +1813,16 @@ pub(crate) fn infer<'a>(
             match callee_ty {
                 Type::Function { params, return_type } => {
                     if params.len() != args.len() {
-                        return Err(Error::new(span, format!(
-                            "expected {} argument(s), got {}", params.len(), args.len())));
+                        // name the callee the way a generic call's arity error
+                        // does; a call through a fn-pointer expression has no name.
+                        let plural = if params.len() == 1 { "" } else { "s" };
+                        let msg = match &func.value {
+                            ExprNode::Var(name) => format!("{}() expects {} argument{}, got {}",
+                                cx.show_sym(name), params.len(), plural, args.len()),
+                            _ => format!("expected {} argument{}, got {}",
+                                params.len(), plural, args.len()),
+                        };
+                        return Err(Error::new(span, msg));
                     }
 
                     for (param_ty, arg_expr) in params.iter().zip(args.iter()) {

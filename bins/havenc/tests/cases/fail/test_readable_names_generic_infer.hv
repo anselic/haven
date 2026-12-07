@@ -1,0 +1,9 @@
+// A generic call's diagnostics name the callee as written, never its emitted
+// symbol: `mk`, not `<package>$mk`, in the message and in the suggested fix.
+//@ error: cannot infer type argument `T` for `mk`
+//@ error: e.g. `mk::<...>(...)`
+
+fn mk<T>() -> i32 = 0
+
+@export
+fn main() -> i32 { return mk() }
