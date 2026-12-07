@@ -197,11 +197,11 @@ where
     (round_up(offset, align), align)
 }
 
-/// The `{ ptr, i32 }` field list backing a slice fat pointer. The pointer's
+/// The `{ ptr, u64 }` field list backing a slice fat pointer. The pointer's
 /// pointee is irrelevant to layout, so `*void` stands in. (`str` no longer uses
 /// this - it is a bare `*const u8`.)
 fn fat_pointer_fields<'a>() -> [Type<'a>; 2] {
-    [Type::Pointer(Box::new(Type::Void)), Type::Int32]
+    [Type::Pointer(Box::new(Type::Void)), Type::Uint64]
 }
 
 #[cfg(test)]
@@ -358,7 +358,7 @@ mod tests {
         let v4 = Type::Simd(Box::new(Type::Float32), crate::ast::ConstVal::Lit(4));
         assert_eq!((size_of(&v4, &s), align_of(&v4, &s)), (16, 16));
 
-        // slice fat pointer: { ptr@0, i32@8 } -> 16 bytes, align 8.
+        // slice fat pointer: { ptr@0, u64@8 } -> 16 bytes, align 8.
         let sl = Type::Slice(Box::new(Type::Float32));
         assert_eq!((size_of(&sl, &s), align_of(&sl, &s)), (16, 8));
         // `str` is a raw `*const u8` -> one pointer, 8 bytes, align 8.

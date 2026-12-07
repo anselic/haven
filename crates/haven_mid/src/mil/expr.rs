@@ -37,7 +37,7 @@ fn lower_intrinsic<'a>(
         //         });
         //         Value::Reg(dst)
         //     } else {
-        //         // slices/arrays carry an explicit i32 length in field 1.
+        //         // slices/arrays carry an explicit u64 length in field 1.
         //         let dst = cx.fresh_reg();
         //         cx.emit(Inst::ExtractValue { dst, val: arg_val, index: 1 });
         //         Value::Reg(dst)
@@ -626,8 +626,8 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 cx.emit(Inst::InsertValue {
                     dst: fat_ptr1,
                     elem: Value::Reg(fat_ptr0),
-                    ty: Type::Int32,
-                    val: Value::Const(Const::Int32(n as i32)),
+                    ty: Type::Uint64,
+                    val: Value::Const(Const::Uint64(n as u64)),
                     index: 1,
                 });
                 Value::Reg(fat_ptr1)
@@ -691,8 +691,8 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 Value::Reg(arr_reg)
             } else {
                 // construct fat pointer struct { ptr, len }
-                // %fat_ptr0 = insertvalue { ptr, i32 } undef, ptr %arr_reg, 0
-                // %fat_ptr1 = insertvalue { ptr, i32 } %fat_ptr0, i32 N, 1
+                // %fat_ptr0 = insertvalue { ptr, i64 } undef, ptr %arr_reg, 0
+                // %fat_ptr1 = insertvalue { ptr, i64 } %fat_ptr0, i64 N, 1
                 let fat_ptr0 = cx.fresh_reg();
                 cx.emit(Inst::InsertValue {
                     dst: fat_ptr0,
@@ -705,8 +705,8 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 cx.emit(Inst::InsertValue {
                     dst: fat_ptr1,
                     elem: Value::Reg(fat_ptr0),
-                    ty: Type::Int32,
-                    val: Value::Const(Const::Int32(elements.len() as i32)),
+                    ty: Type::Uint64,
+                    val: Value::Const(Const::Uint64(elements.len() as u64)),
                     index: 1,
                 });
 

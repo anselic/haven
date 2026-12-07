@@ -383,7 +383,7 @@ fn resolve_escapes(raw: &str) -> Vec<u8> {
     out
 }
 
-/// Materialize an array->slice coercion: build a { ptr, i32 N } fat pointer from
+/// Materialize an array->slice coercion: build a { ptr, u64 N } fat pointer from
 /// an array value. Returns the original value unchanged if no coercion applies.
 pub(crate) fn coerce<'a>(cx: &mut LowerCtx<'a>, val: Value, from_ty: &Type<'a>, to_ty: &Type<'a>) -> Value {
     match (from_ty, to_ty) {
@@ -400,8 +400,8 @@ pub(crate) fn coerce<'a>(cx: &mut LowerCtx<'a>, val: Value, from_ty: &Type<'a>, 
             cx.emit(Inst::InsertValue {
                 dst: fat1,
                 elem: Value::Reg(fat0),
-                ty: Type::Int32,
-                val: Value::Const(Const::Int32(len.expect_lit() as i32)),
+                ty: Type::Uint64,
+                val: Value::Const(Const::Uint64(len.expect_lit() as u64)),
                 index: 1,
             });
             Value::Reg(fat1)

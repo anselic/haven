@@ -112,7 +112,7 @@ pub enum Inst<'a> {
     // %dst = getelemptr %slice, %index (for slice indexing)
     // using Register here because slice will be { ptr, len } fat pointer struct
     Index { dst: Register, slice: Register, index: Value, index_ty: Type<'a>, element_ty: Type<'a> },
-    // %dst = insertvalue {{ ptr, i32 }} %elem, ty %val, %index
+    // %dst = insertvalue {{ ptr, i64 }} %elem, ty %val, %index
     InsertValue { dst: Register, elem: Value, ty: Type<'a>, val: Value, index: usize },
     // %dst = extractvalue %val, index (for extracting from fat pointer struct, e.g. data pointer or length)
     ExtractValue { dst: Register, val: Value, index: usize },

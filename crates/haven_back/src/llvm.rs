@@ -82,7 +82,7 @@ fn emit_type<'a>(ty: &Type<'a>, types: &TypeTable<'a>, symbols: &HashMap<DefId, 
         // the element is under 8 bytes and dropping the tail when it is over.
         Array(t, n) => format!("[{} x {}]", n.expect_lit(), emit_field_type(t, types, symbols)),
         Tuple(fields) => format!("{{ {} }}", fields.iter().map(|t| emit_field_type(t, types, symbols)).collect::<Vec<_>>().join(", ")),
-        Slice(_) => "{ ptr, i32 }".to_string(), // struct { ptr, len }
+        Slice(_) => "{ ptr, i64 }".to_string(), // struct { ptr, len: u64 }
         // `str` is a raw NUL-terminated `*const u8` (a C string), so a bare `ptr`
         Str => "ptr".to_string(),
         // a field-less enum lowers to its integer discriminant repr; a data
@@ -505,8 +505,8 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
             }
         }
         InsertValue { dst, elem, ty, val, index } =>
-            emitln!(cx, "    {dst} = insertvalue {{ ptr, i32 }} {elem}, {} {}, {index}", emit_type(&ty, &cx.types, &cx.symbols), emit_value(val)),
-        ExtractValue { dst, val, index } => emitln!(cx, "    {dst} = extractvalue {{ ptr, i32 }} {}, {index}", emit_value(val)),
+            emitln!(cx, "    {dst} = insertvalue {{ ptr, i64 }} {elem}, {} {}, {index}", emit_type(&ty, &cx.types, &cx.symbols), emit_value(val)),
+        ExtractValue { dst, val, index } => emitln!(cx, "    {dst} = extractvalue {{ ptr, i64 }} {}, {index}", emit_value(val)),
 
         Alloca { dst, ty, align } =>  emitln!(cx, "    {dst} = alloca {}{}", emit_type(&ty, &cx.types, &cx.symbols), align_suffix(align)),
         Store { ptr, val, ty, align } => emitln!(cx, "    store {} {}, ptr {ptr}{}", emit_type(&ty, &cx.types, &cx.symbols), emit_value(val), align_suffix(align)),

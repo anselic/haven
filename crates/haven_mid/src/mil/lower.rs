@@ -546,7 +546,7 @@ fn lower_function<'a>(cx: &mut LowerCtx<'a>, func: &TopLevel<'a>) -> LoweredSig<
                 if attributes.iter().any(|a| a.value.name == "export")
                 && matches!(ty, Type::Slice(_)) {
                     // split the fat pointer into 2 parameters for the data pointer and length
-                    // e.g. foo(buf: T[]) -> @foo(*T %buf_ptr, i32 %buf_len)
+                    // e.g. foo(buf: T[]) -> @foo(*T %buf_ptr, u64 %buf_len)
                     let ptr_reg = cx.fresh_reg();
                     let len_reg = cx.fresh_reg();
 
@@ -568,7 +568,7 @@ fn lower_function<'a>(cx: &mut LowerCtx<'a>, func: &TopLevel<'a>) -> LoweredSig<
                     cx.emit(Inst::InsertValue {
                         dst: fat1,
                         elem: Value::Reg(fat0),
-                        ty: Type::Int32,
+                        ty: Type::Uint64,
                         val: Value::Reg(len_reg),
                         index: 1,
                     });
@@ -581,7 +581,7 @@ fn lower_function<'a>(cx: &mut LowerCtx<'a>, func: &TopLevel<'a>) -> LoweredSig<
 
                     // push BOTH as incoming params
                     param_regs.push((ptr_reg, Type::Pointer(Box::new(inner_ty.clone()))));
-                    param_regs.push((len_reg, Type::Int32));
+                    param_regs.push((len_reg, Type::Uint64));
                 } else if is_aggregate_ty(ty, &cx.enums) {
                     // pass-by-value (struct, data enum, or `[T; N]`): caller still
                     // hands us a `ptr` to its aggregate, but we copy into our own

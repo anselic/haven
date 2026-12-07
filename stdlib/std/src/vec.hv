@@ -150,17 +150,10 @@ pub struct Vec<T> {
     /// View the initialized elements as a slice, without copying. The slice
     /// borrows the Vec's buffer: it is invalidated by anything that reallocates
     /// (`push`, `reserve`) or destroys it, and it does not own its elements, so
-    /// dropping it destroys nothing. Aborts if `len` does not fit a slice's
-    /// 32-bit length.
+    /// dropping it destroys nothing.
     @noalias
     pub fn as_slice(*self) -> [T] without Alloc {
-        if self.len > 2147483647u64 {
-            abort("Vec::as_slice: length exceeds slice limit")
-        }
-        let raw: RawSlice<T> = RawSlice::<T> {
-            data: self.data,
-            len: numerical_cast::<i32>(self.len),
-        }
+        let raw: RawSlice<T> = RawSlice::<T> { data: self.data, len: self.len }
         return *ptr_cast::<*[T]>(&raw)
     }
 
@@ -222,12 +215,12 @@ pub struct Vec<T> {
     pub fn iter(*self) -> VecIter<T> = VecIter::<T> { vec: self, pos: 0u64 }
 }
 
-// The runtime layout of a slice `[T]`: the `{ ptr, i32 }` fat pointer that
+// The runtime layout of a slice `[T]`: the `{ ptr, u64 }` fat pointer that
 // `layout.rs` and `struct Slice` in c/rt.c both describe. `as_slice` builds one
 // of these and reinterprets it, so the three must stay in step.
 struct RawSlice<T> {
     data: *T,
-    len: i32,
+    len: u64,
 }
 
 /// Walk a Vec from front to back by pointer, without taking its elements.
