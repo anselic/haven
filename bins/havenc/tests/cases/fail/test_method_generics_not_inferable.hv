@@ -1,5 +1,7 @@
-// A method parameter that appears in no argument cannot be inferred: the call
-// names the parameter it could not determine instead of guessing.
+// A method parameter that appears in no argument, and that nothing later
+// decides either, cannot be inferred: the call names the parameter it could
+// not determine instead of guessing. (With an annotated `let v: i32` the
+// expected type decides it; see run/test_infer_vars_method.)
 //@ error: cannot infer type argument `U`
 
 extend [T] {
@@ -9,6 +11,6 @@ extend [T] {
 @export
 fn main() -> i32 {
     let xs: [i32] = [1, 2, 3]
-    let v: i32 = xs.make()
-    return v
+    let v = xs.make()
+    return 0
 }

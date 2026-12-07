@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 use haven_common::ast::*;
 use crate::intrinsics::Intrinsic;
 use haven_common::defs::{DefId, Member};
-use super::context::{Context, MethodCall, RecvAdjust};
-use super::generics::{bind_generics, bind_turbofish, infer_method_targs, check_bounds, subst_param_type, check_generic_call, bind_struct_generics, check_const_scope, subst_self, infer_struct_type_args, infer_enum_type_args, TargSite, ResolvedGenerics};
+use super::context::{Context, GenericFnSig, MethodCall, RecvAdjust};
+use super::vars::{contains_var, VarKind};
+use super::generics::{writable, bind_generics, bind_turbofish, infer_method_targs, check_bounds, subst_param_type, check_generic_call, bind_struct_generics, check_const_scope, subst_self, infer_struct_type_args, infer_enum_type_args, TargSite, ResolvedGenerics};
 use super::enums::{enum_variant, split_enum_variant, enum_variant_ctor, check_variant_pattern};
 
 /// The value of an integer literal index (`3`, `3u64`), if it is one.
@@ -609,7 +610,7 @@ fn int_range(ty: &Type<'_>) -> Option<(i128, i128)> {
 /// float type - `let x: f64 = 1;` is allowed, since the intent is unambiguous.
 /// A *float* literal (`v` is `None`) fits only a float type: an integer target
 /// would have to discard digits the source wrote.
-fn literal_fits(v: Option<i128>, expected: &Type<'_>) -> bool {
+pub(crate) fn literal_fits(v: Option<i128>, expected: &Type<'_>) -> bool {
     match (v, expected) {
         (_, Type::Float32 | Type::Float64) => true,
         (Some(v), ty) => int_range(ty).is_some_and(|(lo, hi)| (lo..=hi).contains(&v)),
@@ -693,6 +694,61 @@ fn type_untyped_lit<'a>(
     Ok(())
 }
 
+/// [`type_untyped_lit`] against a variable: every node gets the variable as
+/// its type, the variable learns it holds an integer or a float, and each
+/// leaf's value is queued to be checked against whatever the variable becomes.
+///
+/// The expression is one unit: `1 + 0.5` is a float expression, as it would be
+/// against a known float type. Across separate uses an `{integer}` refuses a
+/// float literal (`v.push(1)` then `v.push(1.5)`), while a `{float}` still
+/// takes an integer one (`v.push(1.5)` then `v.push(1)`).
+fn type_untyped_lit_var<'a>(
+    cx: &mut Context<'a>,
+    v: u32,
+    expr: &Expr<'a>,
+) -> Result<(), Error> {
+    fn any_float(expr: &Expr<'_>) -> bool {
+        match &expr.value {
+            ExprNode::Binary { left, right, .. } => any_float(left) || any_float(right),
+            _ => untyped_lit(expr) == Some(None),
+        }
+    }
+    let float = any_float(expr);
+    let was = cx.show(&Type::Var(v));
+    // an integer literal still fits a `{float}`, as it fits a known float
+    // type: that direction can't turn an integer use into a float one.
+    let already_float = matches!(cx.unbound_var(&Type::Var(v)), Some((_, VarKind::Float)));
+    if !float && already_float {
+        type_untyped_lit_var_nodes(cx, v, expr);
+        return Ok(());
+    }
+    if !cx.constrain_var(v, if float { VarKind::Float } else { VarKind::Int }) {
+        return Err(Error::new(expr.span, "type mismatch")
+            .with_label(expr.span, format!("expected `{}`, got {}", was,
+                if float { "a float literal" } else { "an integer literal" })));
+    }
+    type_untyped_lit_var_nodes(cx, v, expr);
+    Ok(())
+}
+
+fn type_untyped_lit_var_nodes<'a>(cx: &mut Context<'a>, v: u32, expr: &Expr<'a>) {
+    let var = Type::Var(v);
+    match &expr.value {
+        ExprNode::Binary { left, right, .. } => {
+            type_untyped_lit_var_nodes(cx, v, left);
+            type_untyped_lit_var_nodes(cx, v, right);
+        }
+        _ => {
+            let value = untyped_lit(expr).expect("untyped_lit_shape checked this leaf");
+            cx.defer_lit(expr.id, expr.span, value);
+            if let ExprNode::Unary { operand, .. } = &expr.value {
+                cx.node_types.insert(operand.id, var.clone());
+            }
+        }
+    }
+    cx.node_types.insert(expr.id, var);
+}
+
 /// The operand type shared by both sides of a binary operator, with the other
 /// side checked against it.
 ///
@@ -707,15 +763,17 @@ fn binary_operand_ty<'a>(
     left: &Expr<'a>,
     right: &Expr<'a>,
 ) -> Result<Type<'a>, Error> {
-    if untyped_lit_shape(left) && !untyped_lit_shape(right) {
+    let ty = if untyped_lit_shape(left) && !untyped_lit_shape(right) {
         let ty = infer(cx, right)?;
         check_expr(cx, &ty, left)?;
-        Ok(ty)
+        ty
     } else {
         let ty = infer(cx, left)?;
         check_expr(cx, &ty, right)?;
-        Ok(ty)
-    }
+        ty
+    };
+    // checking the other side may have decided a variable the first side was.
+    Ok(cx.resolve(&ty))
 }
 
 /// An LLVM intrinsic has no address: LLVM rejects a module that takes one. So
@@ -1052,6 +1110,125 @@ fn enum_ctor_with_hint<'a>(
     }
 }
 
+/// A call to a generic free function (or associated function: `Vec::new`
+/// desugars to one), once its signature is in hand. `hint` is the type the
+/// call's position expects, when there is one.
+fn finish_generic_call<'a>(
+    cx: &mut Context<'a>,
+    expr: &Expr<'a>,
+    name: &'a str,
+    sig: &GenericFnSig<'a>,
+    type_args: &[GenericArg<'a>],
+    args: &[Expr<'a>],
+    hint: Option<&Type<'a>>,
+) -> Result<Type<'a>, Error> {
+    let span = expr.span;
+    let (ty, inferred) = check_generic_call(cx, name, sig, type_args, args, &span, hint)?;
+    // a bare call with inferred turbofish keeps an empty `type_args` on the AST
+    // node; record the recovered args so mono knows which instance to mint (it
+    // reads this alongside `node_types`).
+    if let Some(targs) = inferred {
+        cx.inferred_type_args.insert(expr.id, targs);
+    }
+    check_intrinsic_call(cx, name, args, &ty, span)?;
+    cx.node_types.insert(expr.id, ty.clone());
+    Ok(ty)
+}
+
+/// A generic function used as a value with its type arguments left out:
+/// they are read off the function-pointer type expected here, exactly as
+/// `mk::<i32>` would have spelled them. Recorded under the `Var`'s node id,
+/// where mono finds them and rewrites the name to the instance's symbol.
+fn check_generic_fn_value<'a>(
+    cx: &mut Context<'a>,
+    expr: &Expr<'a>,
+    name: &'a str,
+    sig: &GenericFnSig<'a>,
+    expected: &Type<'a>,
+) -> Result<Type<'a>, Error> {
+    let shape = Type::Function {
+        params: sig.params.clone(),
+        return_type: Box::new(sig.return_type.clone()),
+    };
+    let params: Vec<&'a str> = sig.generics.iter().map(|g| match g {
+        GenericParam::Type { name, .. } => *name,
+        GenericParam::Const(name, _) => *name,
+    }).collect();
+    let mut u = Unified::default();
+    if !unify(&shape, expected, &params, &mut u) {
+        let shown = cx.show_sym(name);
+        return Err(Error::new(expr.span, "type mismatch")
+            .with_label(expr.span, format!("expected `{}`, but no instance of `{}` has that type",
+                cx.show(expected), shown))
+            .with_note(format!("`{}` has the generic type `{}`", shown, cx.show(&shape))));
+    }
+    let shown = cx.show_sym(name);
+    let targs = sig.generics.iter().map(|g| {
+        let arg = match g {
+            GenericParam::Type { name, .. } => u.types.get(name).cloned().map(GenericArg::Type),
+            GenericParam::Const(name, _) => u.consts.get(name).cloned().map(GenericArg::Const),
+        };
+        arg.ok_or_else(|| {
+            let pn = match g { GenericParam::Type { name, .. } | GenericParam::Const(name, _) => *name };
+            Error::new(expr.span, format!("cannot infer type argument `{}` for `{}`", pn, shown))
+                .with_label(expr.span, "not determined by the expected function type")
+                .with_note(format!("specify it explicitly, e.g. `{}::<...>`", shown))
+        })
+    }).collect::<Result<Vec<_>, _>>()?;
+    // bounds, and anything else a written turbofish would be checked for.
+    let (tb, cb) = bind_turbofish(cx, &shown, &sig.generics, &targs, &expr.span)?;
+    let ty = Type::Function {
+        params: sig.params.iter().map(|p| subst_param_type(cx, &tb, &cb, p)).collect(),
+        return_type: Box::new(subst_param_type(cx, &tb, &cb, &sig.return_type)),
+    };
+    cx.inferred_type_args.insert(expr.id, targs);
+    cx.node_types.insert(expr.id, ty.clone());
+    Ok(ty)
+}
+
+/// A generic function used as a value with nothing yet saying which
+/// instance: each type parameter becomes an inference variable for a later
+/// use to decide (`let f = id` then `f(32)`). Recorded under the `Var`'s node
+/// id like a written turbofish would be, for mono to mint the instance.
+fn generic_fn_value_open<'a>(
+    cx: &mut Context<'a>,
+    expr: &Expr<'a>,
+    name: &'a str,
+    sig: &GenericFnSig<'a>,
+) -> Result<Type<'a>, Error> {
+    let shown = cx.show_sym(name);
+    let mut tb: HashMap<&'a str, Type<'a>> = HashMap::new();
+    let mut targs = Vec::with_capacity(sig.generics.len());
+    for g in &sig.generics {
+        let GenericParam::Type { name: pn, bounds } = g else {
+            return Err(Error::new(expr.span, format!(
+                "generic function `{}` used as a value without type arguments", shown))
+                .with_label(expr.span, "its const parameters cannot be inferred")
+                .with_note(format!("write them, e.g. `{}::<...>`", writable(&shown))));
+        };
+        let origin = Error::new(expr.span, format!(
+            "cannot infer type argument `{}` for `{}`", pn, shown))
+            .with_label(expr.span, "used as a value here, and nothing later decides it")
+            .with_note(format!(
+                "write it, e.g. `{0}::<...>`, or give the binding a function \
+                 type: `let f: fn(...) -> ... = {0}`", writable(&shown)));
+        let var = cx.fresh_var(VarKind::Any, origin);
+        for b in bounds {
+            cx.defer_bound(var.clone(), b.def, expr.span, shown.clone(), pn);
+        }
+        tb.insert(pn, var.clone());
+        targs.push(GenericArg::Type(var));
+    }
+    let cb = HashMap::new();
+    let ty = Type::Function {
+        params: sig.params.iter().map(|p| subst_param_type(cx, &tb, &cb, p)).collect(),
+        return_type: Box::new(subst_param_type(cx, &tb, &cb, &sig.return_type)),
+    };
+    cx.inferred_type_args.insert(expr.id, targs);
+    cx.node_types.insert(expr.id, ty.clone());
+    Ok(ty)
+}
+
 pub(crate) fn check_expr<'a>(
     cx: &mut Context<'a>,
     expected: &Type<'a>,
@@ -1060,6 +1237,16 @@ pub(crate) fn check_expr<'a>(
     let metadata = expr;
     let value = &metadata.value;
     let span = metadata.span;
+    // whatever is already known about the expectation counts.
+    let expected = &cx.resolve(expected);
+
+    // a width-less literal where the expectation is a type not decided yet:
+    // the literal narrows it to a number, and its value is checked once the
+    // variable is decided (`let f = id` then `f(300)` then `f(1u8)`).
+    if let Some((v, _)) = cx.unbound_var(expected)
+        && untyped_lit_shape(expr) {
+            return type_untyped_lit_var(cx, v, expr);
+        }
 
     // an expression written entirely in width-less literals has no type of its
     // own: it takes the one being asked for here, provided each value survives
@@ -1163,6 +1350,21 @@ pub(crate) fn check_expr<'a>(
         _ if let Some((name, name_id)) = shorthand_ctor(expr) =>
             check_shorthand_ctor(cx, expected, expr, name, name_id)?,
 
+        // a generic call with no turbofish, `Vec::new()` or `mk(x)`, where a
+        // type is expected: the callee's return type is matched against it, so
+        // a parameter no argument mentions is still bound.
+        ExprNode::Call { func, type_args, args } if type_args.is_empty()
+            && !cx.node_types.get(&expr.id).is_some_and(contains_var)
+            && let ExprNode::Var(name) = &func.value
+            && let Some(sig) = cx.generic_fns.get(*name).cloned() =>
+            finish_generic_call(cx, expr, name, &sig, type_args, args, Some(expected))?,
+
+        // a generic function named without a turbofish, where a function
+        // pointer is expected: `let f: fn(i32) -> i32 = mk`.
+        ExprNode::Var(name) if let Type::Function { .. } = expected
+            && let Some(sig) = cx.generic_fns.get(*name).cloned() =>
+            check_generic_fn_value(cx, expr, name, &sig, expected)?,
+
         // a generic enum's constructor in a position that already knows which
         // instance it wants takes its type arguments from there, which is what
         // lets `let x: Option<i32> = Option::None;` say nothing twice. Anything
@@ -1181,15 +1383,22 @@ pub(crate) fn check_expr<'a>(
         .map_err(|msg| Error::new(span, msg))?;
     let actual = cx.normalize_type(&actual)
         .map_err(|msg| Error::new(span, msg))?;
+    let actual = cx.resolve(&actual);
+    let undecided = contains_var(&actual) || contains_var(&expected);
     let compatible = actual == expected ||
         // `!` (the type of a diverging expression like `abort(...)`) coerces to
         // any expected type: control never reaches the surrounding context, so
         // there is no value to be type-incompatible.
         actual == Type::Never ||
-        matches!((&actual, &expected),
-            (Type::Array(inner_actual, _), Type::Slice(inner_expected))
-                if inner_actual == inner_expected
-        );
+        // a type not decided yet on either side is decided here, if the two
+        // can be made the same at all.
+        (undecided && cx.unify_vars(&actual, &expected)) ||
+        match (&actual, &expected) {
+            (Type::Array(inner_actual, _), Type::Slice(inner_expected)) =>
+                inner_actual == inner_expected
+                    || (undecided && cx.unify_vars(inner_actual, inner_expected)),
+            _ => false,
+        };
 
     if !compatible {
         // header stays short and the types go on the underline: a monomorphized
@@ -1203,7 +1412,28 @@ pub(crate) fn check_expr<'a>(
     Ok(())
 }
 
+/// The type of `expr`, with every inference variable already decided
+/// substituted in, so a caller inspecting the shape (a receiver's head, a
+/// callee's params) sees as much as is known.
 pub(crate) fn infer<'a>(
+    cx: &mut Context<'a>,
+    expr: &Expr<'a>,
+) -> Result<Type<'a>, Error> {
+    // Some paths type a node twice - inferred to learn a generic's
+    // arguments, then checked against the parameter it landed in. That is
+    // harmless while typing is pure, but a node that minted an inference
+    // variable would mint a second one, and the first would be left behind
+    // undecided. Such a node keeps the type it was given the first time.
+    if let Some(ty) = cx.node_types.get(&expr.id)
+        && contains_var(ty) {
+            let ty = ty.clone();
+            return Ok(cx.resolve(&ty));
+        }
+    let ty = infer_node(cx, expr)?;
+    Ok(cx.resolve(&ty))
+}
+
+fn infer_node<'a>(
     cx: &mut Context<'a>,
     expr: &Expr<'a>,
 ) -> Result<Type<'a>, Error> {
@@ -1267,6 +1497,12 @@ pub(crate) fn infer<'a>(
 
         ExprNode::Var(name) => {
             let Some((binding, ty)) = cx.lookup(name) else {
+                // a generic function has no single type to be a value of; it
+                // needs its type arguments, written or read off an expected
+                // function type (the `check_expr` arm), before it is one.
+                if let Some(sig) = cx.generic_fns.get(*name).cloned() {
+                    return generic_fn_value_open(cx, expr, name, &sig);
+                }
                 let msg = format!("Undefined variable '{}'", cx.show_sym(name));
                 return Err(Error::new(span, msg));
             };
@@ -1415,7 +1651,7 @@ pub(crate) fn infer<'a>(
                                 cx.show(&operand_ty))));
                     }
                 },
-                UnaryOp::Neg => if operand_ty.is_numeric() {
+                UnaryOp::Neg => if operand_ty.is_numeric() || cx.is_numeric_var(&operand_ty) {
                     operand_ty
                 } else {
                     return Err(Error::new(span, "this type cannot be negated")
@@ -1454,8 +1690,9 @@ pub(crate) fn infer<'a>(
                 | Lt | Gt | Le | Ge => {
                     let left_ty = binary_operand_ty(cx, left, right)?;
 
-                    // check if both are numeric (scalar or SIMD)
-                    if !left_ty.is_numeric_or_numeric_simd() {
+                    // check if both are numeric (scalar or SIMD), or a type not
+                    // decided yet that is known to be a number
+                    if !left_ty.is_numeric_or_numeric_simd() && !cx.is_numeric_var(&left_ty) {
                         return Err(Error::new(span, "binary operator needs numeric operands")
                             .with_label(span, format!("got `{}`", cx.show(&left_ty))));
                     }
@@ -1488,7 +1725,7 @@ pub(crate) fn infer<'a>(
                     let lanes_ok = matches!(&left_ty, Type::Simd(inner, _) if inner.is_integer())
                         || (matches!(&left_ty, Type::Simd(inner, _) if **inner == Type::Bool)
                             && matches!(op, BitAnd | BitOr | BitXor));
-                    if !left_ty.is_integer() && !lanes_ok {
+                    if !left_ty.is_integer() && !lanes_ok && !cx.is_int_var(&left_ty) {
                         return Err(Error::new(span,
                             format!("bitwise operator '{}' needs integer operands", op))
                             .with_label(span, format!("got `{}`", cx.show(&left_ty))));
@@ -1778,17 +2015,7 @@ pub(crate) fn infer<'a>(
             // borrow of cx
             if let ExprNode::Var(name) = &func.value
                 && let Some(sig) = cx.generic_fns.get(*name).cloned() {
-                    let name = *name;
-                    let (ty, inferred) = check_generic_call(cx, name, &sig, type_args, args, &span)?;
-                    // a bare call with inferred turbofish keeps an empty `type_args`
-                    // on the AST node; record the recovered args so mono knows which
-                    // instance to mint (it reads this alongside `node_types`).
-                    if let Some(targs) = inferred {
-                        cx.inferred_type_args.insert(expr.id, targs);
-                    }
-                    check_intrinsic_call(cx, name, args, &ty, span)?;
-                    cx.node_types.insert(expr.id, ty.clone());
-                    return Ok(ty);
+                    return finish_generic_call(cx, expr, name, &sig, type_args, args, None);
                 }
             if !type_args.is_empty() {
                 // a turbofished name that reached here is neither a generic fn (the
@@ -1941,8 +2168,18 @@ pub(crate) fn check_stmt<'a>(
                 // naming it would only confuse, and the error already points
                 // at the expression the user wrote.
                 None if name.starts_with('$') => infer(cx, value)?,
-                None => infer(cx, value)
-                    .map_err(|e| e.context(format!("cannot infer the type of '{}'", name)))?,
+                None => {
+                    // naming the binding only helps when its type is what
+                    // couldn't be worked out; any other error (`opt & 3`) is
+                    // about the expression and reads wrong under that heading.
+                    let ty = infer(cx, value).map_err(|e| if e.msg.starts_with("cannot infer") {
+                        e.context(format!("cannot infer the type of '{}'", name))
+                    } else { e })?;
+                    // a part still undecided is decided by later uses of the
+                    // binding; if none does, the error is about the binding.
+                    cx.name_open_vars(&ty, name);
+                    ty
+                }
             };
             // a local has to have storage and a value; neither is true of `void`,
             // which is what a call to a procedure that returns nothing yields.

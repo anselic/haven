@@ -1,0 +1,16 @@
+// A bound on a parameter that was decided later is still checked, once it
+// is decided.
+//@ error: type `str` does not implement trait `Show`
+//@ error: required by `make`
+
+trait Show { fn show(*self) -> i32 }
+extend i32: Show { fn show(*self) -> i32 = *self }
+
+fn make<T: Show>() -> Option<T> = Option::None
+
+@export
+fn main() -> i32 {
+    let o = make()
+    let s: Option<str> = o
+    return 0
+}

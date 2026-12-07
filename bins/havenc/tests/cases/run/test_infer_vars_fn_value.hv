@@ -1,0 +1,19 @@
+// A generic function bound without type arguments gets them from later uses:
+// `f` is one concrete function pointer whose `T` the first use decides, the
+// way Rust types `let f = id; f(32)`. The literal alone only says "a number",
+// so `a` defaults to `i32` exactly as a bare literal would; `g`'s use pins
+// `i64` outright.
+//@ exit: 42
+
+fn id<T>(x: T) -> T = x
+
+@export
+fn main() -> i32 {
+    let f = id
+    let a = f(40) + 2
+
+    let g = id
+    let big: i64 = g(5)
+    if big != 5i64 { return 1 }
+    return a
+}

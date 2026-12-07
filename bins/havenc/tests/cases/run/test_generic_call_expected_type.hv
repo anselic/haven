@@ -1,0 +1,31 @@
+// A generic call with no turbofish takes the type its position expects into
+// account: the callee's return type is matched against it before the
+// arguments are looked at, so a parameter no argument mentions is still bound.
+//@ exit: 0
+
+struct Wrap<T> { v: T }
+
+fn wrap<T>(v: T) -> Wrap<T> = Wrap { v: v }
+fn make<T>() -> Vec<T> with Alloc = Vec::new()
+fn take(v: Vec<i64>) -> u64 with Alloc = v.len()
+fn ret() -> Vec<u8> with Alloc { return Vec::new() }
+
+@export
+fn main() -> i32 with Alloc, IO {
+    // an associated fn: `T` appears in no argument, only in the annotation
+    let stack: Vec<f64> = Vec::new()
+    stack.push(1.5)
+    if stack.len() != 1 { return 1 }
+
+    // the expectation comes first, so the literal is checked as `i64` rather
+    // than settling on `i32` and then disagreeing with the annotation
+    let w: Wrap<i64> = wrap(1)
+    if w.v != 1i64 { return 2 }
+
+    // a free fn, in a `let`, an argument position, and a `return`
+    let m: Vec<str> = make()
+    if m.len() != 0 { return 3 }
+    if take(make()) != 0 { return 4 }
+    if ret().len() != 0 { return 5 }
+    return 0
+}

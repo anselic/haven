@@ -1,0 +1,13 @@
+// A literal checked against a type not decided yet is range-checked once it
+// is: `f(300)` is fine until `b: u8` decides `f` takes a `u8`.
+//@ error: integer literal 300 does not fit in u8
+
+fn id<T>(x: T) -> T = x
+
+@export
+fn main() -> i32 {
+    let f = id
+    let a = f(300)
+    let b: u8 = a
+    return 0
+}

@@ -109,6 +109,7 @@ fn emit_type<'a>(ty: &Type<'a>, types: &TypeTable<'a>, symbols: &HashMap<DefId, 
         // `unreachable` terminator, never to a value or a slot - so no live value
         // ever has this type at codegen.
         Never => unreachable!("the bottom type `!` reached LLVM codegen - it has no values"),
+        Var(_) => unreachable!("an inference variable reached LLVM codegen"),
     }
 }
 

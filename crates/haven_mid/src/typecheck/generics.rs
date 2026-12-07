@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use haven_common::ast::*;
 use crate::intrinsics::{Intrinsic, IntrinsicSig, TyConstraint, ConstBound};
 use super::context::{Context, GenericFnSig, param_names};
+use super::vars::{contains_var, VarKind};
 use super::infer::{check_expr, infer};
 
 /// Generic type and constant parameters mapped to their resolved values.
@@ -209,7 +210,7 @@ pub(crate) fn subst_param_type<'a>(
 /// (`f::<A, B>()`) or only the tail a method declares for itself, after
 /// unification has bound its `extend` block's share.
 pub(crate) fn bind_turbofish<'a>(
-    cx: &Context<'a>,
+    cx: &mut Context<'a>,
     name: &str,
     generics: &[GenericParam<'a>],
     type_args: &[GenericArg<'a>],
@@ -265,7 +266,7 @@ pub(crate) fn bind_turbofish<'a>(
 /// come from a turbofish or from matching an `extend` target to a receiver.
 /// `who` names the function, method, or target that imposed the bound.
 pub(crate) fn check_bounds<'a>(
-    cx: &Context<'a>,
+    cx: &mut Context<'a>,
     who: &str,
     generics: &[GenericParam<'a>],
     bindings: &HashMap<&'a str, Type<'a>>,
@@ -275,6 +276,14 @@ pub(crate) fn check_bounds<'a>(
         let GenericParam::Type { name: pname, bounds } = gp else { continue };
         if bounds.is_empty() { continue; }
         let Some(arg_ty) = bindings.get(pname) else { continue };
+        // a type not fully decided yet is checked once it is.
+        let arg_ty = &cx.resolve(arg_ty);
+        if contains_var(arg_ty) {
+            for bound in bounds {
+                cx.defer_bound(arg_ty.clone(), bound.def, *span, who.to_string(), pname);
+            }
+            continue;
+        }
         for bound in bounds {
             // One question, one answer. A forwarded type param satisfies a bound
             // only by carrying it and anything with a head can be covered by an
@@ -300,9 +309,10 @@ pub(crate) fn check_bounds<'a>(
 ///
 /// The type params are bound one of two ways. An explicit turbofish
 /// (`printf::<str>(s)`) binds them positionally. An omitted one (`printf(s)`) is
-/// inferred from the argument types; when that happens the recovered args are
-/// returned as `Some(..)` so the caller can stash them for mono, which otherwise
-/// sees a bare call with nothing to instantiate.
+/// inferred from the argument types and, when the call stands where a known
+/// type is expected (`hint`), from that type too; when that happens the
+/// recovered args are returned as `Some(..)` so the caller can stash them for
+/// mono, which otherwise sees a bare call with nothing to instantiate.
 pub(crate) fn check_generic_call<'a>(
     cx: &mut Context<'a>,
     name: &'a str,
@@ -310,6 +320,7 @@ pub(crate) fn check_generic_call<'a>(
     type_args: &[GenericArg<'a>],
     args: &[Expr<'a>],
     span: &Span,
+    hint: Option<&Type<'a>>,
 ) -> Result<(Type<'a>, Option<Vec<GenericArg<'a>>>), Error> {
     // `name` is the callee's symbol; from here on it is only ever printed.
     let shown = cx.show_sym(name);
@@ -324,8 +335,8 @@ pub(crate) fn check_generic_call<'a>(
     // Partial turbofish (some but not all args) stays an arity error: inference
     // is all-or-nothing, either every param is written or every param is inferred.
     let (type_bindings, const_bindings, inferred) = if type_args.is_empty() {
-        let (tb, cb) = infer_type_args(cx, name, sig, args, span)?;
-        let materialized = materialize_targs(name, &sig.generics, &tb, &cb, TargSite::Call, span)?;
+        let (mut tb, cb) = infer_type_args(cx, name, sig, args, hint, span)?;
+        let materialized = materialize_targs(cx, name, &sig.generics, &mut tb, &cb, TargSite::Call, span)?;
         (tb, cb, Some(materialized))
     } else if type_args.len() == sig.generics.len() {
         let (tb, cb) = bind_turbofish(cx, name, &sig.generics, type_args, span)?;
@@ -353,16 +364,27 @@ pub(crate) fn check_generic_call<'a>(
 /// parameter type is matched as a pattern against the inferred argument type.
 /// Missing bindings are handled by `materialize_targs`; concrete mismatches are
 /// left for `check_expr` to report.
+///
+/// An expected type (`hint`) is matched against the declared return type
+/// first, which is what lets `let v: Vec<f64> = Vec::new()` bind a `T` no
+/// argument mentions. It goes first, not last, because an argument's type is
+/// inferred without any expectation of its own: in `let w: Wrap<i64> =
+/// wrap(1)` the literal would settle on `i32` and then disagree. With `T`
+/// already bound, the argument is checked against `i64` and fits.
 fn infer_type_args<'a>(
     cx: &mut Context<'a>,
     name: &str,
     sig: &GenericFnSig<'a>,
     args: &[Expr<'a>],
+    hint: Option<&Type<'a>>,
     span: &Span,
 ) -> Result<GenericSubst<'a>, Error> {
     // the free names unify may bind are exactly the callee's own generics.
     let params = param_names(&sig.generics);
     let mut u = Unified::default();
+    if let Some(hint) = hint {
+        unify_hint(&sig.return_type, hint, &params, &mut u);
+    }
     for (param_ty, arg) in sig.params.iter().zip(args) {
         let arg_ty = infer(cx, arg)?;
         unify(param_ty, &arg_ty, &params, &mut u);
@@ -371,6 +393,23 @@ fn infer_type_args<'a>(
     // by `materialize_targs`, and `check_bounds` skips it in the meantime.
     check_bounds(cx, name, &sig.generics, &u.types, span)?;
     Ok((u.types, u.consts))
+}
+
+/// Match an expected type against a declared one, keeping the bindings only
+/// if the whole shape matched. A mismatch is not an error here: the expected
+/// type may yet be reached by a coercion (an array where a slice is wanted),
+/// or the call is simply wrong, which `check_expr` reports with both types in
+/// hand. Either way a half-matched hint must not leave stray bindings behind
+/// for the arguments to contradict.
+pub(crate) fn unify_hint<'a>(
+    declared: &Type<'a>,
+    expected: &Type<'a>,
+    params: &[&'a str],
+    u: &mut Unified<'a>,
+) {
+    if !mentions_param(declared, params) { return; }
+    let mut trial = u.clone();
+    if unify(declared, expected, params, &mut trial) { *u = trial; }
 }
 
 /// Infer a method's own generic arguments (the ones it declares past its
@@ -395,7 +434,7 @@ pub(crate) fn infer_method_targs<'a>(
         unify(param_ty, &arg_ty, &names, &mut u);
     }
     check_bounds(cx, name, own, &u.types, span)?;
-    materialize_targs(name, own, &u.types, &u.consts, TargSite::Call, span)
+    materialize_targs(cx, name, own, &mut u.types, &u.consts, TargSite::Call, span)
 }
 
 /// Infer a generic struct's type arguments from its field values. Declared field
@@ -421,7 +460,7 @@ pub(crate) fn infer_struct_type_args<'a>(
         unify(def_ty, &arg_ty, &pnames, &mut u);
     }
     check_bounds(cx, name, params, &u.types, span)?;
-    materialize_targs(name, params, &u.types, &u.consts, TargSite::StructLit, span)
+    materialize_targs(cx, name, params, &mut u.types, &u.consts, TargSite::StructLit, span)
 }
 
 /// Infer a generic enum's type arguments from a constructor payload when no
@@ -444,7 +483,7 @@ pub(crate) fn infer_enum_type_args<'a>(
         unify(def_ty, &arg_ty, &pnames, &mut u);
     }
     check_bounds(cx, name, params, &u.types, span)?;
-    materialize_targs(name, params, &u.types, &u.consts, site, span)
+    materialize_targs(cx, name, params, &mut u.types, &u.consts, site, span)
 }
 
 /// Whether `ty` mentions any of `params` anywhere inside it.
@@ -481,8 +520,8 @@ impl TargSite {
     /// What failed to determine the parameter.
     fn source(self) -> &'static str {
         match self {
-            TargSite::Call => "not determined by these arguments",
-            TargSite::StructLit => "not determined by these field values",
+            TargSite::Call => "not determined by these arguments, nor by any later use",
+            TargSite::StructLit => "not determined by these field values, nor by any later use",
             TargSite::UnitVariant => "a unit variant carries nothing to infer it from",
         }
     }
@@ -503,7 +542,7 @@ impl TargSite {
 /// A displayed name as code can spell it: the module part of
 /// `std/vec::Vec::new` is a way of saying where the item lives, not a path
 /// anyone can write, so an example built from it starts at `Vec::new`.
-fn writable(shown: &str) -> &str {
+pub(crate) fn writable(shown: &str) -> &str {
     match shown.rfind('/') {
         Some(i) => shown[i..].find("::").map_or(shown, |j| &shown[i + j + 2..]),
         None => shown,
@@ -512,35 +551,50 @@ fn writable(shown: &str) -> &str {
 
 /// Assemble inferred bindings into a positional turbofish, in the callee's
 /// declared param order, so monomorphization consumes it exactly as if the user
-/// had written `name::<...>`. Errors if any generic went unbound.
+/// had written `name::<...>`.
+///
+/// A type parameter nothing has bound yet becomes an inference variable, added
+/// to `types` so the caller's substitution sees it too; a later use may still
+/// decide it, and if none does, the error worded here is the one reported at
+/// the end of the function. Its bounds wait with it. A const parameter cannot
+/// wait - a length is never decided by a later use - so it errors now.
 fn materialize_targs<'a>(
+    cx: &mut Context<'a>,
     name: &str,
     generics: &[GenericParam<'a>],
-    types: &HashMap<&'a str, Type<'a>>,
+    types: &mut HashMap<&'a str, Type<'a>>,
     consts: &HashMap<&'a str, ConstVal<'a>>,
     site: TargSite,
     span: &Span,
 ) -> Result<Vec<GenericArg<'a>>, Error> {
     let mut out = Vec::with_capacity(generics.len());
     for gp in generics {
-        let arg = match gp {
-            GenericParam::Type { name: pn, .. } =>
-                types.get(pn).cloned().map(GenericArg::Type),
-            GenericParam::Const(pn, _) =>
-                consts.get(pn).cloned().map(GenericArg::Const),
-        };
-        match arg {
-            Some(a) => out.push(a),
-            None => {
-                let pn = match gp {
-                    GenericParam::Type { name, .. } => *name,
-                    GenericParam::Const(name, _) => *name,
+        match gp {
+            GenericParam::Type { name: pn, bounds } => {
+                let ty = match types.get(pn) {
+                    Some(t) => t.clone(),
+                    None => {
+                        let origin = Error::new(*span,
+                            format!("cannot infer type argument `{}` for `{}`", pn, name))
+                            .with_label(*span, site.source())
+                            .with_note(site.example(name));
+                        let var = cx.fresh_var(VarKind::Any, origin);
+                        for b in bounds {
+                            cx.defer_bound(var.clone(), b.def, *span, name.to_string(), pn);
+                        }
+                        types.insert(pn, var.clone());
+                        var
+                    }
                 };
-                return Err(Error::new(*span,
+                out.push(GenericArg::Type(ty));
+            }
+            GenericParam::Const(pn, _) => match consts.get(pn) {
+                Some(c) => out.push(GenericArg::Const(c.clone())),
+                None => return Err(Error::new(*span,
                     format!("cannot infer type argument `{}` for `{}`", pn, name))
                     .with_label(*span, site.source())
-                    .with_note(site.example(name)));
-            }
+                    .with_note(site.example(name))),
+            },
         }
     }
     Ok(out)

@@ -148,8 +148,9 @@ impl TyHead {
             Type::Function { .. } => TyHead::Function,
             // `!` has no values, so it never dispatches a method and never
             // carries one - like a bare type parameter.
-            Type::Param(_) | Type::Projection { .. } | Type::Path { .. } | Type::Never =>
-                return None,
+            // an inference variable has no head until it is solved.
+            Type::Param(_) | Type::Projection { .. } | Type::Path { .. } | Type::Never
+            | Type::Var(_) => return None,
         })
     }
 

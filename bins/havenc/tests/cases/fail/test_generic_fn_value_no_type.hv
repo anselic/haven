@@ -1,0 +1,15 @@
+// With nothing - no annotation, no later use - to decide the type arguments,
+// a generic function named as a value says which one it could not infer,
+// rather than calling an existing function undefined. This is the
+// `let f = id` with no use of `f` that Rust also rejects (E0282).
+//@ error: cannot infer the type of 'f': cannot infer type argument `T` for `mk`
+//@ error: used as a value here, and nothing later decides it
+//@ error: write it, e.g. `mk::<...>`
+
+fn mk<T>(x: T) -> T = x
+
+@export
+fn main() -> i32 {
+    let f = mk
+    return 0
+}

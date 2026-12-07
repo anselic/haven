@@ -1,0 +1,16 @@
+// A generic function named without a turbofish where a function pointer is
+// expected takes its type arguments from that function type, exactly as if
+// `mk::<i32>` had been written - in a `let` and in an argument position.
+//@ exit: 42
+
+fn mk<T>(x: T) -> T = x
+fn apply(f: fn(i32) -> i32, x: i32) -> i32 = f(x)
+
+@export
+fn main() -> i32 {
+    let f: fn(i32) -> i32 = mk
+    let g: fn(f64) -> f64 = mk
+    if g(1.5) != 1.5 { return 1 }
+    if apply(mk, 7) != 7 { return 2 }
+    return f(42)
+}

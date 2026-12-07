@@ -1,0 +1,13 @@
+// The first use decides: once `f(1)` has made `T` a number, `f("s")` is a
+// mismatch, and the message says what is known so far.
+//@ error: expected `{integer}`, got `str`
+
+fn id<T>(x: T) -> T = x
+
+@export
+fn main() -> i32 {
+    let f = id
+    let a = f(1)
+    let b = f("s")
+    return 0
+}

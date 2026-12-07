@@ -265,6 +265,7 @@ fn mangle_ty<'a>(defs: &Defs<'a>, arena: &'a Bump, ty: &Type<'a>) -> String {
         // `!` is only ever an expression's inferred type, never part of a
         // monomorphized signature - encode defensively rather than panic.
         Type::Never => ".never".into(),
+        Type::Var(_) => unreachable!("an inference variable survived typecheck into mono"),
         Type::Function { params, return_type } => {
             let ps = params.iter().map(mangle_ty).collect::<Vec<_>>().join(".");
             format!(".fn{}.{}.ret{}", params.len(), ps, mangle_ty(return_type))
@@ -1084,7 +1085,23 @@ impl<'p, 'a> Mono<'p, 'a> {
             // other name is copied through.
             ExprNode::Var(name) => match b.consts.get(name) {
                 Some(cb) => const_literal(cb),
-                None => ExprNode::Var(name),
+                // a generic fn named as a value with its type arguments taken
+                // from the expected function type (`let f: fn(i32) -> i32 =
+                // mk`): the typechecker recorded them under this node, so mint
+                // the instance as the `FnRef` arm does for `mk::<i32>`.
+                None => match self.inferred_type_args.get(&expr.id)
+                    .filter(|_| self.templates.contains_key(name))
+                {
+                    Some(targs) => {
+                        let concrete: Vec<ConcreteArg<'a>> = targs.iter()
+                            .map(|ga| match self.subst_targ(ga, b) {
+                                GenericArg::Type(t) => ConcreteArg::Type(t),
+                                GenericArg::Const(cv) => ConcreteArg::Const(cv.expect_lit()),
+                            }).collect();
+                        ExprNode::Var(self.request(name, concrete, expr.span))
+                    }
+                    None => ExprNode::Var(name),
+                },
             },
             // a unit enum variant. A bare path has no turbofish syntax, so a
             // generic enum's is only reachable here when the typechecker took

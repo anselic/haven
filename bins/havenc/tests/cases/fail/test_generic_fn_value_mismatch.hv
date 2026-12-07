@@ -1,0 +1,12 @@
+// An expected function type no instance can have is a mismatch that shows
+// the generic type it was matched against.
+//@ error: expected `fn(i32) -> i64`, but no instance of `mk` has that type
+//@ error: `mk` has the generic type `fn(T) -> T`
+
+fn mk<T>(x: T) -> T = x
+
+@export
+fn main() -> i32 {
+    let f: fn(i32) -> i64 = mk
+    return 0
+}

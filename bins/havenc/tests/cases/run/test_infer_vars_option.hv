@@ -1,0 +1,12 @@
+// A unit variant of a generic enum leaves its argument open until a later
+// assignment decides it.
+//@ exit: 0
+
+@export
+fn main() -> i32 {
+    let x = Option::None
+    if x.is_some() { return 1 }
+    x = Option::Some(3i64)
+    if x.is_none() { return 2 }
+    return 0
+}

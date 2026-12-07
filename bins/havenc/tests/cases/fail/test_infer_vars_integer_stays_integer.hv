@@ -1,0 +1,13 @@
+// An `{integer}` never becomes a float: once `push(1)` has made the element
+// type an integer, the `&` on it is safe, and `push(1.5)` is the error - at
+// the literal that disagrees, not at the `&` after mono.
+//@ error: expected `{integer}`, got a float literal
+
+@export
+fn main() -> i32 with Alloc, IO {
+    let v = Vec::new()
+    v.push(1)
+    let x = v.get(0).unwrap() & 3
+    v.push(1.5)
+    return x
+}

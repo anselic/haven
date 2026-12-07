@@ -459,6 +459,13 @@ pub enum Type<'a> {
     /// bounds declares `Item`, and a concrete projection is normalized through
     /// the matching impl before monomorphized code reaches layout/codegen.
     Projection { base: Box<Self>, trait_: Option<DefId>, assoc: &'a str },
+    /// TYPECHECK ONLY: an inference variable, a type not yet known that later
+    /// uses will decide (`let f = id` before `f(32)` says `T` is an integer).
+    /// The index is into the checker's per-function variable table. Every one
+    /// is resolved, defaulted, or reported as "cannot infer" before the
+    /// function's check ends, and the recorded types are rewritten then, so no
+    /// stage after typecheck ever meets one.
+    Var(u32),
 }
 
 impl<'a> Type<'a> {
@@ -539,6 +546,7 @@ impl<'a> Display for Type<'a> {
                 write!(f, "#{}<{}>", def.0, args_str)
             },
             Param(name) => write!(f, "{}", name),
+            Var(_) => write!(f, "_"),
             Projection { base, assoc, .. } => write!(f, "{}::{}", base, assoc),
         }
     }

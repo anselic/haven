@@ -223,6 +223,9 @@ pub struct Context<'a> {
     /// symbol: a resolved callee is a `Var("std.vec$Vec$new")`, and that string
     /// must never reach a message. See [`Context::show_sym`].
     pub sym_names: HashMap<String, String>,
+    /// Inference variables of the item being checked, and the checks waiting
+    /// on them. See `vars.rs`.
+    pub infer: super::vars::InferState<'a>,
 }
 
 /// A declared enum's definition: the discriminant repr, variant discriminant
@@ -284,6 +287,7 @@ impl<'a> Context<'a> {
             payloads: HashMap::new(),
             names: HashMap::new(),
             sym_names: HashMap::new(),
+            infer: super::vars::InferState::default(),
         }
     }
 
@@ -525,6 +529,7 @@ impl<'a> Context<'a> {
                 let ps = params.iter().map(|p| self.show(p)).collect::<Vec<_>>().join(", ");
                 format!("fn({}) -> {}", ps, self.show(return_type))
             }
+            Type::Var(v) => self.show_var(*v),
             // primitives, type params, and the backend's symbol-named forms all
             // print themselves.
             other => other.to_string(),

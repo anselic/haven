@@ -9,6 +9,7 @@ mod generics;
 mod enums;
 mod infer;
 mod query;
+mod vars;
 
 // Public surface re-exported for the rest of the crate (mil.rs) and the driver.
 pub use context::{Context, EnumDef, GenericFnSig, MethodCall, RecvAdjust, TraitDef, TraitMethodSig, ENUM_TAG_FIELD, ENUM_PAYLOAD_FIELD};
@@ -66,6 +67,8 @@ fn check_export_type<'a>(
         // rather than fall through.
         Type::Never =>
             Err("the bottom type '!' is not allowed in @export functions".into()),
+        // signatures are written, never inferred.
+        Type::Var(_) => unreachable!("an inference variable in a signature"),
         // A named type. A by-value struct is ABI-lowered (SysV eightbyte
         // classification), so it may cross the FFI boundary as long as every
         // field is itself export-safe - recurse, so a struct hiding a
@@ -368,6 +371,7 @@ fn check_toplevel<'a>(
             }
 
             cx.push_scope();
+            cx.reset_inference();
 
             // const generics are ordinary compile-time values, visible in the body
             for g in generics {
@@ -392,6 +396,9 @@ fn check_toplevel<'a>(
             for stmt in body {
                 check_stmt(cx, &return_ty, stmt)?;
             }
+            // every type the body left open is decided (or reported) here,
+            // before anything reads the recorded types.
+            cx.finish_inference()?;
 
             // a non-void function must return on every path, or control can fall
             // off the end with no value. structural over the body, so it also
@@ -502,7 +509,9 @@ fn check_toplevel<'a>(
                     .with_label(node.span, format!("global '{}'", shown)));
             }
             check_const_initializer(cx, value)?;
+            cx.reset_inference();
             check_expr(cx, ty, value)?;
+            cx.finish_inference()?;
             check_const_arithmetic(cx, value)?;
         }
         // field-less enums are fully validated in the forward-declaration pass

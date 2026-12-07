@@ -1,0 +1,14 @@
+// A `{float}` still takes an integer literal, as a known float type does
+// (`let y: f64 = 2`): that direction can't turn an integer use into a float
+// one. `1 + 0.5` is a float expression as a whole.
+//@ exit: 3
+
+@export
+fn main() -> i32 with Alloc, IO {
+    let v = Vec::new()
+    v.push(1.5)
+    v.push(1)
+    v.push(1 + 0.5)
+    if v.len() == 3u64 { return 3 }
+    return 0
+}

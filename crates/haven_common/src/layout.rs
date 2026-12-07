@@ -101,6 +101,7 @@ pub fn size_of<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> usize {
         Projection { base, assoc, .. } =>
             panic!("associated type projection `{base}::{assoc}` survived to layout"),
         Never => panic!("the bottom type `!` has no layout - it has no values"),
+        Var(_) => panic!("an inference variable survived to layout"),
     }
 }
 
@@ -139,6 +140,7 @@ pub fn align_of<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> usize {
         Projection { base, assoc, .. } =>
             panic!("associated type projection `{base}::{assoc}` survived to layout"),
         Never => panic!("the bottom type `!` has no alignment - it has no values"),
+        Var(_) => panic!("an inference variable survived to layout"),
     }
 }
 

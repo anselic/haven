@@ -1,0 +1,17 @@
+// A method's own type parameter that no argument mentions is decided by the
+// expected type, through the same inference variables as a free call.
+//@ exit: 7
+
+extend [T] {
+    fn first_as<U>(self, fallback: U) -> U = fallback
+    fn pick<U>(self) -> Option<U> = Option::None
+}
+
+@export
+fn main() -> i32 {
+    let xs: [i32] = [1, 2, 3]
+    let o: Option<i64> = xs.pick()
+    if o.is_some() { return 1 }
+    let n: i32 = xs.first_as(7)
+    return n
+}

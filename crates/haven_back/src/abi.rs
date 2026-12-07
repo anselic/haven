@@ -307,6 +307,7 @@ fn leaf_class(ty: &Type) -> Class {
         Type::Projection { base, assoc, .. } => panic!(
             "associated type projection `{base}::{assoc}` reached ABI classification"),
         Type::Never => panic!("the bottom type `!` reached ABI classification - it has no values"),
+        Type::Var(_) => panic!("an inference variable reached ABI classification"),
     }
 }
 

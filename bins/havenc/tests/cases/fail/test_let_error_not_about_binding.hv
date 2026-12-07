@@ -1,0 +1,11 @@
+// An error inside an unannotated `let`'s initializer is only headed "cannot
+// infer the type of 'x'" when the type is what couldn't be worked out. Here
+// the type is known; the `&` on an `Option` is the problem.
+//@ error: Typecheck error: type mismatch
+
+@export
+fn main() -> i32 with Alloc {
+    let v: Vec<i32> = Vec::new()
+    let x = v.get(0) & 3
+    return 0
+}
