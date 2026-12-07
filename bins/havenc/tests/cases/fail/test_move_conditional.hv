@@ -1,6 +1,7 @@
-// Moved on one path and not the other: whether it still needs destroying is a
-// runtime question, and there are no drop flags.
-//@ error: moved away on some paths but not others
+// Moved on one path and not the other. The path that kept it destroys it at
+// the end of its branch (see test_move_settled), but using it afterwards is
+// still an error: on some paths it is gone.
+//@ error: use of 'a', whose value is moved away on some paths
 import std/alloc { alloc, dealloc }
 
 struct Buf {
@@ -25,5 +26,5 @@ fn main() -> i32 {
     let n: i32 = 3
     let a: Buf = Buf::make(1)
     if n > 0 { consume(a) }
-    return 0
+    return peek(&a)
 }

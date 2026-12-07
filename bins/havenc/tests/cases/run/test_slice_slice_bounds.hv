@@ -1,0 +1,20 @@
+// `slice_slice` is plain haven over the `{ ptr, u64 }` layout, not a call into
+// C, so its range check is haven code too: an in-range slice is a view into
+// the original, and `end` past the length aborts (exit 101).
+//@ exit: 101
+
+@export
+fn main() -> i32 {
+    let a: [i32] = [1, 2, 3, 4, 5]
+    let s: [i32] = slice_slice::<i32>(&a, 1u64, 4u64)
+    println(slice_len::<i32>(&s))  // 3
+    println(s[0] + s[2])           // 6
+    s[0] = 20
+    println(a[1])                  // 20 - the slice aliases `a`
+
+    let empty: [i32] = slice_slice::<i32>(&a, 5u64, 5u64)
+    println(slice_len::<i32>(&empty)) // 0
+
+    let bad: [i32] = slice_slice::<i32>(&a, 2u64, 9u64)
+    return 0
+}

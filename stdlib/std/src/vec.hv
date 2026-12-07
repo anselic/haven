@@ -9,6 +9,7 @@
 // trying to destroy their old contents.
 
 import alloc { alloc, realloc, dealloc }
+import core { slice_from_raw }
 import core/option { Option }
 import core/iter { IntoIterator, Iterator }
 
@@ -152,10 +153,7 @@ pub struct Vec<T> {
     /// (`push`, `reserve`) or destroys it, and it does not own its elements, so
     /// dropping it destroys nothing.
     @noalias
-    pub fn as_slice(*self) -> [T] without Alloc {
-        let raw: RawSlice<T> = RawSlice::<T> { data: self.data, len: self.len }
-        return *ptr_cast::<*[T]>(&raw)
-    }
+    pub fn as_slice(*self) -> [T] without Alloc = slice_from_raw::<T>(self.data, self.len)
 
     /// Write `value` into the slot at `i`, without destroying whatever was there.
     /// Out-of-bounds is undefined; guard with len. Because it does not drop the
@@ -213,14 +211,6 @@ pub struct Vec<T> {
     /// length on every step, and must not outlive it.
     @noalias
     pub fn iter(*self) -> VecIter<T> = VecIter::<T> { vec: self, pos: 0u64 }
-}
-
-// The runtime layout of a slice `[T]`: the `{ ptr, u64 }` fat pointer that
-// `layout.rs` and `struct Slice` in c/rt.c both describe. `as_slice` builds one
-// of these and reinterprets it, so the three must stay in step.
-struct RawSlice<T> {
-    data: *T,
-    len: u64,
 }
 
 /// Walk a Vec from front to back by pointer, without taking its elements.

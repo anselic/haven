@@ -30,19 +30,37 @@ pub trait Delete {
 // with status 101), and a program built on core alone must define it, e.g.
 // `@export fn rt_abort(msg: str) -> ! { ... }`.
 extern rt_abort(msg: str) -> ! with IO
-extern rt_slice_len<T>(slice: *[T]) -> u64 with []
-extern rt_slice_slice<T>(slice: *[T], start: u64, end: u64, elem_sz: u64) with IO
 
 /// Print `msg` and terminate the process.
 pub fn abort(msg: str) -> ! without Alloc { rt_abort(msg) }
 
+// The runtime layout of a slice `[T]`: the `{ ptr, u64 }` fat pointer that
+// `layout.rs` in the compiler also describes; the two must stay in step. The
+// slice helpers below reinterpret a `*[T]` as a `*RawSlice<T>` so that they
+// are ordinary haven code the optimizer can inline, rather than calls into C.
+struct RawSlice<T> {
+    data: *T,
+    len: u64,
+}
+
 /// The number of elements in the runtime slice `slice`.
 @noalias
-pub fn slice_len<T>(slice: *[T]) -> u64 without Alloc = rt_slice_len::<T>(slice)
+pub fn slice_len<T>(slice: *[T]) -> u64 without Alloc = (*ptr_cast::<*RawSlice<T>>(slice)).len
 
-/// Slice the runtime slice to `[start, end)`.
+/// Slice the runtime slice to `[start, end)`. Aborts if `start > end` or
+/// `end` is past the end of `slice`.
 pub fn slice_slice<T>(slice: *[T], start: u64, end: u64) -> [T] without Alloc {
-    let new_slice = slice.clone()
-    rt_slice_slice::<T>(&new_slice, start, end, sizeof::<T>())
-    return new_slice
+    let raw: *RawSlice<T> = ptr_cast::<*RawSlice<T>>(slice)
+    if start > end || end > (*raw).len {
+        abort("slice: invalid range")
+    }
+    return slice_from_raw::<T>(&(*raw).data[start], end - start)
+}
+
+/// View `len` elements starting at `data` as a slice, without copying. The
+/// slice borrows the memory: the caller guarantees it holds `len` initialized
+/// elements and outlives every use of the slice.
+pub fn slice_from_raw<T>(data: *T, len: u64) -> [T] without Alloc {
+    let raw: RawSlice<T> = RawSlice::<T> { data: data, len: len }
+    return *ptr_cast::<*[T]>(&raw)
 }

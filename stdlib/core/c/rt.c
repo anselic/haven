@@ -7,20 +7,6 @@
 // `#![no_std]` binary supplies a `#[panic_handler]`.
 [[noreturn]] void rt_abort(const char* msg);
 
-struct Slice {
-    void* data;
-    uint64_t length;
-};
-
-uint64_t rt_slice_len(struct Slice* slice) { return slice->length; }
-
-void rt_slice_slice(struct Slice* slice, uint64_t start, uint64_t end, uint64_t elem_sz) {
-    if (start > end || end > slice->length)
-        rt_abort("slice: invalid range");
-    slice->data = (char*)slice->data + start * elem_sz;
-    slice->length = end - start;
-}
-
 // Bridges between haven's `str` (a NUL-terminated C string) and a `*u8` byte
 // buffer, used by core/parse, core/str and std/string. In haven's type system
 // `str` is its own type: it is neither indexable nor `ptr_cast`-able, even

@@ -1,0 +1,66 @@
+-- if_no_else --
+make 1
+take 1
+drop 1
+after if 1
+make 2
+drop 2
+after if 2
+-- if_else --
+make 3
+take 3
+drop 3
+after if 3
+make 4
+kept 4
+drop 4
+after if 4
+-- two_owners --
+make 10
+make 11
+take 10
+drop 10
+take 11
+drop 11
+after if 0
+make 10
+make 11
+drop 11
+drop 10
+after if 0
+-- match_named --
+make 5
+take 5
+drop 5
+after match 5
+err 6
+after match 6
+-- match_temp --
+make 7
+take 7
+drop 7
+after match 7
+err 8
+after match 8
+-- match_diverge --
+make 9
+take 9
+drop 9
+after match 9
+make 12
+drop 12
+make 13
+kept 13
+drop 13
+after match 13
+-- nested --
+make 14
+take 14
+drop 14
+after if 14
+make 15
+drop 15
+after if 15
+make 16
+drop 16
+after if 16

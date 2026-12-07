@@ -12,8 +12,11 @@
 //!
 //! ## what is deliberately not handled
 //!
-//! Conditional drops and partial moves are rejected. Supporting them would
-//! require runtime drop flags.
+//! Partial moves are rejected. A value moved in some branches of an `if` or
+//! `match` but not others is destroyed at the end of each branch that kept it
+//! (see `settle`), since inside a branch its state is known statically; this
+//! needs no runtime drop flags, at the cost of destroying it slightly before
+//! its scope ends on those paths. Moves on a loop's back edge stay rejected.
 //!
 //! Array elements and active enum payloads are included in drop paths.
 
@@ -218,11 +221,15 @@ enum State {
     /// Moved on some paths but not others - the case a runtime drop flag would
     /// cover. Using it is an error, and so is dropping it.
     Maybe(Span),
+    /// Moved on some paths and destroyed at the end of the others, so it is
+    /// gone on every path - nothing is left to drop - but a later use is still
+    /// reported as a move on *some* paths, since that is what the source says.
+    Settled(Span),
 }
 
 impl State {
     fn span(&self) -> Span {
-        match self { State::Moved(s) | State::Maybe(s) => *s }
+        match self { State::Moved(s) | State::Maybe(s) | State::Settled(s) => *s }
     }
 }
 
@@ -359,7 +366,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                         None => "this type".to_string(),
                     }
                 )),
-            State::Maybe(at) => Error::new(span, format!(
+            State::Maybe(at) | State::Settled(at) => Error::new(span, format!(
                 "use of '{}', whose value is moved away on some paths", name))
                 .with_label(span, "used here")
                 .with_label(at, "moved here, but not on every path reaching the use"),
@@ -718,7 +725,7 @@ impl<'a, 'c> Checker<'a, 'c> {
             (s.binding, s.name, s.ty.clone(), s.drops.clone())
         };
         match self.moved.get(&binding) {
-            Some(State::Moved(_)) => return Vec::new(),
+            Some(State::Moved(_) | State::Settled(_)) => return Vec::new(),
             Some(State::Maybe(at)) => {
                 let at = *at;
                 self.push(Error::new(at, format!(
@@ -1154,6 +1161,15 @@ impl<'a, 'c> Checker<'a, 'c> {
                     None => (None, false),
                 };
                 let else_state = std::mem::replace(&mut self.moved, entry.clone());
+                let mut branches = vec![
+                    (Some(then_branch), then_state, then_div),
+                    (else_branch, else_state, else_div),
+                ];
+                self.settle(&entry, &mut branches, span);
+                let mut it = branches.into_iter();
+                let (then_branch, then_state, _) = it.next().unwrap();
+                let (else_branch, else_state, _) = it.next().unwrap();
+                let then_branch = then_branch.unwrap();
                 self.moved = merge(&entry, then_state, then_div, else_state, else_div);
                 out.push(Metadata { span, id, value: StmtNode::If { condition, then_branch, else_branch } });
                 then_div && else_div
@@ -1193,8 +1209,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                 self.visit(&scrutinee);
                 let scrutinee_root = self.root(&scrutinee);
                 let entry = self.moved.clone();
-                let mut merged: Option<(Flow<'a>, bool)> = None;
-                let mut new_arms = Vec::with_capacity(arms.len());
+                let mut pats = Vec::with_capacity(arms.len());
+                let mut branches = Vec::with_capacity(arms.len());
                 for (pat, body) in arms {
                     self.moved = entry.clone();
                     // a payload binding is a view into the scrutinee's storage;
@@ -1203,12 +1219,19 @@ impl<'a, 'c> Checker<'a, 'c> {
                     self.note_pattern_binds(&pat, scrutinee_root);
                     let (body, div) = self.branch(body);
                     let state = std::mem::take(&mut self.moved);
+                    pats.push(pat);
+                    branches.push((Some(body), state, div));
+                }
+                self.settle(&entry, &mut branches, span);
+                let mut merged: Option<(Flow<'a>, bool)> = None;
+                let mut new_arms = Vec::with_capacity(pats.len());
+                for (pat, (body, state, div)) in pats.into_iter().zip(branches) {
                     merged = Some(match merged {
                         None => (state, div),
                         Some((acc, acc_div)) =>
                             (merge(&entry, acc, acc_div, state, div), acc_div && div),
                     });
-                    new_arms.push((pat, body));
+                    new_arms.push((pat, body.unwrap()));
                 }
                 let (state, all_diverge) = merged.unwrap_or((entry, false));
                 self.moved = state;
@@ -1276,6 +1299,64 @@ impl<'a, 'c> Checker<'a, 'c> {
         }
     }
 
+    /// Reconcile the alternative branches of an `if`/`match` before they merge.
+    ///
+    /// An owner declared outside the branches and moved in some of the ones that
+    /// fall through but not in others would be only *maybe* moved afterwards,
+    /// which cannot be dropped without a runtime flag. But inside each branch its
+    /// state is known exactly, so destroy it at the end of every falling-through
+    /// branch that kept it, and record it there as gone. A branch slot of `None`
+    /// is an absent `else`; it becomes a block holding just the destruction.
+    ///
+    /// Diverging branches are left alone: they already unwound everything on
+    /// the way out and contribute nothing to the merge. A binding already maybe
+    /// moved inside some branch (a nested case this could not settle) is left
+    /// for `destroy` to report, as is one with no slot - it owns nothing that
+    /// needs destroying, so the merge state is only about later uses.
+    fn settle(&mut self, entry: &Flow<'a>,
+              branches: &mut [(Option<Box<Stmt<'a>>>, Flow<'a>, bool)], span: Span) {
+        let live: Vec<usize> = (0..branches.len()).filter(|&i| !branches[i].2).collect();
+        if live.len() < 2 { return; }
+        let mut candidates: Vec<(Binding<'a>, Span)> = Vec::new();
+        for &i in &live {
+            for (b, st) in &branches[i].1 {
+                if entry.contains_key(b) || candidates.iter().any(|(c, _)| c == b) { continue; }
+                candidates.push((*b, st.span()));
+            }
+        }
+        // destroy in reverse declaration order, like a scope's end.
+        let mut settled: Vec<((usize, usize), Binding<'a>, Span)> = candidates.into_iter()
+            .filter(|(b, _)| live.iter().all(|&i| !matches!(branches[i].1.get(b), Some(State::Maybe(_)))))
+            .filter(|(b, _)| live.iter().any(|&i| !branches[i].1.contains_key(b)))
+            .filter_map(|(b, at)| self.find_slot(b).map(|pos| (pos, b, at)))
+            .collect();
+        if settled.is_empty() { return; }
+        settled.sort_by(|a, b| b.0.cmp(&a.0));
+        for &i in &live {
+            let mut drops = Vec::new();
+            for &((si, sj), b, at) in &settled {
+                if branches[i].1.contains_key(&b) { continue; }
+                let (name, ty, paths) = {
+                    let s = &self.scopes[si][sj];
+                    (s.name, s.ty.clone(), s.drops.clone())
+                };
+                for p in &paths { drops.push(self.delete_call(b, name, &ty, p, span)); }
+                branches[i].1.insert(b, State::Settled(at));
+            }
+            if drops.is_empty() { continue; }
+            let stmt = match branches[i].0.take() {
+                Some(body) => {
+                    let body_span = body.span;
+                    let mut stmts = vec![*body];
+                    stmts.extend(drops);
+                    Metadata::new(StmtNode::Block(stmts), body_span)
+                }
+                None => Metadata::new(StmtNode::Block(drops), span),
+            };
+            branches[i].0 = Some(Box::new(stmt));
+        }
+    }
+
     /// One branch of an `if`/`while`/`match`: a single statement that may have
     /// to grow into a block once destruction is inserted around it.
     fn branch(&mut self, stmt: Box<Stmt<'a>>) -> (Box<Stmt<'a>>, bool) {
@@ -1336,6 +1417,10 @@ fn merge<'a>(entry: &Flow<'a>, a: Flow<'a>, a_div: bool, b: Flow<'a>, b_div: boo
     keys.into_iter().map(|k| {
         let state = match (a.get(&k), b.get(&k)) {
             (Some(State::Moved(s)), Some(State::Moved(_))) => State::Moved(*s),
+            // gone on both, but only because one side was settled: keep saying
+            // "some paths" if it is used.
+            (Some(x @ (State::Moved(_) | State::Settled(_))),
+             Some(State::Moved(_) | State::Settled(_))) => State::Settled(x.span()),
             (Some(x), _) => State::Maybe(x.span()),
             (None, Some(x)) => State::Maybe(x.span()),
             (None, None) => unreachable!("key came from one of the two maps"),

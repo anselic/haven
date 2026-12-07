@@ -1,0 +1,117 @@
+// An owner moved in some branches of an `if`/`match` but not others.
+//
+// Inside each branch the owner's state is known, so the branches that kept it
+// destroy it at their end; no runtime drop flag is needed. The golden IS the
+// trace: every `make N` is matched by exactly one `drop N`, whichever branch ran,
+// and a moved owner is dropped by whoever it was moved into.
+//@ exit: 0
+
+struct Res { id: i32 }
+
+fn note(what: str, id: i32) -> void { print(what); print(" "); println(id) }
+
+extend Res {
+    fn make(id: i32) -> Self { note("make", id); return Self { id: id } }
+}
+extend Res: Delete {
+    fn delete(*self) { note("drop", self.id) }
+}
+
+enum Got { Ok(Res), Err(i32) }
+
+fn take(r: Res) -> void { note("take", r.id) }
+
+fn get(id: i32, ok: bool) -> Got {
+    if ok { return Got::Ok(Res::make(id)) }
+    return Got::Err(id)
+}
+
+/// `if` with no `else`: the missing `else` grows one that destroys the owner
+fn if_no_else(id: i32, move_it: bool) -> void {
+    let r = Res::make(id)
+    if move_it { take(r) }
+    note("after if", id)
+}
+
+/// `if`/`else` moving on one side only
+fn if_else(id: i32, move_it: bool) -> void {
+    let r = Res::make(id)
+    if move_it { take(r) } else { note("kept", id) }
+    note("after if", id)
+}
+
+/// two owners settled in one branch go in reverse declaration order
+fn two_owners(move_them: bool) -> void {
+    let a = Res::make(10)
+    let b = Res::make(11)
+    if move_them { take(a); take(b) }
+    note("after if", 0)
+}
+
+/// a named enum: moving the payload in one arm moves the enum
+fn match_named(id: i32, ok: bool) -> void {
+    let g = get(id, ok)
+    match g {
+        .Ok(r) -> { take(r) }
+        .Err(e) -> { note("err", e) }
+    }
+    note("after match", id)
+}
+
+/// the reported case: the scrutinee is a temporary the pass spilled itself
+fn match_temp(id: i32, ok: bool) -> void {
+    match get(id, ok) {
+        .Ok(r) -> { take(r) }
+        .Err(e) -> { note("err", e) }
+    }
+    note("after match", id)
+}
+
+/// an arm that leaves contributes nothing, and is not touched
+fn match_diverge(id: i32, which: i32) -> i32 {
+    let r = Res::make(id)
+    match which {
+        0 -> { take(r) }
+        1 -> { return 1 }
+        _ -> { note("kept", id) }
+    }
+    note("after match", id)
+    return 0
+}
+
+/// nested: settled inside the inner `if`, then again at the outer one
+fn nested(id: i32, outer: bool, inner: bool) -> void {
+    let r = Res::make(id)
+    if outer {
+        if inner { take(r) }
+    }
+    note("after if", id)
+}
+
+@export
+fn main() -> i32 {
+    println("-- if_no_else --")
+    if_no_else(1, true)
+    if_no_else(2, false)
+    println("-- if_else --")
+    if_else(3, true)
+    if_else(4, false)
+    println("-- two_owners --")
+    two_owners(true)
+    two_owners(false)
+    println("-- match_named --")
+    match_named(5, true)
+    match_named(6, false)
+    println("-- match_temp --")
+    match_temp(7, true)
+    match_temp(8, false)
+    println("-- match_diverge --")
+    match_diverge(9, 0)
+    match_diverge(12, 1)
+    match_diverge(13, 2)
+    println("-- nested --")
+    nested(14, true, true)
+    nested(15, true, false)
+    nested(16, false, true)
+    return 0
+}
