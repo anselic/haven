@@ -62,11 +62,11 @@ fn check_export_type<'a>(
             Err("generic type parameters are not allowed in @export functions".into()),
         Type::Projection { .. } =>
             Err("associated type projections are not allowed in @export functions".into()),
-        // `!` is not source-spellable and only ever an expression's inferred type,
-        // so it cannot appear in a written signature - but reject it explicitly
-        // rather than fall through.
+        // `!` has no values, so it can't be a parameter. As a return type it is
+        // allowed (the caller below skips this check for it): it lowers to C's
+        // `[[noreturn]] void`, which is what an abort handler is.
         Type::Never =>
-            Err("the bottom type '!' is not allowed in @export functions".into()),
+            Err("the bottom type '!' is not allowed as an @export parameter".into()),
         // signatures are written, never inferred.
         Type::Var(_) => unreachable!("an inference variable in a signature"),
         // A named type. A by-value struct is ABI-lowered (SysV eightbyte
@@ -290,9 +290,10 @@ fn check_toplevel<'a>(
     node: &TopLevel<'a>,
 ) -> Result<(), Error> {
     match &node.value {
-        TopLevelNode::Function { def, attributes, generics, params, return_type, body, .. } => {
+        TopLevelNode::Function { name, def, attributes, generics, params, return_type, body, .. } => {
             // how the item reads in a message: its source name, not its symbol.
             let shown = cx.name_of(*def);
+            cx.current_fn = Some(*name);
             if attributes.iter().any(|a| a.value.name == "export") {
                 // monomorphization isn't implemented yet, so a generic function
                 // has no single concrete ABI to export
@@ -311,7 +312,9 @@ fn check_toplevel<'a>(
                     }
                 }
                 let return_type = return_type.clone();
-                if let Err(msg) = check_export_type(&return_type, &cx.types, &cx.enums, &cx.names) {
+                let checked = if return_type == Type::Never { Ok(()) }
+                    else { check_export_type(&return_type, &cx.types, &cx.enums, &cx.names) };
+                if let Err(msg) = checked {
                     return Err(Error::new(node.span, format!(
                         "return type in @export function '{}': {}", shown, msg))
                         .with_label(node.span, "return type"));
@@ -394,7 +397,7 @@ fn check_toplevel<'a>(
             }
 
             for stmt in body {
-                check_stmt(cx, &return_ty, stmt)?;
+                check_stmt(cx, &return_ty, stmt).inspect_err(|_| cx.abandon_inference())?;
             }
             // every type the body left open is decided (or reported) here,
             // before anything reads the recorded types.
@@ -510,7 +513,7 @@ fn check_toplevel<'a>(
             }
             check_const_initializer(cx, value)?;
             cx.reset_inference();
-            check_expr(cx, ty, value)?;
+            check_expr(cx, ty, value).inspect_err(|_| cx.abandon_inference())?;
             cx.finish_inference()?;
             check_const_arithmetic(cx, value)?;
         }
@@ -555,6 +558,8 @@ pub fn typecheck_program<'a>(
     // trait declarations, so the post-mono pass - which has no trait nodes left,
     // mono having dropped them - is as well informed as the first pass.
     cx.delete_trait = defs.lang().delete;
+    cx.eq_trait = defs.lang().eq;
+    cx.ord_trait = defs.lang().ord;
 
     // --- forward declaration pass
 

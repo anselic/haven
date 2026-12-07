@@ -1,0 +1,77 @@
+//! Parsing numbers out of text: the `FromStr` trait and the integer parser
+//! behind it. Each number type's impl is in its own file (the integers' in
+//! `core/numeric`, the floats' in `std/numeric`, which need libc's `strtod`),
+//! `str::parse` is in `core/str` and `String::parse` in `std/string`.
+//!
+//! ```hv
+//! match token.parse::<f64>() {
+//!     .Ok(num) -> { println(f"got {num}") }
+//!     .Err(e)  -> { println(f"not a number: {e}") }
+//! }
+//! ```
+//!
+//! The accepted syntax follows Rust's `str::parse`. Integers are an optional
+//! sign then one or more decimal digits; `-` is rejected for unsigned types.
+//! Floats are an optional sign then `digits[.digits][e[sign]digits]` (either
+//! side of the `.` may be empty, not both), or `inf`, `infinity` or `nan` in
+//! any case. Nothing else is skipped or allowed: no surrounding whitespace, no
+//! `_` separators, no hex. A float too large for its type becomes infinity, as
+//! in Rust, rather than an error.
+
+extern rt_str_as_bytes(s: str) -> *u8 with []
+
+/// Why a string did not parse as a number.
+pub enum ParseError {
+    /// The string was empty.
+    Empty,
+    /// The string was not a number of the requested kind: a stray character,
+    /// a lone sign, a `-` for an unsigned type, or malformed float syntax.
+    Invalid,
+    /// The integer was too large for the target type.
+    PosOverflow,
+    /// The integer was too small (too negative) for the target type.
+    NegOverflow,
+}
+
+/// A type that can be built from text, which is what `parse::<T>()` calls.
+pub trait FromStr {
+    /// Parse the whole of `s` as a `Self`, or say why it is not one.
+    fn from_str(s: str) -> Result<Self, ParseError>
+}
+
+/// The one integer parser behind every integer type's `FromStr`. `pos_max`
+/// is the type's largest value and `neg_max` the magnitude of its smallest (0 for unsigned
+/// types, which also reject `-`). A negative result comes back as the
+/// two's-complement bits of the value, so the caller's `numerical_cast` to its
+/// own width recovers it.
+pub fn parse_int_bits(s: str, signed: bool, pos_max: u64, neg_max: u64) -> Result<u64, ParseError> {
+    let p: *u8 = rt_str_as_bytes(s)
+    if p[0u64] == 0u8 { return .Err(.Empty) }
+    let i: u64 = 0u64
+    let neg: bool = false
+    if p[0u64] == 43u8 {            // '+'
+        i = 1u64
+    } else if p[0u64] == 45u8 {     // '-'
+        if !signed { return .Err(.Invalid) }
+        neg = true
+        i = 1u64
+    }
+    if p[i] == 0u8 { return .Err(.Invalid) }    // a sign with no digits
+    let limit: u64 = pos_max
+    if neg { limit = neg_max }
+    let mag: u64 = 0u64
+    while p[i] != 0u8 {
+        let b: u8 = p[i]
+        if b < 48u8 || b > 57u8 { return .Err(.Invalid) }   // not '0'..='9'
+        let d: u64 = numerical_cast::<u64>(b - 48u8)
+        // mag * 10 + d <= limit, rearranged so it cannot itself overflow
+        if mag > (limit - d) / 10u64 {
+            if neg { return .Err(.NegOverflow) }
+            return .Err(.PosOverflow)
+        }
+        mag = mag * 10u64 + d
+        i += 1u64
+    }
+    if neg { return .Ok(0u64 - mag) }
+    return .Ok(mag)
+}

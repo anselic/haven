@@ -20,8 +20,9 @@ const MAX_DEPTH: usize = 64;
 
 impl<'a> Context<'a> {
     /// The size and alignment in bytes of a value of `ty`, or `None` when it has
-    /// no layout yet: a type parameter, an unresolved projection, `!`, or a
-    /// length still waiting for a const argument.
+    /// no layout yet: a type parameter, an unresolved projection, `!`, a type
+    /// a failed check left undecided, or a length still waiting for a const
+    /// argument.
     pub fn layout_of(&self, ty: &Type<'a>) -> Option<(usize, usize)> {
         let closed = self.layout_closed(ty, 0)?;
         Some((layout::size_of(&closed, &self.types), layout::align_of(&closed, &self.types)))
@@ -51,7 +52,8 @@ impl<'a> Context<'a> {
             if unknown { None } else { Some(false) }
         };
         match ty {
-            Type::Param(_) | Type::Path { .. } => None,
+            // a variable is left only by a check that failed: unknown.
+            Type::Param(_) | Type::Path { .. } | Type::Var(_) => None,
             Type::Projection { .. } => match self.normalize_type(ty) {
                 Ok(t) if !matches!(t, Type::Projection { .. }) => self.needs_drop_at(&t, depth + 1),
                 _ => None,
@@ -85,7 +87,8 @@ impl<'a> Context<'a> {
         let ty = &deinstance(&self.instances, ty);
         let go = |t: &Type<'a>| self.layout_closed(t, depth + 1);
         Some(match ty {
-            Type::Param(_) | Type::Path { .. } | Type::Never => return None,
+            // a variable is left only by a check that failed: unknown.
+            Type::Param(_) | Type::Path { .. } | Type::Never | Type::Var(_) => return None,
             Type::Projection { .. } => match self.normalize_type(ty) {
                 Ok(t) if !matches!(t, Type::Projection { .. }) => return go(&t),
                 _ => return None,

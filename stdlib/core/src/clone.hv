@@ -18,23 +18,8 @@ pub trait Clone {
     fn clone(*self) -> Self
 }
 
-// --- scalars
-//
-// Every scalar is `Copy`, so its clone is the value itself. `str` is a borrowed
-// view (also `Copy`), and cloning it yields the same view - copying the *text*
-// into an owned buffer is `String::from_str`, a different operation.
-
-extend u8:  Clone { fn clone(*self) -> u8  { return *self } }
-extend u16: Clone { fn clone(*self) -> u16 { return *self } }
-extend u32: Clone { fn clone(*self) -> u32 { return *self } }
-extend u64: Clone { fn clone(*self) -> u64 { return *self } }
-extend i16: Clone { fn clone(*self) -> i16 { return *self } }
-extend i32: Clone { fn clone(*self) -> i32 { return *self } }
-extend i64: Clone { fn clone(*self) -> i64 { return *self } }
-extend f32: Clone { fn clone(*self) -> f32 { return *self } }
-extend f64: Clone { fn clone(*self) -> f64 { return *self } }
-extend bool: Clone { fn clone(*self) -> bool { return *self } }
-extend str: Clone { fn clone(*self) -> str { return *self } }
+// Scalars and `str` implement `Clone` in their own files (`numeric/`, `bool`,
+// `str`): each is `Copy`, so its clone is the value itself.
 
 // --- containers
 

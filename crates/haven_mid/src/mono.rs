@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use bumpalo::Bump;
 
 use haven_common::ast::*;
-use haven_common::defs::{deinstance, Def, DefId, Defs, Instances, Linkage, Member,
+use haven_common::defs::{deinstance, Def, DefId, DefKind, Defs, Instances, Linkage, Member,
                          MemberTable, TyHead};
 
 /// The one method a `Delete` impl provides. Mirrors `own::DELETE_METHOD`, which
@@ -855,6 +855,68 @@ impl<'p, 'a> Mono<'p, 'a> {
         Some(out)
     }
 
+    /// A comparison the machine can't do by itself, on this instance's
+    /// operand type, becomes a call to the operand's `Eq`/`Ord` method:
+    /// `a == b` is `a.eq(&b)`, `a != b` is `!a.eq(&b)`, `a < b` is `a.lt(&b)`.
+    /// The typechecker has already checked that the impl exists (or that a
+    /// type parameter is bounded by it). The call is built in source form and
+    /// rebuilt like any method call, so a generic impl gets its instance.
+    fn comparison_call(
+        &mut self,
+        op: BinaryOp,
+        left: &Expr<'a>,
+        right: &Expr<'a>,
+        b: &Bindings<'a>,
+        span: Span,
+    ) -> Option<Expr<'a>> {
+        use BinaryOp::*;
+        let method = match op {
+            Eq | Ne => "eq",
+            Lt => "lt",
+            Le => "le",
+            Gt => "gt",
+            Ge => "ge",
+            _ => return None,
+        };
+        let ty = self.node_types.get(&left.id)?.clone();
+        let ty = self.subst_ty(&ty, b);
+        // a field-less enum is its tag: `==` compares tags, as the
+        // typechecker's `operator_native` agrees.
+        let fieldless = |defs: &Defs<'a>, ty: &Type<'a>| match ty {
+            Type::Named { def, .. } => {
+                let def = deinstance(defs.instances(), &Type::Named { def: *def, args: Vec::new() });
+                matches!(def, Type::Named { def, .. }
+                    if defs.get(def).kind == DefKind::Enum
+                        && !defs.payloads().keys().any(|(e, _)| *e == def))
+            }
+            _ => false,
+        };
+        let native = match op {
+            Eq | Ne => ty.compares_natively() || fieldless(self.defs, &ty),
+            _ => ty.orders_natively(),
+        };
+        if native || ty == Type::Never { return None; }
+
+        let other = Metadata::new(
+            ExprNode::Unary { op: UnaryOp::AddrOf, operand: Box::new(right.clone()) },
+            right.span,
+        );
+        let callee = Metadata::new(
+            ExprNode::Access { base: Box::new(left.clone()), field: method },
+            left.span,
+        );
+        let call = Metadata::new(
+            ExprNode::Call { func: Box::new(callee), type_args: Vec::new(), args: vec![other] },
+            span,
+        );
+        let call = self.rebuild_expr(&call, b);
+        Some(if op == Ne {
+            Metadata::new(ExprNode::Unary { op: UnaryOp::Not, operand: Box::new(call) }, span)
+        } else {
+            call
+        })
+    }
+
     fn rebuild_expr(&mut self, expr: &Expr<'a>, b: &Bindings<'a>) -> Expr<'a> {
         if let Some(named) = self.name_shorthand(expr) {
             return self.rebuild_expr(&named, b);
@@ -1058,11 +1120,16 @@ impl<'p, 'a> Mono<'p, 'a> {
             },
             ExprNode::Unary { op, operand } =>
                 ExprNode::Unary { op: *op, operand: Box::new(self.rebuild_expr(operand, b)) },
-            ExprNode::Binary { op, left, right } => ExprNode::Binary {
-                op: *op,
-                left: Box::new(self.rebuild_expr(left, b)),
-                right: Box::new(self.rebuild_expr(right, b)),
-            },
+            ExprNode::Binary { op, left, right } => {
+                if let Some(call) = self.comparison_call(*op, left, right, b, expr.span) {
+                    return call;
+                }
+                ExprNode::Binary {
+                    op: *op,
+                    left: Box::new(self.rebuild_expr(left, b)),
+                    right: Box::new(self.rebuild_expr(right, b)),
+                }
+            }
             // leaves: copy as-is (fresh id)
             ExprNode::Bool(v) => ExprNode::Bool(*v),
             ExprNode::Int8(v) => ExprNode::Int8(*v),

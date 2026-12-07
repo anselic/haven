@@ -1,0 +1,13 @@
+//! The `core` trait impls for `bool`. Its `Display` is in `std/bool`.
+//!
+//! `==` on a `bool` is an instruction, not a call to these impls, which are
+//! what a generic `T: Eq` or `T: Ord` resolves to.
+
+import self/cmp { order }
+
+extend bool: Clone { fn clone(*self) -> bool { return *self } }
+
+extend bool: Eq { fn eq(*self, other: *bool) -> bool = *self == *other }
+
+/// `false < true`.
+extend bool: Ord { fn cmp(*self, other: *bool) -> Ordering = order(!*self && *other, *self && !*other) }

@@ -1,0 +1,14 @@
+// An element type decided after the comparison still has its `Eq` checked.
+//@ error: Option<Point>` does not implement `Eq`, so `==` can't compare it
+
+struct Point { x: i32 }
+
+@export
+fn main() -> i32 with Alloc, IO {
+    let v = Vec::new()
+    let w = Vec::new()
+    let same = v.get(0) == w.get(0)
+    v.push(Point { x: 1 })
+    w.push(Point { x: 1 })
+    return 0
+}

@@ -1,0 +1,22 @@
+//! The `core` trait impls for `u8`. Its methods and `Display` are in `std/numeric/u8`.
+//!
+//! `==` and `<` on a `u8` are instructions, not calls to these impls, which are
+//! what a generic `T: Eq` or `T: Ord` resolves to.
+
+import self/cmp { order }
+import self/parse { FromStr, ParseError, parse_int_bits }
+
+extend u8: Clone { fn clone(*self) -> u8 { return *self } }
+
+extend u8: Eq { fn eq(*self, other: *u8) -> bool = *self == *other }
+
+extend u8: Ord { fn cmp(*self, other: *u8) -> Ordering = order(*self < *other, *self > *other) }
+
+extend u8: FromStr {
+    fn from_str(s: str) -> Result<u8, ParseError> {
+        match parse_int_bits(s, false, 255u64, 0u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<u8>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}

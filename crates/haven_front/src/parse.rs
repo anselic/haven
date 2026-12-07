@@ -1325,8 +1325,8 @@ impl<'a> Parser<'a> {
     /// `(p, q)`, or an enum variant - `Enum::Variant` or `.Variant`, optionally
     /// destructured as `(a, b)` or `{ field, field: name }`.
     fn pattern(&mut self) -> PResult<Pattern<'a>> {
-        const WHAT: &str = "expected `_`, an enum variant `Enum::Variant` or `.Variant`, \
-                            or an integer literal in a match pattern";
+        const WHAT: &str = "expected `_`, an enum variant (`Variant`, `Enum::Variant` or \
+                            `.Variant`), or an integer literal in a match pattern";
         let start = self.pos;
         let node = match (self.peek(), self.peek_at(1), self.peek_at(2)) {
             (Some(Token::LParen), _, _) => {
@@ -1353,6 +1353,12 @@ impl<'a> Parser<'a> {
                 self.variant_pattern(NameRef::new(path))?
             }
             (Some(Token::Var("_")), _, _) => { self.pos += 1; PatternNode::Wildcard }
+            // a bare variant, `Some(v)` or `None`: the scrutinee's type says
+            // which enum, exactly as for `.Some(v)`, so it is never ambiguous.
+            (Some(Token::Var(_)), _, _) => {
+                let variant = self.expect_var("a variant name")?;
+                self.variant_pattern(NameRef { def: DefId::INFERRED, path: Path::single(variant) })?
+            }
             (Some(Token::BinaryOp(BinaryOp::Sub)), _, _) | (Some(Token::IntLit(_) | Token::Int8(_)
                 | Token::Int16(_) | Token::Int32(_) | Token::Int64(_) | Token::Uint8(_)
                 | Token::Uint16(_) | Token::Uint32(_) | Token::Uint64(_)), _, _) => {

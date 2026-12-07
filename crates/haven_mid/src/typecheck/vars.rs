@@ -74,6 +74,10 @@ pub struct DeferredBound<'a> {
     /// The generic item that declared the bound, as a message names it.
     pub who: String,
     pub param: &'a str,
+    /// Set for the bound a comparison operator puts on an undecided operand:
+    /// a type the machine compares by itself needs no impl, and the error
+    /// talks about the operator rather than a generic item.
+    pub op: Option<BinaryOp>,
 }
 
 /// A width-less literal typed as a variable: its value has to be checked
@@ -260,7 +264,15 @@ impl<'a> Context<'a> {
 
     /// A trait bound to check once `ty` is known.
     pub fn defer_bound(&mut self, ty: Type<'a>, trait_: DefId, span: Span, who: String, param: &'a str) {
-        self.infer.bounds.push(DeferredBound { ty, trait_, span, who, param });
+        self.infer.bounds.push(DeferredBound { ty, trait_, span, who, param, op: None });
+    }
+
+    /// The `Eq`/`Ord` impl a comparison needs from an operand type that is
+    /// not decided yet.
+    pub fn defer_operator_bound(&mut self, ty: Type<'a>, trait_: DefId, span: Span, op: BinaryOp) {
+        self.infer.bounds.push(DeferredBound {
+            ty, trait_, span, who: String::new(), param: "", op: Some(op),
+        });
     }
 
     pub fn defer_lit(&mut self, id: usize, span: Span, value: Option<i128>) {
@@ -298,7 +310,7 @@ impl<'a> Context<'a> {
                 VarKind::Float => self.infer.vars[root as usize].bound = Some(Type::Float32),
                 VarKind::Any if live.contains(&root) => {
                     let err = self.infer.vars[v as usize].origin.clone();
-                    self.reset_inference();
+                    self.abandon_inference();
                     return Err(err);
                 }
                 VarKind::Any => {}
@@ -316,7 +328,7 @@ impl<'a> Context<'a> {
                         .with_label(lit.span,
                             format!("expected `{}`, got a float literal", self.show(&ty))),
                 };
-                self.reset_inference();
+                self.abandon_inference();
                 return Err(err);
             }
         }
@@ -324,19 +336,35 @@ impl<'a> Context<'a> {
             let ty = self.resolve(&b.ty);
             // left over from an abandoned attempt (see `live` above).
             if contains_var(&ty) { continue; }
+            if let Some(op) = b.op {
+                if super::infer::operator_native(self, op, &ty) || self.implements(&ty, b.trait_) { continue; }
+                let err = super::infer::operator_trait_error(self, op, &ty, Some(b.trait_), b.span);
+                self.abandon_inference();
+                return Err(err);
+            }
             if !self.implements(&ty, b.trait_) {
                 let bound = self.name_of(b.trait_);
                 let err = Error::new(b.span, format!(
                     "type `{}` does not implement trait `{}`", self.show(&ty), bound))
                     .with_label(b.span, format!("required by `{}`", b.who))
                     .with_note(format!("`{}` declares the bound `{}: {}`", b.who, b.param, bound));
-                self.reset_inference();
+                self.abandon_inference();
                 return Err(err);
             }
         }
         self.zonk_tables();
         self.reset_inference();
         Ok(())
+    }
+
+    /// The item failed to check: still write what was worked out into the
+    /// recorded types, so a tool reading them after the error (the LSP's
+    /// hovers) sees `Either<i32, _>` rather than a stale variable number that
+    /// means nothing once the table is reset. What stays undecided is left as
+    /// a variable, which every query treats as unknown.
+    pub fn abandon_inference(&mut self) {
+        self.zonk_tables();
+        self.reset_inference();
     }
 
     /// Rewrite every recorded type through the solution. Only entries this

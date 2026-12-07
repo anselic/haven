@@ -1,0 +1,51 @@
+//! Byte-order helpers for `u16`.
+//!
+//! Also its `Clone`, `Eq` and `Ord`, which `==` and `<` on a `u16` never call
+//! (those are instructions): they are what a generic `T: Eq` or `T: Ord`
+//! resolves to. `Display` is in `std/numeric/u16`.
+
+import self/cmp { order }
+import self/parse { FromStr, ParseError, parse_int_bits }
+
+extend u16: Clone { fn clone(*self) -> u16 { return *self } }
+
+extend u16: Eq { fn eq(*self, other: *u16) -> bool = *self == *other }
+
+extend u16: Ord { fn cmp(*self, other: *u16) -> Ordering = order(*self < *other, *self > *other) }
+
+extend u16 {
+    /// Reverse the byte order.
+    pub fn swap_bytes(self) -> u16 with [] {
+        return numerical_cast::<u16>(((numerical_cast::<u32>(self) >> 8u32) & 0x00ffu32)
+            | ((numerical_cast::<u32>(self) << 8u32) & 0xff00u32))
+    }
+
+    /// Decode 2 bytes in little-endian order, independent of host byte order.
+    pub fn from_le_bytes(bytes: [u8; 2]) -> u16 with [] {
+        return numerical_cast::<u16>(bytes[0u64])
+            | (numerical_cast::<u16>(bytes[1u64]) << 8u16)
+    }
+
+    /// Decode 2 bytes in big-endian order, independent of host byte order.
+    pub fn from_be_bytes(bytes: [u8; 2]) -> u16 with [] = u16::from_le_bytes(bytes).swap_bytes()
+
+    /// Encode every byte in little-endian order, independent of host byte order.
+    pub fn to_le_bytes(self) -> [u8; 2] with [] {
+        return [
+            numerical_cast::<u8>(self & 0xffu16),
+            numerical_cast::<u8>((self >> 8u16) & 0xffu16),
+        ]
+    }
+
+    /// Encode every byte in big-endian order, independent of host byte order.
+    pub fn to_be_bytes(self) -> [u8; 2] with [] = self.swap_bytes().to_le_bytes()
+}
+
+extend u16: FromStr {
+    fn from_str(s: str) -> Result<u16, ParseError> {
+        match parse_int_bits(s, false, 65535u64, 0u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<u16>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}

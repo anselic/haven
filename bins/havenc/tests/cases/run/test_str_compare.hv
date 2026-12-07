@@ -1,0 +1,17 @@
+// `str`'s `Eq`/`Ord` are a byte loop in core (no libc `strcmp`): the edges are
+// the empty string, one string a prefix of the other, and bytes above 0x7f,
+// which compare unsigned so UTF-8 sorts by code point.
+//@ exit: 0
+
+fn main() -> i32 {
+    if !("" == "") { return 1 }
+    if !("" < "a") { return 2 }
+    if !("ab" < "abc") { return 3 }
+    if !("abc" > "ab") { return 4 }
+    if !("b" > "abc") { return 5 }
+    if "abc" != "abc" { return 6 }
+    if !("z" < "é") { return 7 }
+    if "abc".cmp(&"abd") != .Less { return 8 }
+    if "abd".cmp(&"abc") != .Greater { return 9 }
+    return 0
+}

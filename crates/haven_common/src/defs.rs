@@ -28,7 +28,7 @@ use bumpalo::Bump;
 use crate::ast::{FileId, GenericArg, GenericParam, Receiver, Span, Type};
 
 /// Names accepted by `@lang(...)`.
-pub const LANG_ITEMS: &[&str] = &["delete"];
+pub const LANG_ITEMS: &[&str] = &["delete", "eq", "ord"];
 
 /// Compiler-known definitions resolved from the prelude.
 /// Fields are `None` only when compiling without a prelude.
@@ -37,6 +37,12 @@ pub struct LangItems {
     /// `trait Delete` - marks a type as owning something, and names the
     /// destructor the ownership pass inserts calls to.
     pub delete: Option<DefId>,
+    /// `trait Eq` - what `==` and `!=` call on a type the machine can't
+    /// compare by itself (anything but a scalar, `bool`, pointer or vector).
+    pub eq: Option<DefId>,
+    /// `trait Ord` - what `<`, `<=`, `>` and `>=` call on a type the machine
+    /// can't order by itself (anything but a number or a vector of them).
+    pub ord: Option<DefId>,
 }
 
 /// Identity of one top-level definition.

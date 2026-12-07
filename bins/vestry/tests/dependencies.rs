@@ -209,8 +209,14 @@ fn core_can_compile_without_std() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.hv");
     let executable = dir.path().join(if cfg!(windows) { "app.exe" } else { "app" });
+    // core only *calls* the abort handler (`unwrap` reaches it), so a program
+    // without std supplies its own, as a Rust `#![no_std]` binary supplies a
+    // `#[panic_handler]`.
     std::fs::write(&source, "import core/option { Option }\n\
         import core/math { square }\n\
+        extern exit(code: i32) -> ! with IO\n\
+        @export\n\
+        fn rt_abort(msg: str) -> ! { exit(101i32) }\n\
         fn main() -> i32 {\n\
         \x20 let x: Option<i32> = Option::Some(5);\n\
         \x20 if x.unwrap() == 5 && square(3.0f64) == 9.0f64 { return 0; }\n\

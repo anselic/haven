@@ -6,11 +6,19 @@ pub import option { Option }
 pub import clone { Clone }
 pub import result { Result, Unit }
 pub import iter { IntoIterator, Iterator }
+pub import cmp { Eq, Ord, Ordering }
 
 import math
 import mem
 import simd
 import ffi
+import atomic
+import parse
+
+// trait impls for the builtin types, one file per type
+import numeric
+import bool
+import str
 
 /// The destructor trait used by the ownership pass.
 @lang(delete)
@@ -18,6 +26,9 @@ pub trait Delete {
     fn delete(*self)
 }
 
+// The abort handler. core only calls it: std supplies it (print, then exit
+// with status 101), and a program built on core alone must define it, e.g.
+// `@export fn rt_abort(msg: str) -> ! { ... }`.
 extern rt_abort(msg: str) -> ! with IO
 extern rt_slice_len<T>(slice: *[T]) -> u64 with []
 extern rt_slice_slice<T>(slice: *[T], start: u64, end: u64, elem_sz: u64) with IO

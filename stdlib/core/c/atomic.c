@@ -1,4 +1,4 @@
-// Atomic loads, stores and read-modify-write operations, exposed via `std/atomic`.
+// Atomic loads, stores and read-modify-write operations, exposed via `core/atomic`.
 //
 // haven has no atomic intrinsics and no way to spell a memory ordering in its
 // own type system, so the operations are bound here as ordinary externs, one per
@@ -28,6 +28,12 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
+// TODO/NOTE: it would be better to replace this whole file with compiler-emitted
+// atomic operations instead e.g. `load atomic`, `atomicrmw`, `cmpxchg`, etc.
+//
+// Every op here is a call into a separate object file that nothing inlines across,
+// so from haven an "acquire load" costs a call, the instruction and a return, not
+// just the instruction.
 #define ATOMIC_OPS(W, T)                                                        \
     T rt_atomic_load_relaxed_##W(T* p) {                                        \
         return atomic_load_explicit((_Atomic T*)p, memory_order_relaxed);       \

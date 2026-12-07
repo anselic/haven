@@ -1,0 +1,14 @@
+// `<` on `P` is `lt`, which comes from `cmp`: inside `cmp` it is a loop.
+//@ error: `<` on `P` goes through `lt`, which calls this same `cmp`, so it never returns
+
+struct P { x: i32 }
+extend P: Eq { fn eq(*self, other: *P) -> bool = self.x == other.x }
+extend P: Ord {
+    fn cmp(*self, other: *P) -> Ordering {
+        if *self < *other { return Less }
+        return Equal
+    }
+}
+
+@export
+fn main() -> i32 = 0

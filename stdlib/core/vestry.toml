@@ -5,4 +5,4 @@ kind = ["lib"]
 provides-prelude = true
 
 [[c]]
-files = ["c/rt.c"]
+files = ["c/atomic.c", "c/rt.c"]

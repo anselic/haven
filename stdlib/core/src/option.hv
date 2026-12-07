@@ -85,3 +85,36 @@ pub enum Option<T> {
         }
     }
 }
+
+/// Equal when both are `None`, or both are `Some` with equal values.
+extend Option<T>: Eq where T: Eq {
+    fn eq(*self, other: *Option<T>) -> bool {
+        match *self {
+            .None -> { return other.is_none() }
+            .Some(a) -> {
+                match *other {
+                    .Some(b) -> { return a == b }
+                    .None    -> { return false }
+                }
+            }
+        }
+    }
+}
+
+/// `None` comes before every `Some`; two `Some`s compare by their values.
+extend Option<T>: Ord where T: Ord {
+    fn cmp(*self, other: *Option<T>) -> Ordering {
+        match *self {
+            .None -> {
+                if other.is_none() { return .Equal }
+                return .Less
+            }
+            .Some(a) -> {
+                match *other {
+                    .Some(b) -> { return a.cmp(&b) }
+                    .None    -> { return .Greater }
+                }
+            }
+        }
+    }
+}

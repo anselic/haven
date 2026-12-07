@@ -1,0 +1,81 @@
+//! Equality and ordering: the traits `==` and `<` go through.
+//!
+//! A scalar, `bool`, pointer or field-less enum is compared by a machine
+//! instruction, and so is any number by `<`. Every other type is compared by
+//! its impl, which lives in the type's own file (`str.hv`, `option.hv`, ...):
+//! once the types are known, `a == b` becomes `a.eq(&b)`, `a != b` becomes
+//! `!a.eq(&b)`, and `a < b` becomes `a.lt(&b)` (likewise `le`, `gt`, `ge`).
+//! So `==` on two `str`s compares their text, and a type with no impl can't
+//! be compared at all:
+//! ```hv
+//! struct Point { x: i32, y: i32 }
+//! extend Point: Eq {
+//!     fn eq(*self, other: *Point) -> bool = self.x == other.x && self.y == other.y
+//! }
+//! ```
+//! Generic code states what it needs: `fn max<T: Ord>(a: T, b: T) -> T`.
+//!
+//! Floats implement both traits with IEEE semantics, so NaN breaks their
+//! laws: `NaN == NaN` is false, and `cmp` calls NaN equal to everything.
+//! There is no `PartialEq`/`PartialOrd` split to keep floats out of `Ord`.
+
+
+/// Equality. Both sides are borrowed, so an owning type compares without
+/// giving anything up.
+@lang(eq)
+pub trait Eq {
+    fn eq(*self, other: *Self) -> bool
+}
+
+/// The result of [`Ord::cmp`].
+pub enum Ordering {
+    Less,
+    Equal,
+    Greater,
+}
+
+/// A total order. Implement `cmp`; `<`, `<=`, `>` and `>=` come from it.
+/// A type that is `Ord` should be `Eq` too, agreeing with `cmp` on what is
+/// `Equal`.
+@lang(ord)
+pub trait Ord {
+    fn cmp(*self, other: *Self) -> Ordering
+
+    fn lt(*self, other: *Self) -> bool {
+        match self.cmp(other) {
+            .Less -> { return true }
+            _     -> { return false }
+        }
+    }
+    fn le(*self, other: *Self) -> bool {
+        match self.cmp(other) {
+            .Greater -> { return false }
+            _        -> { return true }
+        }
+    }
+    fn gt(*self, other: *Self) -> bool {
+        match self.cmp(other) {
+            .Greater -> { return true }
+            _        -> { return false }
+        }
+    }
+    fn ge(*self, other: *Self) -> bool {
+        match self.cmp(other) {
+            .Less -> { return false }
+            _     -> { return true }
+        }
+    }
+}
+
+/// A field-less enum is compared by its tag, so this is the instruction too.
+extend Ordering: Eq {
+    fn eq(*self, other: *Ordering) -> bool = *self == *other
+}
+
+/// The `Ordering` two comparisons describe: `Less` if `less`, `Greater` if
+/// `greater`, otherwise `Equal`. What the scalar `cmp` impls are built from.
+pub fn order(less: bool, greater: bool) -> Ordering {
+    if less { return .Less }
+    if greater { return .Greater }
+    return .Equal
+}

@@ -22,12 +22,14 @@ pub import core { Delete, abort, slice_len, slice_slice }
 pub import core/result { Result, Unit }
 pub import core/option { Option }
 pub import core/iter { IntoIterator, Iterator } // needed for `for` loops
+pub import core/cmp { Eq, Ord, Ordering } // what `==` and `<` dispatch through
 
 pub import core/option
 pub import core/clone
 pub import core/result
 pub import core/iter
-pub import core/math
+pub import core/cmp
+pub import math // core/math plus the libm functions
 pub import core/mem
 pub import core/simd
 pub import core/ffi
@@ -42,6 +44,8 @@ import atomic
 import env
 import fs
 import parse
+import bool
+import str
 import process
 import rand
 import ring

@@ -1,0 +1,13 @@
+// A payload-free enum's `==` is a tag comparison, not its `Eq`, so writing
+// its `eq` with `==` is fine - and is what a generic `T: Eq` then calls.
+//@ exit: 1
+
+enum A { X, Y }
+extend A: Eq { fn eq(*self, other: *Self) -> bool = *self == *other }
+fn same<T: Eq>(a: T, b: T) -> bool = a == b
+
+@export
+fn main() -> i32 {
+    if same(A::X, A::X) && !same(A::X, A::Y) { return 1 }
+    return 0
+}

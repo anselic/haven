@@ -1,0 +1,12 @@
+// `==` on a struct with no `Eq` impl is an error that says how to add one.
+//@ error: type `Point` does not implement `Eq`, so `==` can't compare it
+//@ error: implement it: `extend Point: Eq { fn eq(*self, other: *Point) -> bool { ... } }`
+
+struct Point { x: i32, y: i32 }
+
+@export
+fn main() -> i32 {
+    let p = Point { x: 1, y: 2 }
+    if p == p { return 1 }
+    return 0
+}

@@ -1,0 +1,45 @@
+// A variant can be written bare, without `.` or the enum's name. In an
+// expression it resolves to the one enum in scope with a variant by that
+// name; in a pattern, to the scrutinee's enum (as `.Some(v)` does), so a
+// pattern is never ambiguous.
+
+enum Tok { Num(i32), Plus, Pair { a: i32, b: i32 } }
+enum Mine { None, Other }
+
+fn parse(s: str) -> Result<i32, str> {
+    if s == "x" { return Err("bad") }
+    return Ok(7)
+}
+
+fn value(t: Tok) -> i32 {
+    match t {
+        Num(n) -> { return n }
+        Plus -> { return 100 }
+        Pair { a, b } -> { return a + b }
+    }
+}
+
+@export
+fn main() -> i32 with Alloc, IO {
+    println(value(Num(4)))              // 4
+    println(value(Plus))                // 100
+    println(value(Pair { a: 1, b: 2 })) // 3
+    match parse("y") {
+        Ok(v) -> { println(v) }         // 7
+        Err(e) -> { println(e) }
+    }
+    match parse("x") {
+        Ok(v) -> { println(v) }
+        Err(e) -> { println(e) }        // bad
+    }
+    if 1.cmp(&2) == Less { println("less") }  // less
+
+    // `Mine` also has `None`, so the expression needs the path, but the
+    // pattern goes by the scrutinee's type.
+    let o: Option<i32> = Option::None
+    match o {
+        Some(v) -> { println(v) }
+        None -> { println("none") }     // none
+    }
+    return 0
+}

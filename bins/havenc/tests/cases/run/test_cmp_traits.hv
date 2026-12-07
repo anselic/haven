@@ -1,0 +1,49 @@
+// `==` and `<` on a type the machine can't compare by itself go through its
+// `Eq` / `Ord` impl (core/cmp): `a == b` is `a.eq(&b)`, `a < b` is `a.lt(&b)`.
+// Scalars, pointers and field-less enums still compare by instruction.
+
+struct Point { x: i32, y: i32 }
+extend Point: Eq {
+    fn eq(*self, other: *Point) -> bool = self.x == other.x && self.y == other.y
+}
+
+enum Light { Red, Green }
+
+fn yn(b: bool) -> i32 { if b { return 1 } return 0 }
+fn max<T: Ord>(a: T, b: T) -> T { if a < b { return b } return a }
+fn same<T: Eq>(a: T, b: T) -> bool = a == b
+
+@export
+fn main() -> i32 with Alloc, IO {
+    // text built separately on both sides: equal text, different addresses.
+    let built = String::from_str("ma")
+    built.push_str("cos")
+    println(yn(built.as_str() == "macos"))  // 1
+    println(yn("macos" != "linux"))         // 1
+    println(yn("apple" < "banana"))         // 1
+    println(yn("mac" >= "macos"))           // 0
+
+    let a = String::from_str("abc")
+    let b = String::from_str("abd")
+    println(yn(a == a.clone()))  // 1
+    println(yn(a < b))           // 1
+
+    let p = Point { x: 1, y: 2 }
+    let q = Point { x: 1, y: 2 }
+    println(yn(p == q))          // 1
+    println(yn(p != q))          // 0
+    println(yn(same(p, q)))      // 1
+
+    println(max(3, 9))           // 9
+    println(max("pear", "fig"))  // pear
+
+    let some: Option<i32> = .Some(4)
+    let none: Option<i32> = .None
+    println(yn(some == Option::Some(4)))  // 1
+    println(yn(none < some))              // 1
+
+    let l = Light::Green
+    println(yn(l == Light::Green))  // 1
+    println(yn(3.cmp(&4) == Ordering::Less))  // 1
+    return 0
+}

@@ -1,0 +1,8 @@
+// An `@export` fn may define an extern declared elsewhere (how a core-only
+// program supplies core's `rt_abort`), but only with the same signature.
+//@ error: 'rt_abort' defines an extern declared elsewhere, but with a different signature
+
+@export
+fn rt_abort(code: i32) -> i32 = code
+
+fn main() -> i32 = 0

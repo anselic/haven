@@ -505,6 +505,22 @@ impl<'a> Type<'a> {
             | Type::Uint8 | Type::Uint16 | Type::Uint32 | Type::Uint64)
     }
 
+    /// Does `==` compare this type with a machine instruction? Everything else
+    /// is compared by its `Eq` impl: monomorphization rewrites `a == b` on it
+    /// into `a.eq(&b)` once the type is concrete. `str` is not here: it is a
+    /// pointer to the machine, but `==` on it compares the text.
+    pub fn compares_natively(&self) -> bool {
+        self.is_numeric()
+            || matches!(self, Type::Bool | Type::Pointer(_) | Type::Function { .. } | Type::Simd(..))
+    }
+
+    /// Does `<` (and `<=`, `>`, `>=`) order this type with a machine
+    /// instruction? Everything else is ordered by its `Ord` impl, as with
+    /// [`Type::compares_natively`].
+    pub fn orders_natively(&self) -> bool {
+        self.is_numeric_or_numeric_simd()
+    }
+
     pub fn is_numeric_or_numeric_simd(&self) -> bool {
         self.is_numeric() || matches!(self, Type::Simd(inner, _) if inner.is_numeric())
     }

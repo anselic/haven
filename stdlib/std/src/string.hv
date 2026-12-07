@@ -22,28 +22,11 @@
 // recovers a `str`'s length.
 
 import vec { Vec }
+import core/parse { FromStr, ParseError }
 
 extern strlen(s: str) -> u64 with []
-extern strcmp(a: str, b: str) -> i32 with []
 extern rt_str_as_bytes(s: str) -> *u8 with []
 extern rt_bytes_as_str(p: *u8) -> str with []
-
-// `str` is borrowed text, and comparing two of them needs no `String` on either
-// side - which is why there is no `String::eq_str`: `s.as_str().eq("...")` is
-// already the comparison, with nothing allocated to ask the question.
-extend str {
-    /// Whether this `str` and `other` hold the same text.
-    ///
-    /// Compares the bytes, not the pointers, so two views of separately-built
-    /// text still compare equal. Both are NUL-terminated, so comparison stops at
-    /// the first NUL: a `String` containing an embedded NUL compares as though it
-    /// ended there, the same truncation `as_str` already describes.
-    pub fn eq(*self, other: str) -> bool = strcmp(*self, other) == 0i32
-
-    /// Render a `str` as an owned `String`.
-    @noalias
-    pub fn to_string(*self) -> String = String::from_str(*self)
-}
 
 pub struct String {
     buf: Vec<u8>,  /// the raw bytes, without a trailing NUL
@@ -134,18 +117,6 @@ pub struct String {
     @noalias
     pub fn clear(*self) { self.buf.clear() }
 
-    /// Whether this String and `other` hold exactly the same bytes.
-    pub fn eq(*self, other: *String) -> bool {
-        if self.len() != other.len() { return false }
-        let n: u64 = self.len()
-        let i: u64 = 0u64
-        while i < n {
-            if self.buf.get(i).unwrap() != other.buf.get(i).unwrap() { return false }
-            i += 1u64
-        }
-        return true
-    }
-
     /// Split into segments on every occurrence of the byte `sep`, returning them
     /// as owned `String`s. Like Rust's `str::split`, the separators are consumed
     /// and empty segments are kept: `n` separators always yield `n + 1` segments,
@@ -201,6 +172,39 @@ pub struct String {
 // same body as `Display for String`. It copies through the buffer, not through
 // `as_str`, so an embedded NUL does not cut the copy short, and the source is
 // not written to.
+/// Whether two Strings hold exactly the same bytes, embedded NULs included.
+extend String: Eq {
+    fn eq(*self, other: *String) -> bool {
+        if self.len() != other.len() { return false }
+        let n: u64 = self.len()
+        let i: u64 = 0u64
+        while i < n {
+            if self.buf.get(i).unwrap() != other.buf.get(i).unwrap() { return false }
+            i += 1u64
+        }
+        return true
+    }
+}
+
+/// Byte-wise, as `str`'s order: a prefix comes before what extends it.
+extend String: Ord {
+    fn cmp(*self, other: *String) -> Ordering {
+        let n: u64 = self.len()
+        let m: u64 = other.len()
+        let i: u64 = 0u64
+        while i < n && i < m {
+            let a = self.buf.get(i).unwrap()
+            let b = other.buf.get(i).unwrap()
+            if a < b { return .Less }
+            if a > b { return .Greater }
+            i += 1u64
+        }
+        if n < m { return .Less }
+        if n > m { return .Greater }
+        return .Equal
+    }
+}
+
 extend String: Clone {
     @noalias
     fn clone(*self) -> String = String { buf: self.buf.clone() }
@@ -209,4 +213,14 @@ extend String: Clone {
 // a `String` renders as a copy of itself, so the result is independently owned.
 extend String: Display {
     fn display(*self) -> String = String { buf: self.buf.clone() }
+}
+
+extend String {
+    /// Parse this String as a `T`, e.g. `s.parse::<f64>()`. A String with an
+    /// embedded NUL byte is `Invalid` (a `str` would silently stop at the NUL).
+    pub fn parse<T: FromStr>(*self) -> Result<T, ParseError> {
+        let text: str = self.as_str()
+        if strlen(text) != self.len() { return .Err(.Invalid) }
+        return T::from_str(text)
+    }
 }

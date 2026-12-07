@@ -8,5 +8,5 @@ provides-prelude = true
 core = { path = "../core" }
 
 [[c]]
-files = ["c/atomic.c", "c/env.c", "c/fs.c", "c/process.c", "c/rt.c"]
+files = ["c/env.c", "c/fs.c", "c/process.c", "c/rt.c"]
 libs = ["m"]

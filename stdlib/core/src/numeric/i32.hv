@@ -1,0 +1,22 @@
+//! The `core` trait impls for `i32`. Its methods and `Display` are in `std/numeric/i32`.
+//!
+//! `==` and `<` on a `i32` are instructions, not calls to these impls, which are
+//! what a generic `T: Eq` or `T: Ord` resolves to.
+
+import self/cmp { order }
+import self/parse { FromStr, ParseError, parse_int_bits }
+
+extend i32: Clone { fn clone(*self) -> i32 { return *self } }
+
+extend i32: Eq { fn eq(*self, other: *i32) -> bool = *self == *other }
+
+extend i32: Ord { fn cmp(*self, other: *i32) -> Ordering = order(*self < *other, *self > *other) }
+
+extend i32: FromStr {
+    fn from_str(s: str) -> Result<i32, ParseError> {
+        match parse_int_bits(s, true, 2147483647u64, 2147483648u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<i32>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}

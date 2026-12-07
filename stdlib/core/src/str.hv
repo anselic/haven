@@ -1,0 +1,41 @@
+//! The `core` impls for `str`. `to_string` and `Display`, which allocate, are
+//! in `std/str`.
+
+import self/cmp { order }
+import self/parse { FromStr, ParseError }
+
+extern rt_str_as_bytes(s: str) -> *u8 with []
+
+// musl's strcmp: walk both while the bytes agree and `a` hasn't ended, then
+// the first difference (or the two NULs) decides. Bytes compare unsigned, so
+// UTF-8 sorts by code point.
+fn compare(a: str, b: str) -> Ordering {
+    let l = rt_str_as_bytes(a)
+    let r = rt_str_as_bytes(b)
+    let i = 0u64
+    while l[i] != 0u8 && l[i] == r[i] { i += 1u64 }
+    return order(l[i] < r[i], l[i] > r[i])
+}
+
+/// A `str` is a borrowed view (and `Copy`), so cloning it yields the same view.
+/// Copying the *text* into an owned buffer is `String::from_str`, a different
+/// operation.
+extend str: Clone { fn clone(*self) -> str { return *self } }
+
+/// Compares the bytes, not the pointers, so two views of separately-built
+/// text compare equal. Both are NUL-terminated, so comparison stops at the
+/// first NUL.
+extend str: Eq {
+    fn eq(*self, other: *str) -> bool = compare(*self, *other) == .Equal
+}
+
+/// Byte-wise (so ASCII-alphabetical, and code-point order for UTF-8).
+extend str: Ord {
+    fn cmp(*self, other: *str) -> Ordering = compare(*self, *other)
+}
+
+extend str {
+    /// Parse this text as a `T`, e.g. `"42".parse::<i32>()`. The same as
+    /// `T::from_str(text)`; see `core/parse` for the accepted syntax.
+    pub fn parse<T: FromStr>(*self) -> Result<T, ParseError> = T::from_str(*self)
+}

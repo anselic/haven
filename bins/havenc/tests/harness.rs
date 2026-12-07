@@ -43,6 +43,21 @@ const COMPILER_BIN: &str = env!("CARGO_BIN_EXE_havenc");
 /// builder returns.
 static STD_META: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
 
+/// Every `.c` in a package's `c/` directory, discovered rather than listed: a
+/// hardcoded list silently drops a newly added runtime file, and the resulting
+/// failure is a link error in whichever fixture happens to use it rather than
+/// anything pointing back here.
+fn package_c_files(package: &Path) -> Vec<PathBuf> {
+    let mut c_files: Vec<PathBuf> = std::fs::read_dir(package.join("c"))
+        .expect("package c/ directory")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "c"))
+        .collect();
+    c_files.sort();
+    assert!(!c_files.is_empty(), "no .c files in {}", package.display());
+    c_files
+}
+
 /// Build the standalone `std` package into a `std.hvmeta` the fixtures can discover,
 /// once per process. Uses the same `havenc` under test; the std build itself
 /// needs no discovered std (it is `--package-name std --prelude std`, so the
@@ -58,26 +73,19 @@ fn std_meta() -> &'static Path {
         let tmp = tempfile::tempdir().expect("temp dir for std.hvmeta");
         let meta = tmp.path().join("std.hvmeta");
         let core_meta = tmp.path().join("core.hvmeta");
-        let core_status = Command::new(COMPILER_BIN)
-            .arg(core_dir.join("src/lib.hv"))
-            .args(["--lib", "--package-name", "core", "--prelude", "core"])
-            .arg("--c-file").arg(core_dir.join("c/rt.c"))
+        let mut core_cmd = Command::new(COMPILER_BIN);
+        core_cmd.arg(core_dir.join("src/lib.hv"))
+            .args(["--lib", "--package-name", "core", "--prelude", "core"]);
+        for f in package_c_files(&core_dir) {
+            core_cmd.arg("--c-file").arg(f);
+        }
+        let core_status = core_cmd
             .arg("-o").arg(&core_meta)
             .env("HAVEN_STD", "")
             .output().expect("failed to spawn havenc to build core.hvmeta");
         assert!(core_status.status.success(), "building core.hvmeta failed:\n{}",
             String::from_utf8_lossy(&core_status.stderr));
-        // every `.c` in the package's `c/` directory, discovered rather than
-        // listed: a hardcoded list silently drops a newly added runtime file,
-        // and the resulting failure is a link error in whichever fixture happens
-        // to use it rather than anything pointing back at this function.
-        let mut c_files: Vec<PathBuf> = std::fs::read_dir(std_dir.join("c"))
-            .expect("std package c/ directory")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "c"))
-            .collect();
-        c_files.sort();
-        assert!(!c_files.is_empty(), "no .c files found in the std package");
+        let c_files = package_c_files(&std_dir);
         let mut cmd = Command::new(COMPILER_BIN);
         cmd.arg(std_dir.join("src/lib.hv"))
             .args(["--lib", "--package-name", "std", "--prelude", "std"])

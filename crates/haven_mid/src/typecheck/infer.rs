@@ -841,6 +841,108 @@ fn lane_compare<'a>(ty: &Type<'a>) -> Option<Type<'a>> {
     }
 }
 
+/// Does `op` compare `ty` with a machine instruction, needing no impl? A
+/// field-less enum is its tag, so `==` on one compares tags, as it always has.
+pub(crate) fn operator_native<'a>(cx: &Context<'a>, op: BinaryOp, ty: &Type<'a>) -> bool {
+    match op {
+        BinaryOp::Eq | BinaryOp::Ne => ty.compares_natively() || match ty {
+            Type::Named { def, .. } => matches!(cx.types.get(def),
+                Some(haven_common::layout::TypeInfo {
+                    enum_: Some(haven_common::layout::EnumRepr { has_payload: false, .. }), ..
+                })),
+            _ => false,
+        },
+        _ => ty.orders_natively(),
+    }
+}
+
+/// A comparison on a type the machine can't compare by itself needs that
+/// type's `Eq` (for `==`, `!=`) or `Ord` (for `<`, `<=`, `>`, `>=`). An
+/// operand not decided yet has the impl checked once it is.
+fn require_comparison<'a>(cx: &mut Context<'a>, op: BinaryOp, ty: &Type<'a>, span: Span) -> Result<(), Error> {
+    if operator_native(cx, op, ty) || cx.is_numeric_var(ty) || *ty == Type::Never {
+        return Ok(());
+    }
+    let trait_ = if matches!(op, BinaryOp::Eq | BinaryOp::Ne) { cx.eq_trait } else { cx.ord_trait };
+    let Some(trait_) = trait_ else {
+        return Err(operator_trait_error(cx, op, ty, None, span));
+    };
+    if contains_var(ty) {
+        cx.defer_operator_bound(ty.clone(), trait_, span, op);
+        return Ok(());
+    }
+    if !cx.implements(ty, trait_) {
+        return Err(operator_trait_error(cx, op, ty, Some(trait_), span));
+    }
+    reject_self_comparison(cx, op, ty, span)
+}
+
+/// `==` on `X` inside `X`'s own `eq` calls that same `eq`, which never
+/// returns (LLVM makes the self-call a silent infinite loop). Likewise `<` on
+/// `X` inside its `lt`, or any ordering operator inside its `cmp`, whose
+/// `lt`/`le`/`gt`/`ge` come from `cmp`. Only the direct case: recursion
+/// through a helper isn't followed.
+fn reject_self_comparison<'a>(cx: &Context<'a>, op: BinaryOp, ty: &Type<'a>, span: Span) -> Result<(), Error> {
+    let Some(current) = cx.current_fn else { return Ok(()) };
+    let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+    let method = match op {
+        BinaryOp::Eq | BinaryOp::Ne => "eq",
+        BinaryOp::Lt => "lt",
+        BinaryOp::Le => "le",
+        BinaryOp::Gt => "gt",
+        _ => "ge",
+    };
+    let is_current = |name: &str| cx.member_for(ty, name).is_some_and(|(m, _)| m.name == current);
+    let inside = if is_current(method) { method } else if !is_eq && is_current("cmp") { "cmp" } else {
+        return Ok(());
+    };
+    let shown = cx.show(ty);
+    let calls = if inside == method { format!("calls this same `{}`", inside) }
+        else { format!("goes through `{}`, which calls this same `{}`", method, inside) };
+    Err(Error::new(span, format!("`{}` on `{}` {}, so it never returns", op, shown, calls))
+        .with_label(span, format!("this is `{}`'s own `{}`", writable(&shown), inside))
+        .with_note(if is_eq {
+            "compare the fields, or the variants and their values, instead".to_string()
+        } else {
+            "compare the fields, or the variants and their values, and return an `Ordering`".to_string()
+        }))
+}
+
+/// `==` (or `<`, ...) on a type with no `Eq` (or `Ord`) impl.
+pub(crate) fn operator_trait_error<'a>(
+    cx: &Context<'a>,
+    op: BinaryOp,
+    ty: &Type<'a>,
+    trait_: Option<DefId>,
+    span: Span,
+) -> Error {
+    let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+    let tname = if is_eq { "Eq" } else { "Ord" };
+    let shown = cx.show(ty);
+    let Some(_) = trait_ else {
+        return Error::new(span, format!("`{}` needs the `{}` trait, and this program has none", op, tname))
+            .with_label(span, format!("`{}` is not compared by a machine instruction", shown))
+            .with_note(format!("`{}` is a lang item (`@lang({})`) supplied by the prelude",
+                tname, tname.to_lowercase()));
+    };
+    let verb = if is_eq { "compare" } else { "order" };
+    let err = Error::new(span, format!(
+        "type `{}` does not implement `{}`, so `{}` can't {} it", shown, tname, op, verb))
+        .with_label(span, format!("`{}` on `{}`", op, shown));
+    match ty {
+        Type::Param(p) => err.with_note(format!("add the bound `{}: {}`", p, tname)),
+        _ => {
+            let w = writable(&shown);
+            let sig = if is_eq {
+                format!("fn eq(*self, other: *{w}) -> bool")
+            } else {
+                format!("fn cmp(*self, other: *{w}) -> Ordering")
+            };
+            err.with_note(format!("implement it: `extend {w}: {tname} {{ {sig} {{ ... }} }}`"))
+        }
+    }
+}
+
 fn reject_simd_comparison<'a>(
     cx: &Context<'a>,
     op: BinaryOp,
@@ -1676,18 +1778,21 @@ fn infer_node<'a>(
         ExprNode::Binary { op, left, right } => {
             use haven_common::ast::BinaryOp::*;
             match op {
-                Eq | Ne => {
+                // comparisons: a vector compares lane by lane into a mask; a
+                // scalar, `bool` or pointer with an instruction; anything else
+                // through its `Eq`/`Ord` impl, which mono calls in its place.
+                Eq | Ne | Lt | Gt | Le | Ge => {
                     let left_ty = binary_operand_ty(cx, left, right)?;
                     match lane_compare(&left_ty) {
                         Some(mask) => mask,
                         None => {
                             reject_simd_comparison(cx, *op, &left_ty, span)?;
+                            require_comparison(cx, *op, &left_ty, span)?;
                             Type::Bool
                         }
                     }
                 },
-                Add | Sub | Mul | Div | Mod
-                | Lt | Gt | Le | Ge => {
+                Add | Sub | Mul | Div | Mod => {
                     let left_ty = binary_operand_ty(cx, left, right)?;
 
                     // check if both are numeric (scalar or SIMD), or a type not
@@ -1697,17 +1802,7 @@ fn infer_node<'a>(
                             .with_label(span, format!("got `{}`", cx.show(&left_ty))));
                     }
 
-                    match op {
-                        Add | Sub | Mul | Div | Mod => left_ty, // returns scalar or SIMD
-                        Lt | Gt | Le | Ge => match lane_compare(&left_ty) {
-                            Some(mask) => mask,
-                            None => {
-                                reject_simd_comparison(cx, *op, &left_ty, span)?;
-                                Type::Bool
-                            }
-                        },
-                        _ => unreachable!(),
-                    }
+                    left_ty // scalar or SIMD
                 },
                 And | Or => {
                     let expected = Type::Bool;

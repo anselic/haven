@@ -1,32 +1,5 @@
-//! Byte-order helpers for `u16`.
-
-extend u16 {
-    /// Reverse the byte order.
-    pub fn swap_bytes(self) -> u16 with [] {
-        return numerical_cast::<u16>(((numerical_cast::<u32>(self) >> 8u32) & 0x00ffu32)
-            | ((numerical_cast::<u32>(self) << 8u32) & 0xff00u32))
-    }
-
-    /// Decode 2 bytes in little-endian order, independent of host byte order.
-    pub fn from_le_bytes(bytes: [u8; 2]) -> u16 with [] {
-        return numerical_cast::<u16>(bytes[0u64])
-            | (numerical_cast::<u16>(bytes[1u64]) << 8u16)
-    }
-
-    /// Decode 2 bytes in big-endian order, independent of host byte order.
-    pub fn from_be_bytes(bytes: [u8; 2]) -> u16 with [] = u16::from_le_bytes(bytes).swap_bytes()
-
-    /// Encode every byte in little-endian order, independent of host byte order.
-    pub fn to_le_bytes(self) -> [u8; 2] with [] {
-        return [
-            numerical_cast::<u8>(self & 0xffu16),
-            numerical_cast::<u8>((self >> 8u16) & 0xffu16),
-        ]
-    }
-
-    /// Encode every byte in big-endian order, independent of host byte order.
-    pub fn to_be_bytes(self) -> [u8; 2] with [] = self.swap_bytes().to_le_bytes()
-}
+//! `std`'s `Display` for `u16`. Its methods, constants and `core` trait impls
+//! are in `core/numeric/u16`.
 
 extend u16: Display {
     fn display(*self) -> String = numerical_cast::<u64>(*self).display()

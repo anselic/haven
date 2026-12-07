@@ -32,6 +32,7 @@ pub fn std_meta() -> &'static Path {
         let core_out = Command::new(HAVENC)
             .arg(core_dir.join("src/lib.hv"))
             .args(["--lib", "--package-name", "core", "--prelude", "core"])
+            .arg("--c-file").arg(core_dir.join("c/atomic.c"))
             .arg("--c-file").arg(core_dir.join("c/rt.c"))
             .arg("-o").arg(&core_meta)
             .env("HAVEN_STD", "")

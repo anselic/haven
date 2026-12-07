@@ -1,0 +1,12 @@
+// `Either` has payloads, so `==` on it is its `Eq` impl: inside that impl's
+// own `eq`, `*self == *other` would call itself forever (LLVM turns it into a
+// silent infinite loop). Rejected.
+//@ error: `==` on `Either<T, U>` calls this same `eq`, so it never returns
+
+enum Either<T, U> { Left(T), Right(U) }
+extend Either<T, U>: Eq {
+    fn eq(*self, other: *Self) -> bool = *self == *other
+}
+
+@export
+fn main() -> i32 = 0

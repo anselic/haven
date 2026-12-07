@@ -1,0 +1,9 @@
+// A generic function states what it compares with: `==` on a bare `T` asks
+// for the bound.
+//@ error: type `T` does not implement `Eq`, so `==` can't compare it
+//@ error: add the bound `T: Eq`
+
+fn same<T>(a: T, b: T) -> bool = a == b
+
+@export
+fn main() -> i32 = 0

@@ -11,7 +11,7 @@
 // same queue through an independently obtained pointer during the call.
 
 import alloc { alloc, dealloc }
-import atomic { AtomicU64 }
+import core/atomic { AtomicU64 }
 import numeric/u64
 import core/option { Option }
 

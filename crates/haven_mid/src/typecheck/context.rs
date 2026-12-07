@@ -176,6 +176,14 @@ pub struct Context<'a> {
     /// nothing that owns anything - never that the lookup failed, which the
     /// module loader rejects outright.
     pub delete_trait: Option<DefId>,
+    /// `Eq` and `Ord`, which `==` and `<` dispatch through on a type the
+    /// machine can't compare by itself.
+    pub eq_trait: Option<DefId>,
+    pub ord_trait: Option<DefId>,
+    /// The emitted name of the function whose body is being checked, so a
+    /// comparison can tell it would call that very function (`==` inside the
+    /// `eq` it dispatches to).
+    pub current_fn: Option<&'a str>,
     /// Which conformances hold, from `extend T: Trait` blocks (verified during
     /// the forward pass). A `T: Trait` bound at a generic call site is satisfied
     /// iff some impl here covers the concrete argument type — see
@@ -278,6 +286,9 @@ impl<'a> Context<'a> {
             method_calls: HashMap::new(),
             traits: HashMap::new(),
             delete_trait: None,
+            eq_trait: None,
+            ord_trait: None,
+            current_fn: None,
             impls: Vec::new(),
             generic_bounds: HashMap::new(),
             members: MemberTable::new(),

@@ -1,0 +1,16 @@
+//! `std`'s methods and trait impls for `str`, the ones that need an allocator.
+//! `Clone`, `Eq` and `Ord` are in `core/str`; `parse` is in `parse`.
+
+// `str` is borrowed text, and comparing two of them needs no `String` on either
+// side - which is why there is no `String::eq_str`: `s.as_str() == "..."` is
+// already the comparison (`str`'s `Eq`, in core), with nothing allocated.
+extend str {
+    /// Render a `str` as an owned `String`.
+    @noalias
+    pub fn to_string(*self) -> String = String::from_str(*self)
+}
+
+// a `str` renders as its own text: a fresh owned copy of the bytes.
+extend str: Display {
+    fn display(*self) -> String = String::from_str(*self)
+}

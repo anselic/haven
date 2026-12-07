@@ -36,17 +36,7 @@ pub fn display_println<T: Display>(x: *T) {
     println(s.as_str())
 }
 
-extend bool: Display {
-    fn display(*self) -> String {
-        if *self { return String::from_str("true") }
-        return String::from_str("false")
-    }
-}
-
-// a `str` renders as its own text: a fresh owned copy of the bytes.
-extend str: Display {
-    fn display(*self) -> String = String::from_str(*self)
-}
+// `bool`, `str` and the numbers implement `Display` in their own files.
 
 // --- containers
 

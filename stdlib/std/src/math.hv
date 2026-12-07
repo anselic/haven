@@ -1,0 +1,100 @@
+//! Math for `f32`, `f64` and their SIMD vectors: everything in `core/math`
+//! (re-exported here), plus the transcendental functions and the rest of libm,
+//! which need the platform math library.
+//!
+//! ```hv
+//! let gain: f32 = math::pow(10.0f32, db / 20.0f32);
+//! let phase: simd<f32, 4> = math::sin(angles);
+//! ```
+//!
+//! `sin` through `pow` are LLVM intrinsics generic over `Float`, like the
+//! `core/math` functions: no side effects, vectorizable, lane by lane on a
+//! vector, and `afn` in a `@fastmath(...)` function lets LLVM approximate them.
+//! The rest are direct bindings to libm, as an `f64` function and an `f32` one
+//! suffixed `f`. Angles are in radians throughout.
+
+pub import core/math { Float, square, pi, tau, pi_f32, tau_f32, sqrt, abs, copysign, min, max, fma, mul_add, floor, ceil, trunc, round, round_even, clamp }
+
+// Transcendental functions. These are not correctly rounded: the result can
+// differ in the last bits between platforms. On a vector, each lane is
+// computed separately.
+
+/// Sine of `x` (radians).
+@llvm_intrinsic_infer("llvm.sin")
+pub extern sin<T: Float>(x: T) -> T with []
+
+/// Cosine of `x` (radians).
+@llvm_intrinsic_infer("llvm.cos")
+pub extern cos<T: Float>(x: T) -> T with []
+
+/// e raised to the power `x`.
+@llvm_intrinsic_infer("llvm.exp")
+pub extern exp<T: Float>(x: T) -> T with []
+
+/// 2 raised to the power `x`.
+@llvm_intrinsic_infer("llvm.exp2")
+pub extern exp2<T: Float>(x: T) -> T with []
+
+/// Natural (base-e) logarithm of `x`. Zero gives negative infinity, a negative
+/// `x` gives NaN.
+@llvm_intrinsic_infer("llvm.log")
+pub extern log<T: Float>(x: T) -> T with []
+
+/// Base-2 logarithm of `x`.
+@llvm_intrinsic_infer("llvm.log2")
+pub extern log2<T: Float>(x: T) -> T with []
+
+/// Base-10 logarithm of `x`. For decibels: `20.0 * log10(gain)`.
+@llvm_intrinsic_infer("llvm.log10")
+pub extern log10<T: Float>(x: T) -> T with []
+
+/// `base` raised to the power `exp`.
+@llvm_intrinsic_infer("llvm.pow")
+pub extern pow<T: Float>(base: T, exp: T) -> T with []
+
+// libm, linked via -lm: the functions with no LLVM intrinsic. The extern name
+// IS the C link symbol, so these bind straight to the platform math library.
+
+// f64 (C `double`) variants:
+/// Tangent of `x` (radians).
+pub extern tan(x: f64) -> f64 with []
+/// Arcsine of `x`, in radians. `x` must be in [-1, 1].
+pub extern asin(x: f64) -> f64 with []
+/// Arccosine of `x`, in radians. `x` must be in [-1, 1].
+pub extern acos(x: f64) -> f64 with []
+/// Arctangent of `x`, in radians.
+pub extern atan(x: f64) -> f64 with []
+/// Arctangent of `y/x` in radians, using the signs of both to pick the quadrant.
+pub extern atan2(y: f64, x: f64) -> f64 with []
+/// Hyperbolic sine of `x`.
+pub extern sinh(x: f64) -> f64 with []
+/// Hyperbolic cosine of `x`.
+pub extern cosh(x: f64) -> f64 with []
+/// Hyperbolic tangent of `x`.
+pub extern tanh(x: f64) -> f64 with []
+/// Cube root of `x`.
+pub extern cbrt(x: f64) -> f64 with []
+/// Floating-point remainder of `x / y`, with the sign of `x`.
+pub extern fmod(x: f64, y: f64) -> f64 with []
+
+// f32 (C `float`) variants, for single-precision DSP:
+/// Tangent of `x` (radians), single precision.
+pub extern tanf(x: f32) -> f32 with []
+/// Arcsine of `x`, in radians, single precision. `x` must be in [-1, 1].
+pub extern asinf(x: f32) -> f32 with []
+/// Arccosine of `x`, in radians, single precision. `x` must be in [-1, 1].
+pub extern acosf(x: f32) -> f32 with []
+/// Arctangent of `x`, in radians, single precision.
+pub extern atanf(x: f32) -> f32 with []
+/// Arctangent of `y/x` (radians), quadrant-aware, single precision.
+pub extern atan2f(y: f32, x: f32) -> f32 with []
+/// Hyperbolic sine of `x`, single precision.
+pub extern sinhf(x: f32) -> f32 with []
+/// Hyperbolic cosine of `x`, single precision.
+pub extern coshf(x: f32) -> f32 with []
+/// Hyperbolic tangent of `x`, single precision.
+pub extern tanhf(x: f32) -> f32 with []
+/// Cube root of `x`, single precision.
+pub extern cbrtf(x: f32) -> f32 with []
+/// Floating-point remainder of `x / y` with the sign of `x`, single precision.
+pub extern fmodf(x: f32, y: f32) -> f32 with []

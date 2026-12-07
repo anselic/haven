@@ -1,0 +1,12 @@
+// Two enums in scope have a `None`, so a bare `None` in an expression is an
+// error that lists both full paths.
+//@ error: 'None' is ambiguous: more than one enum in scope has it
+//@ error: could be `Mine::None` or `Option::None`
+
+enum Mine { None, Other }
+
+@export
+fn main() -> i32 {
+    let x = None
+    return 0
+}

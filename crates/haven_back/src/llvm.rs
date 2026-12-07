@@ -1053,8 +1053,13 @@ fn emit_module<'a>(cx: &mut EmitCtx<'a>, module: Module<'a>) {
     // an intrinsic the prelude below already declares (the saturating casts
     // `numerical_cast` uses) must not be declared a second time: LLVM rejects a
     // redefinition even when the two agree.
+    // ...nor may an extern that an `@export` fn of this program defines (a
+    // core-only program's `rt_abort`): the definition stands in for it.
+    let defined: std::collections::HashSet<&str> =
+        module.functions.iter().map(|f| f.name).collect();
     module.externs.into_iter()
         .filter(|ext| !PREPEND.contains(&format!("@{}(", ext.name)))
+        .filter(|ext| !defined.contains(ext.name))
         .for_each(|ext| emit_extern(cx, ext));
     module.functions.into_iter().for_each(|func| emit_function(cx, func));
 }

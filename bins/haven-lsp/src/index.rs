@@ -1333,6 +1333,44 @@ Round.", code("Shape"), code("Circle(i32)"));
         assert_eq!(hover(&e, "total + area", 0, 6), code("i32"));
     }
 
+    /// A body whose inference fails still gets an index: the types it left
+    /// undecided are unknown to the hover's layout queries, not a panic that
+    /// would replace the real error in the editor.
+    #[test]
+    fn a_failed_inference_still_indexes() {
+        const SRC: &str = "enum Either<T, U> { Left(T), Right(U) }
+                           fn main() -> i32 {
+    let x = Either::Left(42)
+    return 0
+}
+";
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("main.hv");
+        std::fs::write(&entry, SRC).unwrap();
+        let entry = std::fs::canonicalize(&entry).unwrap();
+        let arena = Bump::new();
+        let target = TargetSpec::host().unwrap();
+        let (deps, direct) = (HashMap::new(), HashSet::new());
+        let checked = haven_check::check(&CheckInput {
+            entry: &entry,
+            package: None,
+            prelude: PreludeSource::None,
+            deps: &deps,
+            direct_deps: &direct,
+            default_std: None,
+            target: &target,
+            read: &module::read_from_disk,
+        }, &arena);
+        assert!(checked.diags.iter().any(|d| d.msg.contains("cannot infer type argument `U`")),
+            "{:?}", checked.diags.iter().map(|d| &d.msg).collect::<Vec<_>>());
+        let sources = Sources::new(HashMap::new());
+        let mut index = build(checked.program.as_ref().unwrap(), &checked.files, &sources);
+        let entries = index.remove(&entry).expect("the entry file has entries");
+        let at = SRC.find("x = ").unwrap();
+        let x = hover_at(&entries, at).map(|e| e.markdown.clone()).expect("a hover on `x`");
+        assert!(x.contains("Either<i32, _>"), "{x}");
+    }
+
     #[test]
     fn docs_are_the_comment_block_directly_above() {
         let src = "// not docs\n\n/// First line.\n///   indented\n@inline\nfn f() {}\n";

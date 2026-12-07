@@ -541,6 +541,10 @@ fn apply_where_bounds<'a>(
 /// as a value in a method body) was nonsense.
 type TypeParams<'a> = HashMap<DefId, Vec<GenericParam<'a>>>;
 
+/// Every enum's variant names, so a bare `Some(x)` or `Ok` can be resolved to
+/// the one enum in scope that has a variant by that name.
+type EnumVariants<'a> = HashMap<DefId, Vec<&'a str>>;
+
 /// Resolve a written type path to the definition it names, through one module's
 /// scopes.
 ///
@@ -787,6 +791,7 @@ fn resolve_extend_target<'a>(
         span: Span::new(file, 0, 0),
         // the target is resolved again, and recorded, as `self`'s type in pass 2.
         type_refs: &mut Vec::new(),
+        enum_variants: &EnumVariants::new(),
     };
     let mut resolved = target.clone();
     rw.ty(&mut resolved, &generic_names(generics));
@@ -1548,6 +1553,9 @@ struct Rewriter<'x, 'a> {
     /// every named type resolved so far, as the span it was written at and the
     /// definition it names. See [`Defs::type_refs`].
     type_refs: &'x mut Vec<(Span, DefId)>,
+    /// every enum's variants, for a bare variant name. Empty where only types
+    /// are being resolved.
+    enum_variants: &'x EnumVariants<'a>,
 }
 
 impl<'x, 'a> Rewriter<'x, 'a> {
@@ -1576,6 +1584,33 @@ impl<'x, 'a> Rewriter<'x, 'a> {
 
     fn is_local(&self, name: &str) -> bool {
         self.locals.contains(&name)
+    }
+
+    /// A bare `Some`, `Ok`, `Less`: the variant of that name, if exactly one
+    /// enum in scope has one. Returns the enum and the name it is in scope
+    /// under. Two enums offering it is an error that lists the full paths; the
+    /// first is still returned so resolution carries on.
+    fn bare_variant(&mut self, name: &'a str, span: &Span) -> Option<(DefId, &'a str)> {
+        let mut found: Vec<(DefId, &'a str)> = Vec::new();
+        for (&tname, sym) in &self.scopes.types {
+            if self.enum_variants.get(&sym.def).is_some_and(|vs| vs.contains(&name))
+                && !found.iter().any(|(d, _)| *d == sym.def)
+            {
+                found.push((sym.def, tname));
+            }
+        }
+        found.sort_by_key(|(_, t)| *t);
+        match found.as_slice() {
+            [] => None,
+            [one] => Some(*one),
+            [first, ..] => {
+                let paths: Vec<String> = found.iter().map(|(_, t)| format!("`{}::{}`", t, name)).collect();
+                self.push(Error::new(*span, format!("'{}' is ambiguous: more than one enum in scope has it", name))
+                    .with_label(*span, format!("could be {}", paths.join(" or ")))
+                    .with_note(format!("write the full path, e.g. {}", paths[0])));
+                Some(*first)
+            }
+        }
     }
 
     /// Rewrite the enum half of an `Enum::Variant` path to the enum's final name,
@@ -1967,6 +2002,13 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                 return Some(one);
             }
             if let Some(sym) = self.scopes.calls.get(one) { return Some(sym.name); }
+            // a bare variant, `Ok(x)` or `None`: becomes `Enum::Variant`, left
+            // for typecheck's enum-constructor path like a written one.
+            if let Some((def, ename)) = self.bare_variant(one, span) {
+                r.path = Path { segments: vec![ename, one] };
+                r.def = def;
+                return None;
+            }
             if in_call && Intrinsic::lookup(one).is_some() {
                 // a compiler intrinsic (`sizeof`, `null`, `__simd_*`): not declared
                 // in any module, resolved by the typechecker. leave it untouched.
@@ -2159,7 +2201,17 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                 if let Some(one) = name.path.as_single() {
                     match self.scopes.types.get(one) {
                         Some(sym) => name.def = sym.def,
-                        None => self.error_here(format!("unknown struct '{}'", one)),
+                        None => {
+                            // a bare struct-style variant, `Cc { id, val }`.
+                            let span = self.span;
+                            match self.bare_variant(one, &span) {
+                                Some((def, ename)) => {
+                                    name.path = Path { segments: vec![ename, one] };
+                                    name.def = def;
+                                }
+                                None => self.error_here(format!("unknown struct '{}'", one)),
+                            }
+                        }
                     }
                 } else if let Some((qual, sym)) = name.path.as_variant() {
                     if self.variant_path(name) {
@@ -3293,6 +3345,8 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
 
             let slot = match item {
                 "delete" => &mut lang.delete,
+                "eq" => &mut lang.eq,
+                "ord" => &mut lang.ord,
                 // reachable only if `LANG_ITEMS` grew without an arm here.
                 other => {
                     lang_errs.push(Error::new(attr.span, format!(
@@ -3572,12 +3626,16 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     // the node, which pass 2 has yet to fill in - and looked up the same way
     // `type_def_of` will look one up, so the two cannot disagree.
     let mut type_params: TypeParams<'a> = HashMap::new();
+    let mut enum_variants: EnumVariants<'a> = HashMap::new();
     for (id, m) in modules.iter().enumerate() {
         for tl in &m.items {
             let (TopLevelNode::Struct { name, generics, .. }
                | TopLevelNode::Enum { name, generics, .. }) = &tl.value else { continue };
             if let Some(sym) = all_scopes[id].types.get(*name) {
                 type_params.insert(sym.def, generics.clone());
+                if let TopLevelNode::Enum { variants, .. } = &tl.value {
+                    enum_variants.insert(sym.def, variants.iter().map(|v| v.0).collect());
+                }
             }
         }
     }
@@ -3776,6 +3834,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     // them; handed to `defs` once resolution is done.
     let mut type_refs = Vec::new();
     let no_members_yet = MemberTable::new();
+    let no_variants = EnumVariants::new();
     while !pending.is_empty() {
         let mut progressed = false;
         let mut deferred = Vec::new();
@@ -3798,6 +3857,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                 locals: Vec::new(),
                 span,
                 type_refs: &mut type_refs,
+                enum_variants: &no_variants,
             };
             let mut body = ty;
             rw.ty(&mut body, &generic_names(&generics));
@@ -3980,6 +4040,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
             locals: Vec::new(),
             span: Span::new(m.file, 0, 0),
             type_refs: &mut type_refs,
+            enum_variants: &enum_variants,
         };
         for tl in &mut m.items {
             rw.in_default_of = match &tl.value {
@@ -4106,6 +4167,18 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                     _ => true,
                 };
 
+                // An `@export` fn may define a symbol another module declares
+                // `extern`: how a program built on `core` alone supplies the
+                // `rt_abort` handler that `core` only calls (the role of Rust's
+                // `#[panic_handler]`). Both nodes stay, each with its own DefId,
+                // so callers of the extern are untouched; the backend drops the
+                // `declare` in favour of the definition.
+                let exported = |tl: &TopLevel<'a>| matches!(&tl.value,
+                    TopLevelNode::Function { attributes, .. }
+                        if attributes.iter().any(|a| a.value.name == "export"));
+                let defines_extern = (prev_extern && exported(tl))
+                    || (is_extern && exported(prev));
+
                 if is_extern && prev_extern {
                     if sig_eq && effects_eq {
                         continue; // same extern already emitted: legit dedup
@@ -4113,6 +4186,14 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                     let reason = if sig_eq { "effect contract" } else { "signature" };
                     merge_errs.push(Error::new(tl.span, format!(
                         "extern '{}' is redeclared with a different {}", name, reason)));
+                } else if defines_extern && sig_eq {
+                    out.push(tl.clone());
+                } else if defines_extern {
+                    // point at the definition, whichever module came first
+                    let def = if is_extern { *prev } else { tl };
+                    merge_errs.push(Error::new(def.span, format!(
+                        "'{}' defines an extern declared elsewhere, but with a different signature",
+                        name)));
                 } else {
                     merge_errs.push(Error::new(tl.span, format!(
                         "'{}' is already defined", name)));

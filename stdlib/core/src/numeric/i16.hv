@@ -1,0 +1,22 @@
+//! The `core` trait impls for `i16`. Its methods and `Display` are in `std/numeric/i16`.
+//!
+//! `==` and `<` on a `i16` are instructions, not calls to these impls, which are
+//! what a generic `T: Eq` or `T: Ord` resolves to.
+
+import self/cmp { order }
+import self/parse { FromStr, ParseError, parse_int_bits }
+
+extend i16: Clone { fn clone(*self) -> i16 { return *self } }
+
+extend i16: Eq { fn eq(*self, other: *i16) -> bool = *self == *other }
+
+extend i16: Ord { fn cmp(*self, other: *i16) -> Ordering = order(*self < *other, *self > *other) }
+
+extend i16: FromStr {
+    fn from_str(s: str) -> Result<i16, ParseError> {
+        match parse_int_bits(s, true, 32767u64, 32768u64) {
+            .Ok(v)  -> { return .Ok(numerical_cast::<i16>(v)) }
+            .Err(e) -> { return .Err(e) }
+        }
+    }
+}

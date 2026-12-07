@@ -1,54 +1,29 @@
-//! Constants, bit operations and byte conversions for `f32`. All methods are
-//! effect-free.
+//! `std`'s `Display` and `FromStr` for `f32`. Its methods, constants and
+//! `core` trait impls are in `core/numeric/f32`.
 
-import u32
+// re-exported so `import std/numeric/f32 { INFINITY }` keeps working
+pub import core/numeric/f32 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIVE, EPSILON }
 
-/// Positive infinity.
-///
-/// The consts here are module items, not members of the type: import them by
-/// name (`import std/numeric/f32 { INFINITY }`) or reach them through the
-/// parent module (`import std/numeric`, then `numeric::f32::INFINITY`). A bare
-/// `f32::INFINITY` names the type `f32`, which has no such member.
-pub const INFINITY: f32 = 1.0f32 / 0.0f32
-/// Negative infinity.
-pub const NEG_INFINITY: f32 = -1.0f32 / 0.0f32
-/// Not a number. Its sign and payload bits are not specified; test for it with
-/// `x != x`, never by comparing bits.
-pub const NAN: f32 = 0.0f32 / 0.0f32
-/// The largest finite value.
-pub const MAX: f32 = 3.40282347e38f32
-/// The most negative finite value.
-pub const MIN: f32 = -3.40282347e38f32
-/// The smallest positive normal value.
-pub const MIN_POSITIVE: f32 = 1.17549435e-38f32
-/// The gap between 1.0 and the next larger value.
-pub const EPSILON: f32 = 1.19209290e-7f32
-
-extend f32 {
-    /// Reinterpret an IEEE 754 bit pattern without numerical conversion.
-    /// Preserves signed zero, infinities, subnormals, and NaN payloads.
-    pub fn from_bits(bits: u32) -> f32 with [] = *ptr_cast::<*f32>(&bits)
-
-    /// Return the IEEE 754 bit pattern without numerical conversion.
-    /// Preserves signed zero, infinities, subnormals, and NaN payloads.
-    pub fn to_bits(self) -> u32 with [] = *ptr_cast::<*u32>(&self)
-
-    /// Decode an IEEE 754 bit pattern in little-endian byte order.
-    pub fn from_le_bytes(bytes: [u8; 4]) -> f32 with [] = f32::from_bits(u32::from_le_bytes(bytes))
-
-    /// Decode an IEEE 754 bit pattern in big-endian byte order.
-    pub fn from_be_bytes(bytes: [u8; 4]) -> f32 with [] = f32::from_bits(u32::from_be_bytes(bytes))
-
-    /// Encode the exact IEEE 754 bit pattern in little-endian byte order.
-    pub fn to_le_bytes(self) -> [u8; 4] with [] = self.to_bits().to_le_bytes()
-
-    /// Encode the exact IEEE 754 bit pattern in big-endian byte order.
-    pub fn to_be_bytes(self) -> [u8; 4] with [] = self.to_bits().to_be_bytes()
-}
+import core/parse { FromStr, ParseError }
 
 // snprintf may allocate for large precision, even with a static output buffer.
 extern rt_f32_to_str(f: f32, precision: i32) -> str with Alloc
 
 extend f32: Display {
     fn display(*self) -> String = String::from_str(rt_f32_to_str(*self, -1))
+}
+
+extern rt_str_as_bytes(s: str) -> *u8 with []
+extern rt_str_to_f32(s: str, out: *f32) -> i32 with []
+
+// Floats go through libc's strtod/strtof, which round correctly; the runtime
+// shim first checks the text against the grammar in `core/parse`, since strtod alone
+// would also accept leading whitespace, hex floats and trailing junk.
+extend f32: FromStr {
+    fn from_str(s: str) -> Result<f32, ParseError> {
+        if rt_str_as_bytes(s)[0u64] == 0u8 { return .Err(.Empty) }
+        let v: f32 = 0.0f32
+        if rt_str_to_f32(s, &v) == 0i32 { return .Err(.Invalid) }
+        return .Ok(v)
+    }
 }
