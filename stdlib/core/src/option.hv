@@ -1,4 +1,4 @@
-//! Optional values, backed by a data-carrying enum.
+//! Optional values.
 //!
 //! `Option<T>` holds either nothing (`None`) or a value (`Some(T)`), for any `T` -
 //! a pointer, an integer, an owning `Vec`, anything. Test it with `is_some`/

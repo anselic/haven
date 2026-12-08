@@ -1,0 +1,206 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #000);
+  --ink: light-dark(#111, #ddd);
+  --dim: light-dark(#666, #999);
+  --rule: light-dark(#ddd, #333);
+  --link: light-dark(#0645ad, #8ab4f8);
+  --code: light-dark(#f4f4f4, #202020);
+}
+
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+
+body {
+  margin: 0 auto;
+  max-width: 860px;
+  padding: 16px 20px 64px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 22px/1.55 serif;
+}
+
+a {
+  color: var(--link);
+  font-size: 18px;
+}
+
+/* breadcrumbs and the search button search.js may add */
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
+  font-family: monospace;
+  font-size: 15px;
+}
+
+header nav a { margin-left: 12px; }
+
+h1 {
+  margin: 28px 0 4px;
+  font-size: 30px;
+  font-weight: normal;
+}
+
+h1 code {
+  font-size: 28px;
+  background: none;
+  padding: 0;
+}
+
+h2 {
+  margin: 40px 0 8px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 21px;
+  font-weight: normal;
+}
+
+h2 code {
+  font-size: 20px;
+  background: none;
+  padding: 0;
+}
+
+h3 {
+  margin: 24px 0 4px;
+  font-size: 17px;
+}
+
+p, li { max-width: 72ch; }
+
+code, pre {
+  font-family: monospace;
+  font-size: 15px;
+}
+
+code {
+  background: var(--code);
+  padding: 0 3px;
+}
+
+pre {
+  background: var(--code);
+  padding: 10px 12px;
+  overflow-x: auto;
+  line-height: 1.4;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+}
+
+.toc {
+  columns: 2 220px;
+  padding-left: 20px;
+}
+
+/* signatures and their docs */
+dl { margin: 0; }
+
+dt {
+  margin-top: 18px;
+  font-family: monospace;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+dt a.self {
+  color: inherit;
+  text-decoration: none;
+}
+
+dt a.self:hover { text-decoration: underline; }
+
+dd { margin: 4px 0 0 2em; }
+dd p { margin: 4px 0; }
+
+/* highlighting: keywords and comments only */
+.k { font-weight: bold; }
+.e { color: var(--dim); }
+
+/* effect clauses: `rt` marks one that rules out allocation */
+.tag {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  font-family: monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.rt { color: light-dark(#11702f, #7dd89a); }
+
+.dim, small { color: var(--dim); }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+td {
+  padding: 4px 12px 4px 0;
+  vertical-align: baseline;
+  border-bottom: 1px solid var(--rule);
+}
+
+td:first-child {
+  white-space: nowrap;
+  font-family: monospace;
+  font-size: 15px;
+}
+
+footer {
+  margin-top: 48px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule);
+  font-size: 14px;
+  color: var(--dim);
+}
+
+/* search.js is optional: it adds the header button and this dialog */
+header nav button {
+  margin-left: 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+dialog {
+  width: min(640px, 90vw);
+  padding: 12px 16px;
+  border: 1px solid var(--rule);
+  background: var(--bg);
+  color: var(--ink);
+}
+
+dialog input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  background: var(--code);
+  color: var(--ink);
+  font: 15px monospace;
+}
+
+dialog ul {
+  list-style: none;
+  max-height: 60vh;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+}
+
+dialog li {
+  padding: 2px 0;
+  font-family: monospace;
+  font-size: 15px;
+}

@@ -1,4 +1,4 @@
-//! Equality and ordering: the traits `==` and `<` go through.
+//! Equality and ordering traits.
 //!
 //! A scalar, `bool`, pointer or field-less enum is compared by a machine
 //! instruction, and so is any number by `<`. Every other type is compared by

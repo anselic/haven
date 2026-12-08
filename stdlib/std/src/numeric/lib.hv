@@ -1,0 +1,59 @@
+//! Numeric types.
+//!
+//! Arithmetic and comparison on numbers are instructions, not calls into
+//! these modules. This page says what those instructions do. Each type's
+//! module has its limits and constants.
+//!
+//! # Integers
+//!
+//! | Operation | Result |
+//! |---|---|
+//! | `+ - *` overflow | wraps around (two's complement) |
+//! | `/ %` by zero | TODO: currently undefined |
+//! | `MIN / -1` | TODO: currently undefined |
+//! | `<< >>` by width or more | TODO: currently undefined |
+//! | `>>` on signed | arithmetic (copies the sign bit) |
+//! | widening cast | sign-extends signed, zero-extends unsigned |
+//! | narrowing cast | keeps the low bits |
+//!
+//! # Floats
+//!
+//! `f32` and `f64` are IEEE 754 binary32 and binary64.
+//!
+//! | Operation | Result |
+//! |---|---|
+//! | rounding | to nearest, ties to even |
+//! | `x / 0.0` | `inf` or `-inf`; `0.0 / 0.0` is NaN. Never aborts. |
+//! | any operation with a NaN input | NaN |
+//! | `-0.0 == 0.0` | `true`, but the bit patterns differ |
+//! | float to int cast | saturates: out of range clamps to `MIN`/`MAX`, NaN becomes `0` |
+//! | int to float cast | rounds to nearest (large `i64` lose precision) |
+//! | `f64` to `f32` | rounds to nearest; too large becomes `inf` |
+//! | `f32` to `f64` | exact |
+//! | `a * b + c` | two roundings, never fused, unless `@fastmath(contract)` |
+//!
+//! ## Comparison
+//!
+//! `<`, `<=`, `>`, `>=` and `==` are false if either side is NaN, and `!=`
+//! is true. So `x != x` is true only for NaN, and `x == x` can be false.
+//! Floats implement [`std/cmp::Eq`] with this `==`, but not [`std/cmp::Ord`], because no
+//! ordering consistent with `<` exists once NaN is involved. To sort floats,
+//! use [`std/numeric/f32::f32::total_cmp`] / [`std/numeric/f64::f64::total_cmp`], the IEEE 754 total order:
+//! `-NaN < -inf < ... < -0.0 < 0.0 < ... < inf < NaN`.
+//!
+//! ## `@fastmath`
+//!
+//! `@fastmath(...)` on a function lets LLVM change its float math. `contract`
+//! (fuse into FMA) and `reassoc` (reorder sums) change results slightly.
+//! `nnan` and `ninf` are different: a NaN or infinity reaching that function
+//! is undefined behavior, not a wrong number. Only use them when the inputs
+//! cannot be NaN or infinite, which is not true of a filter that can blow up.
+//!
+
+// TODO: move stuff from the `dsp` into `std` (mostly the denormals)
+// ## Subnormals
+//
+// Numbers smaller than `MIN_POSITIVE` are subnormal. They are computed at
+// full precision, which on most CPUs is 10 to 100 times slower. Audio that
+// decays towards silence ends up full of them. Use [`std/denormal`] to
+// flush them to zero for a block of code.

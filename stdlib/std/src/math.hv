@@ -1,4 +1,4 @@
-//! Math for `f32`, `f64` and their SIMD vectors: everything in `core/math`
+//! Math for `f32`, `f64` and their SIMD vectors. Everything in [`core/math`]
 //! (re-exported here), plus the transcendental functions and the rest of libm,
 //! which need the platform math library.
 //!

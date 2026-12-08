@@ -1,6 +1,3 @@
-//! `std`'s `Display` for `u64`. Its methods, constants and `core` trait impls
-//! are in `core/numeric/u64`.
-
 fn push_u64(s: *String, n: u64) {
     if n >= 10u64 {
         push_u64(s, n / 10u64)

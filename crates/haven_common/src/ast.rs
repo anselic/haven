@@ -543,7 +543,7 @@ impl<'a> Display for Type<'a> {
             Pointer(inner) => write!(f, "*{}", inner),
             Array(inner, size) => write!(f, "[{}; {}]", inner, size),
             Slice(inner) => write!(f, "[{}]", inner),
-            Simd(inner, size) => write!(f, "simd[{}, {}]", inner, size),
+            Simd(inner, size) => write!(f, "simd<{}, {}>", inner, size),
             Str => write!(f, "str"),
             Never => write!(f, "!"),
             Path { path, args, .. } if args.is_empty() => write!(f, "{}", path),

@@ -189,7 +189,7 @@ fn lower_intrinsic<'a>(
             Value::Reg(dst)
         }
         Intrinsic::SimdLoad => {
-            // simd_load::<T, N>(slice, offset) -> simd[T, N]
+            // simd_load::<T, N>(slice, offset) -> simd<T, N>
             let ty = ta_type(type_args, 0);
             let size = ta_const(type_args, 1);
             let slice_val = lower_expr(cx, &args[0]);
@@ -280,7 +280,7 @@ fn lower_intrinsic<'a>(
         }
         Intrinsic::SimdLow
         | Intrinsic::SimdHigh => {
-            // simd_low::<T, N>(value) -> simd[T, N]
+            // simd_low::<T, N>(value) -> simd<T, N>
             let ty = ta_type(type_args, 0);
             let size = ta_const(type_args, 1);
             let value_val = lower_expr(cx, &args[0]);

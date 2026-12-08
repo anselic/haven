@@ -6,9 +6,16 @@
 //! in the standard library, and then import it using `import` statements in your code.
 //!
 //! ```hv
-//! import std/env { env }
-//!
-//! let args: Vec<str> = env::args();
+//! import std/env { args }
+//! 
+//! fn main() -> i32 with Alloc, IO {
+//!     let args: Vec<str> = args()
+//!     for arg in args {
+//!         println(arg)
+//!     }
+//! 
+//!     return 0
+//! }
 //! ```
 
 @!prelude

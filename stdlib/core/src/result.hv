@@ -1,5 +1,6 @@
-//! A success value (`Ok(T)`) or an error (`Err(E)`). Methods that extract a value
-//! consume the `Result`; `unwrap` and `expect` abort on the wrong variant.
+//! A `Result` is a type that can be either a success (`Ok`) or a failure (`Err`). 
+//! Methods that extract a value consume the `Result`; `unwrap` and `expect` abort
+//! on the wrong variant.
 
 pub enum Result<T, E> {
     Ok(T),

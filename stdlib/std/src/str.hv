@@ -1,4 +1,4 @@
-//! `std`'s methods and trait impls for `str`, the ones that need an allocator.
+//! [`std`]'s methods and trait impls for `str`.
 //! `Clone`, `Eq` and `Ord` are in `core/str`; `parse` is in `parse`.
 
 // `str` is borrowed text, and comparing two of them needs no `String` on either

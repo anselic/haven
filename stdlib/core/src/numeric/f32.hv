@@ -57,4 +57,21 @@ extend f32 {
 
     /// Encode the exact IEEE 754 bit pattern in big-endian byte order.
     pub fn to_be_bytes(self) -> [u8; 4] with [] = self.to_bits().to_be_bytes()
+    
+    /// Return `true` if the number is NaN (not a number).
+    pub fn is_nan(self) -> bool with [] = self != self
+
+    /// Return `true` if the number is infinite (positive or negative).
+    pub fn is_infinite(self) -> bool with [] = self == INFINITY || self == NEG_INFINITY
+
+    /// Return the ordering between `self` and `other`. See [`std/numeric`] for more details.
+    pub fn total_cmp(*self, other: *Self) -> Ordering with [] {
+        let l = numerical_cast::<i32>(self.to_bits())
+        let r = numerical_cast::<i32>(other.to_bits())
+
+        l ^= numerical_cast::<i32>((numerical_cast::<u32>(l >> 31)) >> 1)
+        r ^= numerical_cast::<i32>((numerical_cast::<u32>(r >> 31)) >> 1)
+
+        return l.cmp(&r)
+    }
 }

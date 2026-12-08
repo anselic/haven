@@ -1,0 +1,3 @@
+extend i8: Display {
+    fn display(*self) -> String = numerical_cast::<i64>(*self).display()
+}

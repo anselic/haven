@@ -1,4 +1,3 @@
-//! Atomic `u32` and `u64` values: re-exported from `core/atomic`, where they
-//! live (they need no allocator and no OS).
+//! Atomic `u32` and `u64` values: re-exported from `core/atomic`.
 
 pub import core/atomic { AtomicU32, AtomicU64, fence_acquire, fence_release, fence_seqcst }

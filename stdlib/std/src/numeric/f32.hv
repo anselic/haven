@@ -1,5 +1,21 @@
-//! `std`'s `Display` and `FromStr` for `f32`. Its methods, constants and
-//! `core` trait impls are in `core/numeric/f32`.
+//! The 32-bit IEEE 754 float.
+//!
+//! | | |
+//! |---|---|
+//! | significand | 24 bits, about 7 decimal digits |
+//! | largest finite | about `3.4e38` ([`MAX`]) |
+//! | smallest normal | about `1.2e-38` ([`MIN_POSITIVE`]) |
+//! | exact integers | up to `16_777_216` (2^24) |
+//!
+//! `f32` is the usual type for audio samples: a 24-bit converter fits in its
+//! significand, and it is twice as fast as `f64` in SIMD. Use `f64` where
+//! error adds up over time:
+//!
+//! - A sample counter in `f32` stops counting correctly after 2^24 samples,
+//!   about 5.8 minutes at 48 kHz. Count in `u64`.
+//! - A phase accumulator in `f32` drifts in pitch over a long note.
+//! - Filter coefficients for low cutoff frequencies lose most of their
+//!   precision in `f32`. Compute them in `f64`, even if the filter runs in `f32`.  
 
 // re-exported so `import std/numeric/f32 { INFINITY }` keeps working
 pub import core/numeric/f32 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIVE, EPSILON }

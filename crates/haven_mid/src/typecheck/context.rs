@@ -535,7 +535,7 @@ impl<'a> Context<'a> {
             Type::Slice(i) => format!("[{}]", self.show(i)),
             Type::Array(i, n) => format!("[{}; {}]", self.show(i), n),
             Type::Tuple(fields) => format!("({})", fields.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(", ")),
-            Type::Simd(i, n) => format!("simd[{}, {}]", self.show(i), n),
+            Type::Simd(i, n) => format!("simd<{}, {}>", self.show(i), n),
             Type::Function { params, return_type } => {
                 let ps = params.iter().map(|p| self.show(p)).collect::<Vec<_>>().join(", ");
                 format!("fn({}) -> {}", ps, self.show(return_type))

@@ -1,4 +1,4 @@
-//! The `std` trait impls for `bool`. `Clone`, `Eq` and `Ord` are in `core/bool`.
+//! The [`std`] trait impls for `bool`. `Clone`, `Eq` and `Ord` are in `core/bool`.
 
 extend bool: Display {
     fn display(*self) -> String {

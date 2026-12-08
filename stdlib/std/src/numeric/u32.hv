@@ -1,6 +1,3 @@
-//! `std`'s `Display` for `u32`. Its methods, constants and `core` trait impls
-//! are in `core/numeric/u32`.
-
 extend u32: Display {
     fn display(*self) -> String = numerical_cast::<u64>(*self).display()
 }

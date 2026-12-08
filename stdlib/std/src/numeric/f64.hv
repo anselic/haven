@@ -1,5 +1,15 @@
-//! `std`'s `Display` and `FromStr` for `f64`. Its methods, constants and
-//! `core` trait impls are in `core/numeric/f64`.
+//! The 64-bit IEEE 754 float.
+//!
+//! | | |
+//! |---|---|
+//! | significand | 53 bits, about 15 to 16 decimal digits |
+//! | largest finite | about `1.8e308` ([`MAX`]) |
+//! | smallest normal | about `2.2e-308` ([`MIN_POSITIVE`]) |
+//! | exact integers | up to `9_007_199_254_740_992` (2^53) |
+//!
+//! Use `f64` for anything that adds up error over time: phase, time,
+//! coefficient design, long sums. Converting the result to `f32` at the end
+//! rounds once instead of once per step so the error is smaller.
 
 // re-exported so `import std/numeric/f64 { INFINITY }` keeps working
 pub import core/numeric/f64 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIVE, EPSILON }

@@ -2,7 +2,7 @@
 // not one `bool`, so it cannot be an `if` condition (reduce it with `any` or
 // `all`). It once typechecked as `bool` and reached clang as `<4 x i1>` where
 // `i1` was expected.
-//@ error: expected `bool`, got `simd[bool, 4]`
+//@ error: expected `bool`, got `simd<bool, 4>`
 
 import std/simd { simd_splat }
 

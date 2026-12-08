@@ -556,7 +556,7 @@ fn typecheck_intrinsic<'a>(
             Ok(result_ty)
         }
         Intrinsic::SimdLow | Intrinsic::SimdHigh => {
-            // simd_low/high::<T, N>(value: simd[T, M]) -> simd[T, N] where N < M
+            // simd_low/high::<T, N>(value: simd<T, M>) -> simd<T, N> where N < M
             let ty = tys[0].clone();
             let size = consts[0].clone();
 

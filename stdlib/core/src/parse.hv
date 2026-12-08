@@ -1,4 +1,4 @@
-//! Parsing numbers out of text: the `FromStr` trait and the integer parser
+//! Parsing values from [`std/string::String`]. The `FromStr` trait and the integer parser
 //! behind it. Each number type's impl is in its own file (the integers' in
 //! `core/numeric`, the floats' in `std/numeric`, which need libc's `strtod`),
 //! `str::parse` is in `core/str` and `String::parse` in `std/string`.
