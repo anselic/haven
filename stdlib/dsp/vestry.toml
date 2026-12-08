@@ -1,0 +1,10 @@
+[project]
+name = "dsp"
+version = "0.1.0"
+kind = ["lib"]
+
+[[c]]
+files = ["c/denormal.c"]
+
+[dependencies]
+std = { path = "../std" }

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 mod common;
-use common::{err, vestry, out, scaffold};
+use common::{err, vestry, vestry_env, out, scaffold};
 
 /// An `app` binary depending on an `example_lib` library by path — the layout the
 /// `[dependencies]` table is for. The library imports `std/math`, so this also
@@ -322,4 +322,60 @@ fn binary_with_c_table_builds_and_runs() {
     assert!(res.status.success(), "a bin with a [[c]] table must build and run: {}", err(&res));
     // hypot(3, 4) == 5: the C from `files` compiled in, and `-lm` from `libs` linked.
     assert!(out(&res).contains('5'), "unexpected program output:\n{}", out(&res));
+}
+
+/// `{ sysroot = true }`: the library is a prebuilt `<name>.hvmeta` in the
+/// toolchain's sysroot, bound as is. The library's source tree is deleted before
+/// the program builds, so passing proves nothing was rebuilt from source.
+#[test]
+fn sysroot_dependency_uses_the_installed_artifact() {
+    let dir = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    let lib = dir.path().join("example_lib");
+    let res = vestry(&lib, &["build"]);
+    assert!(res.status.success(), "library build failed: {}", err(&res));
+
+    let sysroot = dir.path().join("sysroot");
+    std::fs::create_dir_all(&sysroot).unwrap();
+    std::fs::copy(lib.join(".vestry/target/example-lib.hvmeta"),
+        sysroot.join("example_lib.hvmeta")).unwrap();
+    std::fs::remove_dir_all(&lib).unwrap();
+
+    set_app_manifest(dir.path(),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nkind = [\"bin\"]\n\n\
+         [dependencies]\nexample_lib = { sysroot = true }\n");
+    let res = vestry_env(&dir.path().join("app"), &["run"], &[("VESTRY_SYSROOT", &sysroot)]);
+    assert!(res.status.success(), "run failed: {}", err(&res));
+    assert!(!out(&res).contains("Compiling example_lib"),
+        "a sysroot library must not be rebuilt:\n{}", out(&res));
+    assert!(out(&res).contains("34"), "unexpected program output:\n{}", out(&res));
+}
+
+/// A sysroot dependency that is not installed names the file and where it looked.
+#[test]
+fn reports_missing_sysroot_library() {
+    let dir = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    set_app_manifest(dir.path(),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nkind = [\"bin\"]\n\n\
+         [dependencies]\nexample_lib = { sysroot = true }\n");
+    let empty = dir.path().join("empty_sysroot");
+    std::fs::create_dir_all(&empty).unwrap();
+    let res = vestry_env(&dir.path().join("app"), &["build"], &[("VESTRY_SYSROOT", &empty)]);
+    assert!(!res.status.success(), "a missing sysroot library must be an error");
+    let e = err(&res);
+    assert!(e.contains("example_lib.hvmeta") && e.contains("not installed"), "got: {e}");
+}
+
+/// `sysroot = false` says where a library is not, not where it is.
+#[test]
+fn rejects_sysroot_false() {
+    let dir = tempfile::tempdir().unwrap();
+    workspace(dir.path());
+    set_app_manifest(dir.path(),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nkind = [\"bin\"]\n\n\
+         [dependencies]\nexample_lib = { sysroot = false }\n");
+    let res = vestry(&dir.path().join("app"), &["build"]);
+    assert!(!res.status.success(), "`sysroot = false` must be rejected");
+    assert!(err(&res).contains("sysroot = false"), "got: {}", err(&res));
 }

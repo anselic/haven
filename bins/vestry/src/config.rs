@@ -58,12 +58,13 @@ pub struct CTable {
 
 /// One entry of `[dependencies]`.
 ///
-/// Two forms are understood:
+/// Three forms are understood:
 ///
 /// ```toml
 /// [dependencies]
 /// example_lib = { path = "../example_lib" }
 /// remote_lib  = { git = "https://example.com/remote_lib.git", tag = "v1.2.0" }
+/// dsp         = { sysroot = true }
 /// ```
 ///
 /// Inline tables leave room for future dependency fields. With `untagged`, serde
@@ -80,6 +81,10 @@ pub enum DepSpec {
     /// path dependency rooted at the checkout. See [`GitDep`] and
     /// [`crate::git::checkout`].
     Git(GitDep),
+    /// `{ sysroot = true }` - a prebuilt library installed with the toolchain
+    /// (`<sysroot>/<name>.hvmeta`), used as is rather than built from source.
+    /// See [`crate::sysroot`].
+    Sysroot(SysrootDep),
     /// Any other spelling; rejected by [`Project::dependencies`] with a message
     /// naming the supported forms.
     Other(toml::Value),
@@ -108,13 +113,29 @@ pub struct GitDep {
     pub branch: Option<String>,
 }
 
-/// A dependency after its manifest has been located, loaded and validated.
+/// A sysroot dependency. The only key is `sysroot`, and it must be `true`:
+/// `false` would mean "not from the sysroot" without saying from where.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SysrootDep {
+    pub sysroot: bool,
+}
+
+/// A dependency after it has been located and validated.
 pub struct ResolvedDep {
     /// The name this dependency is imported as - the `[dependencies]` key, which
     /// is required to equal the library's own `[project].name`.
     pub name: String,
-    /// The dependency's own project, rooted at its directory.
-    pub project: Project,
+    pub source: DepSource,
+}
+
+/// Where a resolved dependency comes from.
+pub enum DepSource {
+    /// A source package (path or git), rooted at its directory, to be built.
+    Package(Project),
+    /// A prebuilt `.hvmeta` in the sysroot. Its own dependencies are installed
+    /// beside it, where `havenc` looks for them, so it has none to build.
+    Sysroot(PathBuf),
 }
 
 #[derive(Debug, Deserialize)]
@@ -264,16 +285,30 @@ impl Project {
             // Resolve the spec to a directory on disk. A git dependency is
             // fetched into the global cache first; from here on it is
             // indistinguishable from a path dependency rooted at its checkout.
+            // A sysroot dependency has no source tree: it is a prebuilt artifact.
             let dir = match spec {
                 DepSpec::Path { path } => self.root.join(path),
                 DepSpec::Git(git) => crate::git::checkout(name, git)?,
+                DepSpec::Sysroot(SysrootDep { sysroot: true }) => {
+                    let artifact = crate::sysroot::find(name)?;
+                    out.push(ResolvedDep { name: name.clone(), source: DepSource::Sysroot(artifact) });
+                    continue;
+                }
+                DepSpec::Sysroot(SysrootDep { sysroot: false }) => {
+                    return Err(format!(
+                        "dependency `{}` says `sysroot = false`. Drop the key and say \
+                         where it comes from instead: `{} = {{ path = \"...\" }}` or \
+                         `{} = {{ git = \"<url>\" }}`", name, name, name));
+                }
                 DepSpec::Other(v) => {
                     return Err(format!(
                         "dependency `{}` is `{}`, which is not a supported form. \
-                         Use a path dependency (`{} = {{ path = \"../{}\" }}`) or a \
-                         git dependency (`{} = {{ git = \"<url>\", tag = \"...\" }}`); \
-                         version and registry dependencies do not exist yet",
-                        name, v, name, name, name));
+                         Use a path dependency (`{} = {{ path = \"../{}\" }}`), a \
+                         git dependency (`{} = {{ git = \"<url>\", tag = \"...\" }}`) \
+                         or a library installed with the toolchain \
+                         (`{} = {{ sysroot = true }}`); version and registry \
+                         dependencies do not exist yet",
+                        name, v, name, name, name, name));
                 }
             };
 
@@ -303,7 +338,7 @@ impl Project {
                      packages can be depended on",
                     name, dep.kinds(), dep.output_kind().label()));
             }
-            out.push(ResolvedDep { name: name.clone(), project: dep });
+            out.push(ResolvedDep { name: name.clone(), source: DepSource::Package(dep) });
         }
         Ok(out)
     }

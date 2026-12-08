@@ -1,10 +1,11 @@
 //! The parts of `vestry` other tools share: reading a `vestry.toml` manifest
 //! and locating a project's files ([`config`]), and fetching git dependencies
-//! ([`git`]). The `vestry` binary builds on these; the language server reads a
+//! ([`git`]), and finding the toolchain's prebuilt libraries ([`sysroot`]). The `vestry` binary builds on these; the language server reads a
 //! project's layout through [`config`] without building anything.
 
 pub mod config;
 pub mod git;
+pub mod sysroot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {

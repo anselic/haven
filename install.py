@@ -10,7 +10,10 @@ import subprocess
 import time
 from pathlib import Path
 
-LIB_ARTIFACTS = ("core.hvmeta", "std.hvmeta")
+# Library packages under `stdlib/`, in build order: each one is built with the
+# toolchain finding the ones before it beside `havenc` (`dsp` imports `std`).
+LIBS = ("core", "std", "dsp")
+LIB_ARTIFACTS = tuple(f"{pkg}.hvmeta" for pkg in LIBS)
 
 DEFAULT_DEST = Path.home() / ".vestry"
 
@@ -174,7 +177,7 @@ def main():
                         print(f"Failed to delete {stale}: {e}")
 
         src_root = dest_dir / SRC_DIR
-        for package in ("core", "std"):
+        for package in LIBS:
             target_dir = src_root / package
             if target_dir.is_dir():
                 try:
@@ -239,10 +242,13 @@ def main():
             else:
                 print(f"Warning: {src_file} not found in {source_dir}. Skipping.")
 
+        # Build with the binaries just installed in `dest_dir`: `havenc` finds the
+        # libraries beside itself, so each package sees the ones installed before
+        # it, not whatever stale `.hvmeta` sits in `target/<profile>/`.
         # Each package's sources go in only once its artifact built, so the
         # installed sources always match the installed `.hvmeta`.
-        for package, artifact in (("core", LIB_ARTIFACTS[0]), ("std", LIB_ARTIFACTS[1])):
-            if not build_lib(source_dir, dest_dir, package, artifact):
+        for package, artifact in zip(LIBS, LIB_ARTIFACTS):
+            if not build_lib(dest_dir, dest_dir, package, artifact):
                 sys.exit(1)
             if not install_sources(dest_dir, package):
                 sys.exit(1)

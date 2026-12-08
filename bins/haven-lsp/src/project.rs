@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use vestry::config::{DepSpec, MANIFEST, Project};
+use vestry::config::{DepSpec, MANIFEST, Project, SysrootDep};
 
 /// Everything one check needs, in the terms `haven_check` takes it.
 #[derive(Debug)]
@@ -92,6 +92,14 @@ fn collect_deps(project: &Project, closure: &mut BTreeMap<String, PathBuf>,
             DepSpec::Git(_) => return Err(format!(
                 "dependency `{}` is a git dependency, which the language server \
                  cannot resolve yet", name)),
+            // A library installed with the toolchain is already built, and its
+            // own dependencies sit beside it, where the checker looks for them.
+            DepSpec::Sysroot(SysrootDep { sysroot: true }) => {
+                closure.insert(name.clone(), vestry::sysroot::find(name)?);
+                continue;
+            }
+            DepSpec::Sysroot(SysrootDep { sysroot: false }) => return Err(format!(
+                "dependency `{}` says `sysroot = false`, which names no source", name)),
             DepSpec::Other(v) => return Err(format!(
                 "dependency `{}` is `{}`, which is not a supported form", name, v)),
         };

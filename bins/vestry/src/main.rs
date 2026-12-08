@@ -17,7 +17,7 @@ use std::process::{Command, ExitCode};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use vestry::config::{self, Output, Project};
+use vestry::config::{self, DepSource, Output, Project};
 use vestry::{status, Status};
 
 #[derive(Parser)]
@@ -289,11 +289,20 @@ fn dep_closure(
     // conflict instead of silently selecting whichever branch was visited first.
     let mut flat: BTreeMap<String, DepBinding> = BTreeMap::new();
     for dep in project.dependencies()? {
-        let (artifact, sub) = build_dependency(&dep.project, opts, cache, on_stack)
-            .map_err(|e| format!("dependency `{}`: {}", dep.name, e))?;
+        // A sysroot library is already built, and its own dependencies sit beside
+        // it where `havenc` finds them, so it contributes only itself. Its
+        // identity for the same-name check is the artifact path.
+        let (root, artifact, sub) = match &dep.source {
+            DepSource::Package(p) => {
+                let (artifact, sub) = build_dependency(p, opts, cache, on_stack)
+                    .map_err(|e| format!("dependency `{}`: {}", dep.name, e))?;
+                (canonical_root(p), artifact, sub)
+            }
+            DepSource::Sysroot(artifact) => (artifact.clone(), artifact.clone(), Vec::new()),
+        };
         for binding in sub.into_iter().chain(std::iter::once(DepBinding {
             name: dep.name.clone(),
-            root: canonical_root(&dep.project),
+            root,
             artifact,
         })) {
             if let Some(prev) = flat.get(&binding.name)

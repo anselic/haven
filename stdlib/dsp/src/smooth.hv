@@ -1,0 +1,80 @@
+//! dsp/smooth: parameter smoothing.
+//!
+//! `Smoothed` moves a value toward a target with a one-pole exponential curve.
+//! Call `set_target` when a parameter changes, then call `next` exactly once per
+//! sample. For multichannel processing, reuse that sample's returned value for
+//! every channel so all channels follow the same curve.
+//!
+//! `time_ms` is the exponential time constant. After that much time the value
+//! has covered about 63.2% of the distance to its target. It continues to
+//! converge smoothly after that point.
+
+import std/math { exp }
+
+pub struct Smoothed {
+    current: f32,
+    target: f32,
+    time_ms: f32,
+    sample_rate: f32,
+    coefficient: f32,
+}
+
+extend Smoothed {
+    /// Create a smoother already settled at `initial`.
+    ///
+    /// A non-positive time or sample rate disables smoothing, making `next`
+    /// return the target immediately.
+    pub fn new(initial: f32, time_ms: f32, sample_rate: f32) -> Self without Alloc {
+        return Self {
+            current: initial,
+            target: initial,
+            time_ms: time_ms,
+            sample_rate: sample_rate,
+            coefficient: Smoothed::make_coefficient(time_ms, sample_rate),
+        }
+    }
+
+    fn make_coefficient(time_ms: f32, sample_rate: f32) -> f32 without Alloc {
+        if (time_ms <= 0.0 || sample_rate <= 0.0) {
+            return 0.0
+        }
+        return exp(-1.0 / (time_ms * 0.001 * sample_rate))
+    }
+
+    /// Set the destination without discontinuously changing the current value.
+    pub fn set_target(*self, target: f32) -> void without Alloc {
+        self.target = target
+    }
+
+    /// Set both the current value and target immediately.
+    pub fn reset(*self, value: f32) -> void without Alloc {
+        self.current = value
+        self.target = value
+    }
+
+    /// Recalculate the curve for a new processing sample rate.
+    pub fn set_sample_rate(*self, sample_rate: f32) -> void without Alloc {
+        self.sample_rate = sample_rate
+        self.coefficient = Smoothed::make_coefficient(self.time_ms, sample_rate)
+    }
+
+    /// Change the smoothing time while preserving the current value and target.
+    pub fn set_time_ms(*self, time_ms: f32) -> void without Alloc {
+        self.time_ms = time_ms
+        self.coefficient = Smoothed::make_coefficient(time_ms, self.sample_rate)
+    }
+
+    /// Return the current value without advancing the smoother.
+    pub fn value(*self) -> f32 without Alloc = self.current
+
+    /// Return the current destination.
+    pub fn target(*self) -> f32 without Alloc = self.target
+
+    /// Advance by one sample and return the new value.
+    pub fn next(*self) -> f32 without Alloc {
+        self.current = self.current
+            + (1.0 - self.coefficient) * (self.target - self.current)
+        return self.current
+    }
+}
+
