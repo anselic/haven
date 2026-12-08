@@ -88,10 +88,17 @@ pub fn generate(args: &DocArgs) -> Result<(), ()> {
         package,
         dependencies,
         modules,
+        dependency_modules: Vec::new(),
     };
     inline::merge_mirrored_extensions(&mut docs);
     inline::host_reexported_modules(&mut docs);
     inline::inline_reexported_items(&mut docs);
+    // only the input packages get pages; dependencies stay for resolution
+    let (dependency_modules, modules): (Vec<_>, Vec<_>) = std::mem::take(&mut docs.modules)
+        .into_iter()
+        .partition(|module| links::in_dependency(&docs, &module.title));
+    docs.modules = modules;
+    docs.dependency_modules = dependency_modules;
     let warnings = match args.format {
         OutputFormat::Markdown => render_markdown(&docs, &args.out)?,
         OutputFormat::Html => render_html(&docs, &args.out)?,
@@ -122,11 +129,15 @@ pub fn generate(args: &DocArgs) -> Result<(), ()> {
 struct Documentation {
     /// Present when every input module belongs to the same Vestry package.
     package: Option<String>,
-    /// Packages documented because an input depends on them, in the order
-    /// they were found. Their modules are in `modules` too, and get pages
-    /// like the input's, so the site covers everything its links reach.
+    /// Packages loaded because an input depends on them, in the order they
+    /// were found. They get no pages: each package's docs stand alone.
     dependencies: Vec<String>,
+    /// The modules that get pages: the inputs', and the hosted copies of
+    /// what they re-export from dependencies.
     modules: Vec<ModuleDoc>,
+    /// The dependencies' modules: there only so intra-doc links and
+    /// re-exports can be resolved through them.
+    dependency_modules: Vec<ModuleDoc>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

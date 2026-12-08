@@ -69,7 +69,7 @@ extend f32 {
     /// Return `true` if the number is infinite (positive or negative).
     pub fn is_infinite(self) -> bool with [] = self == INFINITY || self == NEG_INFINITY
 
-    /// Return the ordering between `self` and `other`. See [`std/numeric`] for more details.
+    /// Return the ordering between `self` and `other`. See `std/numeric` for more details.
     pub fn total_cmp(*self, other: *Self) -> Ordering with [] {
         let l = numerical_cast::<i32>(self.to_bits())
         let r = numerical_cast::<i32>(other.to_bits())

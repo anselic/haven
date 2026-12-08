@@ -108,6 +108,7 @@ extend Marker: Clone {
 
     let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: Some("sample".to_string()),
         modules: vec![module],
     };
@@ -151,6 +152,7 @@ fn html_renderer_writes_a_portable_safe_static_site() {
     let temp = tempfile::tempdir().unwrap();
     let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: Some("audio".to_string()),
         modules: vec![ModuleDoc {
             title: "audio/math".to_string(),
@@ -262,6 +264,7 @@ fn package_lib_is_the_root_page_in_both_formats() {
     assert!(module.items[0].docs.is_none());
     let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: Some("audio".to_string()),
         modules: sources
             .iter()
@@ -316,6 +319,7 @@ fn package_root_lists_modules_with_summaries_then_reexports() {
     let sources = collect_hv_files(&[package_dir]);
     let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: Some("audio".to_string()),
         modules: sources
             .iter()
@@ -405,6 +409,7 @@ fn standalone_lib_remains_a_regular_module() {
     assert_eq!(files[0].package, None);
     let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: None,
         modules: vec![extract_module(&files[0]).unwrap()],
     };
@@ -475,6 +480,7 @@ pub trait Tick {
 
     let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: Some("std".to_string()),
         modules: vec![module],
     };
@@ -580,6 +586,7 @@ extend Hidden {
 
     let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: Some("sample".to_string()),
         modules: vec![module],
     };
@@ -684,6 +691,7 @@ pub fn free() {}
 
     let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: Some("sample".to_string()),
         modules: vec![module],
     };
@@ -756,6 +764,7 @@ fn documentation_of(inputs: &[std::path::PathBuf]) -> Documentation {
     modules.sort_by(|a, b| a.title.cmp(&b.title));
     Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
         package: sources[0].package.clone(),
         modules,
     }
@@ -853,7 +862,7 @@ fn deny_warnings_fails_after_writing() {
 }
 
 #[test]
-fn path_dependencies_are_documented_on_the_same_site() {
+fn path_dependencies_resolve_but_get_no_pages() {
     let temp = tempfile::tempdir().unwrap();
     let package = |name: &str, deps: &str, lib: &str| {
         let dir = temp.path().join(name);
@@ -881,25 +890,22 @@ fn path_dependencies_are_documented_on_the_same_site() {
         deny_warnings: true,
     };
 
-    // dependencies, transitive ones too, get pages; links into them resolve
+    // dependencies, transitive ones too, are loaded so links resolve (no
+    // warning), but get no pages: a link into one is plain text
     assert_eq!(generate(&args(vec![app.clone()], false)), Ok(()));
     let site = temp.path().join("site");
     let root = std::fs::read_to_string(site.join("index.html")).unwrap();
     assert!(root.contains("<h1>Package <code>app</code></h1>"));
-    assert!(root.contains("<a href=\"low.html\"><code>low</code></a>"));
+    assert!(root.contains("and <code>low</code>."));
     // `pub import base { copy }` copies `copy` here, so links stay on this page
     assert!(root.contains("<a href=\"#copy\"><code>base::copy</code></a>"));
     assert!(root.contains(
-        "<dt id=\"copy\"><a class=\"self\" href=\"#copy\"><span class=\"k\">fn</span> <b>copy</b>()</a> <small>from <a href=\"base.html\">base</a></small></dt>"
+        "<dt id=\"copy\"><a class=\"self\" href=\"#copy\"><span class=\"k\">fn</span> <b>copy</b>()</a> <small>from <code>base</code></small></dt>"
     ));
     assert!(!root.contains("id=\"reexports\""));
-    let base_page = std::fs::read_to_string(site.join("base.html")).unwrap();
-    assert!(!base_page.contains("<small>from"));
-    let deps = &root[root.find("id=\"dependencies\"").unwrap()..];
-    assert!(deps.contains("<a href=\"base.html\">base</a></td><td>Basics.</td>"));
-    assert!(deps.contains("<a href=\"low.html\">low</a></td><td>The bottom.</td>"));
-    let low = std::fs::read_to_string(site.join("low.html")).unwrap();
-    assert!(low.contains("<h1>Package <code>low</code></h1>"));
+    assert!(!root.contains("id=\"dependencies\""));
+    assert!(!site.join("base.html").exists());
+    assert!(!site.join("low.html").exists());
 
     // `--no-deps`: only the input, and its links into dependencies fail
     std::fs::remove_dir_all(&site).unwrap();
@@ -907,10 +913,11 @@ fn path_dependencies_are_documented_on_the_same_site() {
     assert!(site.join("index.html").exists());
     assert!(!site.join("base.html").exists());
 
-    // a dependency that is also an input is documented once
+    // a dependency that is also an input is documented, once
     std::fs::remove_dir_all(&site).unwrap();
     let base = temp.path().join("base");
     assert_eq!(generate(&args(vec![app, base], false)), Ok(()));
+    assert!(site.join("base.html").exists());
     let search = std::fs::read_to_string(site.join("search-index.js")).unwrap();
     assert_eq!(search.matches("[\"base::copy\"").count(), 1);
 }
@@ -968,22 +975,19 @@ fn dependency_extensions_merge_into_mirrored_modules() {
     let num = std::fs::read_to_string(site.join("app/num.html")).unwrap();
     // the dependency's methods, marked, then its impls before this module's
     assert!(num.contains(
-        "<h3 id=\"u32.methods\">Methods <small>from <a href=\"../low/num.html\">low/num</a></small></h3>"
+        "<h3 id=\"u32.methods\">Methods <small>from <code>low/num</code></small></h3>"
     ));
     assert!(num.contains("<dt id=\"u32.half\">"));
     let clone = num.find("<dt id=\"u32.Clone\">").unwrap();
     let show = num.find("<dt id=\"u32.Show\">").unwrap();
     assert!(clone < show);
-    assert!(num[clone..show].contains("<small>from <a href=\"../low/num.html\">low/num</a></small>"));
+    assert!(num[clone..show].contains("<small>from <code>low/num</code></small>"));
     assert!(!num[show..].contains("<small>from"));
     // a link in the copied docs goes to the merged copy on this page
     assert!(num.contains("<a href=\"#u32.twice\"><code>u32::twice</code></a>"));
 
-    // the dependency's own page is untouched
-    let low_num = std::fs::read_to_string(site.join("low/num.html")).unwrap();
-    assert!(!low_num.contains("<small>from"));
-    assert!(!low_num.contains("Show"));
-    assert!(low_num.contains("<a href=\"#u32.twice\"><code>u32::twice</code></a>"));
+    // the dependency gets no page of its own
+    assert!(!site.join("low/num.html").exists());
 }
 
 #[test]
@@ -1002,7 +1006,7 @@ fn whole_module_reexports_get_a_copy_in_the_package() {
 
     let opt = std::fs::read_to_string(site.join("app/opt.html")).unwrap();
     assert!(opt.contains("<h1>Module <code>app/opt</code></h1>"));
-    assert!(opt.contains("Re-exported from <a href=\"../low/opt.html\">low/opt</a>."));
+    assert!(opt.contains("Re-exported from <code>low/opt</code>."));
     assert!(opt.contains("<span><a href=\"../index.html\">app</a> / opt</span>"));
     assert!(opt.contains("<a href=\"#Maybe.get\"><code>Maybe::get</code></a>"));
 
@@ -1021,14 +1025,13 @@ fn whole_module_reexports_get_a_copy_in_the_package() {
     // link in its docs still reaches its dependency neighbour
     assert!(!reexports[..reexports.find("</table>").unwrap()].contains("floor"));
     assert!(root.contains("<a href=\"#floor\"><code>floor</code></a>"));
-    assert!(root.contains("<b>floor</b>()</a> <small>from <a href=\"low.html\">low</a></small></dt>"));
-    assert!(root.contains("<a href=\"low.html#top\"><code>top</code></a>"));
+    assert!(root.contains("<b>floor</b>()</a> <small>from <code>low</code></small></dt>"));
+    // `top` is not re-exported, so the link resolves but has no page here
+    assert!(root.contains("See <code>top</code>."));
     assert!(search.contains("[\"app::floor\""));
 
-    // the dependency's page links within the dependency
-    let low_opt = std::fs::read_to_string(site.join("low/opt.html")).unwrap();
-    assert!(!low_opt.contains("Re-exported"));
-    assert!(low_opt.contains("<a href=\"#Maybe.get\"><code>Maybe::get</code></a>"));
+    // the dependency gets no page of its own
+    assert!(!site.join("low/opt.html").exists());
 
     // without dependencies there is nothing to copy
     std::fs::remove_dir_all(&site).unwrap();
@@ -1044,11 +1047,11 @@ fn whole_module_reexports_get_a_copy_in_the_package() {
     markdown_args.format = crate::OutputFormat::Markdown;
     assert_eq!(generate(&markdown_args), Ok(()));
     let opt_md = std::fs::read_to_string(md.join("app/opt.md")).unwrap();
-    assert!(opt_md.contains("_Re-exported from [`low/opt`](../low/opt.md)._"));
+    assert!(opt_md.contains("_Re-exported from `low/opt`._"));
     let root_md = std::fs::read_to_string(md.join("app/index.md")).unwrap();
-    assert!(root_md.contains("## `floor`\n\n_From [`low`](../low.md)._"));
+    assert!(root_md.contains("## `floor`\n\n_From `low`._"));
     let num_md = std::fs::read_to_string(md.join("app/num.md")).unwrap();
-    assert!(num_md.contains("_From [`low/num`](../low/num.md)._"));
+    assert!(num_md.contains("_From `low/num`._"));
 }
 
 #[test]
@@ -1096,4 +1099,48 @@ fn a_folder_lib_documents_the_folder() {
     write("src/fx.hv", "//! Also effects.\n");
     let sources = collect_hv_files(&[package]);
     assert_eq!(sources.iter().filter(|s| s.title == "audio/fx").count(), 1);
+}
+
+/// A dependency's whole-module re-export is reachable by the path it gives
+/// the module (`std/cmp` for `pub import core/cmp`), and a member merged in
+/// from a mirrored module (`std/numeric/f32::f32::total_cmp`, declared by
+/// core's) is too, though neither has a page here.
+#[test]
+fn links_through_a_dependency_reexport_resolve() {
+    let temp = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = temp.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("low/vestry.toml", "[project]\nname = \"low\"\n");
+    write("low/src/lib.hv", "//! Low.\n");
+    write("low/src/cmp.hv", "pub trait Eq {}\n");
+    write("low/src/num.hv", "extend u32 {\n    pub fn half(self) -> u32 = self / 2\n}\n");
+    write(
+        "mid/vestry.toml",
+        "[project]\nname = \"mid\"\n\n[dependencies]\nlow = { path = \"../low\" }\n",
+    );
+    write("mid/src/lib.hv", "//! Mid.\npub import low/cmp\n");
+    write("mid/src/num.hv", "extend u32 {\n    pub fn twice(self) -> u32 = self * 2\n}\n");
+    write(
+        "app/vestry.toml",
+        "[project]\nname = \"app\"\n\n[dependencies]\nmid = { path = \"../mid\" }\n",
+    );
+    write(
+        "app/src/lib.hv",
+        "//! See [`mid/cmp::Eq`] and [`mid/num::u32::half`].\npub fn run() {}\n",
+    );
+    let site = temp.path().join("site");
+    let args = crate::DocArgs {
+        inputs: vec![temp.path().join("app")],
+        out: site.clone(),
+        format: crate::OutputFormat::Html,
+        no_deps: false,
+        deny_warnings: true,
+    };
+    assert_eq!(generate(&args), Ok(()));
+    let root = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(root.contains("See <code>mid/cmp::Eq</code> and <code>mid/num::u32::half</code>."));
+    assert!(!site.join("mid.html").exists());
 }

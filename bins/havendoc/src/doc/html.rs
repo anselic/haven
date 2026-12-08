@@ -50,9 +50,7 @@ pub(super) fn render_html(docs: &Documentation, out_dir: &Path) -> Result<Vec<St
             continue; // the package root page, written below
         }
         let relative = site.module_path(&module.title);
-        let kind = if docs.dependencies.contains(&module.title) {
-            "Package"
-        } else if module.folder {
+        let kind = if module.folder {
             "Directory"
         } else {
             "Module"
@@ -66,7 +64,7 @@ pub(super) fn render_html(docs: &Documentation, out_dir: &Path) -> Result<Vec<St
     let root = PathBuf::from("index.html");
     let (title, content) = match docs.package.as_deref() {
         Some(package) => {
-            let mut content = match docs.modules.iter().find(|m| m.title == package) {
+            let content = match docs.modules.iter().find(|m| m.title == package) {
                 Some(module) => render_module_page(&site, module, "Package", &root),
                 None => {
                     let mut content =
@@ -78,10 +76,6 @@ pub(super) fn render_html(docs: &Documentation, out_dir: &Path) -> Result<Vec<St
                     content
                 }
             };
-            if !docs.dependencies.is_empty() {
-                content.push_str("<h2 id=\"dependencies\">Dependencies</h2>\n");
-                content.push_str(&site.dependency_table(&root));
-            }
             (package.to_string(), content)
         }
         None => {
@@ -196,18 +190,6 @@ impl<'a> Site<'a> {
         self.table_of(base, node.children.iter(), current)
     }
 
-    /// The table under the package root's "Dependencies": each dependency's
-    /// root page, with the first sentence of its docs.
-    fn dependency_table(&self, current: &Path) -> String {
-        let deps = &self.docs.dependencies;
-        let children = self
-            .tree
-            .children
-            .iter()
-            .filter(|(name, _)| deps.contains(name));
-        self.table_of("", children, current)
-    }
-
     /// The rows of [`Site::module_table`], for any set of children of `base`.
     fn table_of<'n>(
         &self,
@@ -270,13 +252,9 @@ impl Page<'_, '_> {
     /// ` from core/numeric/u32` after a heading, for what was merged in from
     /// a dependency module; nothing for this module's own.
     fn origin(&self, origin: Option<&str>) -> String {
+        // plain text: dependencies get no pages here
         match origin {
-            Some(origin) => format!(
-                " <small>from <a href=\"{}{}\">{}</a></small>",
-                root_prefix(self.current),
-                url(&self.site.module_path(origin)),
-                escape_html(origin)
-            ),
+            Some(origin) => format!(" <small>from <code>{}</code></small>", escape_html(origin)),
             None => String::new(),
         }
     }
@@ -298,6 +276,10 @@ impl Page<'_, '_> {
         let module = match target {
             Target::Module(module) | Target::Item { module, .. } => module,
         };
+        // resolves, but into a dependency, which has no page here
+        if links::in_dependency(self.site.docs, &module.title) {
+            return Some(PLAIN_LINK.to_string());
+        }
         let page = if module.title == self.module.title
             && self.site.module_path(&module.title) == self.current
         {
@@ -512,9 +494,8 @@ fn render_module_page(site: &Site, module: &ModuleDoc, kind: &str, current: &Pat
     );
     if let Some(source) = &module.reexported_from {
         output.push_str(&format!(
-            "<p class=\"dim\">Re-exported from <a href=\"{}{}\">{}</a>.</p>\n",
-            root_prefix(current),
-            url(&site.module_path(source)),
+            "<p class=\"dim\">Re-exported from <code>{}</code>.</p>
+",
             escape_html(source)
         ));
     }
@@ -1094,6 +1075,10 @@ const HTML_PAGE_TEMPLATE: &str = include_str!("../../assets/page.html");
 /// dropped, and `hv` fences are highlighted. Headings move down `shift`
 /// levels so a doc's `#` sits below the page's own headings. `link` gives the
 /// URL for an intra-doc link's text (`Vec::push` in `` [`Vec::push`] ``).
+/// The URL a link callback gives for a link that resolves but has no page to
+/// go to: [`markdown_to_html`] renders its text without the link.
+const PLAIN_LINK: &str = "havendoc:plain";
+
 fn markdown_to_html(
     markdown: &str,
     shift: usize,
@@ -1132,7 +1117,7 @@ fn markdown_to_html(
             dest_url,
             title,
             id,
-        }) if !safe_doc_url(&dest_url) => Event::Start(Tag::Link {
+        }) if !safe_doc_url(&dest_url) && dest_url.as_ref() != PLAIN_LINK => Event::Start(Tag::Link {
             link_type,
             dest_url: "#".into(),
             title,
@@ -1152,8 +1137,13 @@ fn markdown_to_html(
         other => other,
     });
     let mut events = Vec::new();
+    let mut in_plain_link = false;
     while let Some(event) = parser.next() {
         match event {
+            Event::Start(Tag::Link { ref dest_url, .. }) if dest_url.as_ref() == PLAIN_LINK => {
+                in_plain_link = true;
+            }
+            Event::End(TagEnd::Link) if in_plain_link => in_plain_link = false,
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref info)))
                 if matches!(info.split_whitespace().next(), Some("hv" | "haven")) =>
             {
@@ -1285,6 +1275,7 @@ mod tests {
     fn search_index_links_to_methods_and_escapes_labels() {
         let docs = Documentation {
         dependencies: Vec::new(),
+        dependency_modules: Vec::new(),
             package: None,
             modules: vec![ModuleDoc {
                 title: "audio/voice".to_string(),

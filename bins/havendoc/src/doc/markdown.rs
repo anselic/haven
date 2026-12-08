@@ -30,25 +30,19 @@ pub(super) fn render_markdown(docs: &Documentation, out_dir: &Path) -> Result<Ve
         }
         // to the module a hosted copy copies: written as a plain link, since
         // as an intra-doc link it would resolve to the copy itself
-        let source = module.reexported_from.as_deref().map(|source| {
-            let up = relative.parent().map_or(0, |parent| parent.components().count());
-            let path = module_markdown_path(docs, source);
-            format!(
-                "[`{source}`]({}{})",
-                "../".repeat(up),
-                path.to_string_lossy().replace('\\', "/")
-            )
-        });
+        // plain text: dependencies get no pages here
+        let source = module.reexported_from.as_deref().map(|source| format!("`{source}`"));
         let page = render_module_markdown(module, source.as_deref());
         let page = rewrite_links(&page, &mut |text| {
             let link = link_url(docs, module, &relative, text);
-            if link.is_none() {
+            if link.is_err() {
                 warnings.insert(format!(
                     "unresolved link `[`{text}`]` in the docs of {}",
                     module.title
                 ));
             }
-            link
+            // a link into a dependency, which has no page here: plain text
+            link.ok().map(Option::unwrap_or_default)
         });
         write_file(&path, page.as_bytes())?;
         pages.push((module.title.clone(), relative));
@@ -62,7 +56,8 @@ pub(super) fn render_markdown(docs: &Documentation, out_dir: &Path) -> Result<Ve
 }
 
 /// Turn each intra-doc link (`` [`Vec`] ``) that `link` gives a URL for into
-/// an ordinary inline link. Everything else is left as written.
+/// an ordinary inline link, or into just its text when the URL is empty (it
+/// resolves, but has no page). Everything else is left as written.
 fn rewrite_links(markdown: &str, link: &mut dyn FnMut(&str) -> Option<String>) -> String {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -88,7 +83,12 @@ fn rewrite_links(markdown: &str, link: &mut dyn FnMut(&str) -> Option<String>) -
                 _ => None,
             };
             if let Some(text) = text {
-                found.push((range, format!("[{text}]({dest_url})")));
+                let replacement = if dest_url.is_empty() {
+                    text.to_string()
+                } else {
+                    format!("[{text}]({dest_url})")
+                };
+                found.push((range, replacement));
             }
         }
     }
@@ -106,8 +106,16 @@ fn rewrite_links(markdown: &str, link: &mut dyn FnMut(&str) -> Option<String>) -
 /// The URL for an intra-doc link written in `module`, from the page at
 /// `current`. An item links to its heading; a method links to its type's,
 /// since method headings are not unique on a page.
-fn link_url(docs: &Documentation, module: &ModuleDoc, current: &Path, text: &str) -> Option<String> {
-    let target = links::resolve(docs, module, text)?;
+///
+/// `Err` when the link names nothing; `Ok(None)` when it names something in a
+/// dependency, which has no page here.
+fn link_url(
+    docs: &Documentation,
+    module: &ModuleDoc,
+    current: &Path,
+    text: &str,
+) -> Result<Option<String>, ()> {
+    let target = links::resolve(docs, module, text).ok_or(())?;
     let (target_module, heading) = match target {
         Target::Module(target_module) => (target_module, None),
         Target::Item {
@@ -123,6 +131,9 @@ fn link_url(docs: &Documentation, module: &ModuleDoc, current: &Path, text: &str
             }),
         ),
     };
+    if links::in_dependency(docs, &target_module.title) {
+        return Ok(None);
+    }
     let path = module_markdown_path(docs, &target_module.title);
     let page = if path == current {
         String::new()
@@ -130,11 +141,11 @@ fn link_url(docs: &Documentation, module: &ModuleDoc, current: &Path, text: &str
         let up = current.parent().map_or(0, |parent| parent.components().count());
         format!("{}{}", "../".repeat(up), path.to_string_lossy().replace('\\', "/"))
     };
-    Some(match heading {
+    Ok(Some(match heading {
         Some(heading) => format!("{page}#{}", heading_slug(&heading)),
         None if page.is_empty() => "#".to_string(),
         None => page,
-    })
+    }))
 }
 
 /// The fragment id common Markdown renderers (GitHub's among them) give a
@@ -190,7 +201,7 @@ fn render_module_markdown(module: &ModuleDoc, source: Option<&str>) -> String {
         } else {
             markdown.push_str(&format!("## `{}`\n\n", item.name));
         }
-        // an intra-doc link, made a real one by `rewrite_links`
+        // an intra-doc link; plain text if it is in a dependency
         if let Some(origin) = &item.origin {
             markdown.push_str(&format!("_From [`{origin}`]._\n\n"));
         }
@@ -240,7 +251,7 @@ fn render_trait_impls_markdown(markdown: &mut String, impls: &[TraitImplDoc]) {
     markdown.push_str("### Trait impls\n\n");
     for imp in impls {
         markdown.push_str(&format!("#### `{}`\n\n", imp.trait_name));
-        // an intra-doc link, made a real one by `rewrite_links`
+        // an intra-doc link; plain text if it is in a dependency
         if let Some(origin) = &imp.origin {
             markdown.push_str(&format!("_From [`{origin}`]._\n\n"));
         }

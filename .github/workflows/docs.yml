@@ -31,8 +31,19 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Generate docs
-        run: cargo run --release --bin havendoc -- stdlib/std -o site --deny-warnings
+      # Each package's docs stand alone: std at the site root, the others in
+      # a folder of their own (/core, /dsp).
+      - name: Build havendoc
+        run: cargo build --release --bin havendoc
+
+      - name: Generate std docs
+        run: target/release/havendoc stdlib/std -o site --deny-warnings
+
+      - name: Generate core docs
+        run: target/release/havendoc stdlib/core -o site/core --deny-warnings
+
+      - name: Generate dsp docs
+        run: target/release/havendoc stdlib/dsp -o site/dsp --deny-warnings
 
       - uses: actions/upload-pages-artifact@v3
         with:

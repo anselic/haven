@@ -234,9 +234,30 @@ fn resolve_unhosted<'a>(
         [] => Some(Target::Module(module)),
         [name, ref rest @ ..] => {
             let (module, item) = find_item(docs, module, name, 0)?;
-            with_member(module, item, rest)
+            with_member(module, item, rest).or_else(|| mirrored_member(docs, module, name, rest))
         }
     }
+}
+
+/// A member a module's extension does not declare itself, found on the
+/// extension at the same path in another package: `total_cmp` on
+/// `std/numeric/f32`'s `f32` is declared by `core/numeric/f32`'s, which
+/// std's pages show merged only when std is the package documented.
+fn mirrored_member<'a>(
+    docs: &'a Documentation,
+    module: &ModuleDoc,
+    name: &str,
+    rest: &[&str],
+) -> Option<Target<'a>> {
+    let (_, path) = module.title.split_once('/')?;
+    docs.modules
+        .iter()
+        .chain(&docs.dependency_modules)
+        .filter(|other| other.title != module.title && other.title.split_once('/').map(|(_, p)| p) == Some(path))
+        .find_map(|other| {
+            let item = other.items.iter().find(|item| item.name == name)?;
+            with_member(other, item, rest)
+        })
 }
 
 /// The module an import path in module `from` names, if this run documents
@@ -266,8 +287,12 @@ pub(super) fn resolve_import<'a>(
     module(docs, &local).or_else(|| module(docs, path))
 }
 
+/// A module by title, from the inputs or their dependencies.
 fn module<'a>(docs: &'a Documentation, title: &str) -> Option<&'a ModuleDoc> {
-    docs.modules.iter().find(|m| m.title == title)
+    docs.modules
+        .iter()
+        .chain(&docs.dependency_modules)
+        .find(|m| m.title == title)
 }
 
 /// Re-exports are followed this many times at most, which also stops a
@@ -324,14 +349,53 @@ fn module_in_scope<'a>(
     from: &ModuleDoc,
     path: &str,
 ) -> Option<&'a ModuleDoc> {
-    resolve_import(docs, &from.title, path).or_else(|| {
-        from.reexports
-            .iter()
-            .chain(&from.imports)
-            .filter(|import| import.symbols.is_none())
-            .find(|import| import.path.rsplit('/').next() == Some(path))
-            .and_then(|import| resolve_import(docs, &from.title, &import.path))
-    })
+    resolve_import(docs, &from.title, path)
+        .or_else(|| {
+            from.reexports
+                .iter()
+                .chain(&from.imports)
+                .filter(|import| import.symbols.is_none())
+                .find(|import| import.path.rsplit('/').next() == Some(path))
+                .and_then(|import| resolve_import(docs, &from.title, &import.path))
+        })
+        .or_else(|| through_reexports(docs, path))
+}
+
+/// A module path that names no module itself but goes through a whole-module
+/// `pub import`: `std/cmp` when `std` has `pub import core/cmp`, which is
+/// `core/cmp`. The longest prefix that is a module is taken, and the next
+/// component looked up among its whole-module re-exports, repeatedly.
+fn through_reexports<'a>(docs: &'a Documentation, path: &str) -> Option<&'a ModuleDoc> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let mut depth = 0;
+    let mut current: Option<&ModuleDoc> = None;
+    let mut at = 0;
+    // the longest prefix that is a module
+    for end in (1..parts.len()).rev() {
+        if let Some(found) = module(docs, &parts[..end].join("/")) {
+            current = Some(found);
+            at = end;
+            break;
+        }
+    }
+    let mut current = current?;
+    while at < parts.len() {
+        if depth >= MAX_REEXPORT_DEPTH {
+            return None;
+        }
+        let name = parts[at];
+        current = module(docs, &format!("{}/{name}", current.title)).or_else(|| {
+            current
+                .reexports
+                .iter()
+                .filter(|reexport| reexport.symbols.is_none())
+                .find(|reexport| reexport.path.rsplit('/').next() == Some(name))
+                .and_then(|reexport| resolve_import(docs, &current.title, &reexport.path))
+        })?;
+        at += 1;
+        depth += 1;
+    }
+    Some(current)
 }
 
 /// The item itself, or one of its methods for `Item::method`.
