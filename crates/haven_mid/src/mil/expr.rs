@@ -814,7 +814,7 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             Value::Reg(dst)
         }
 
-        ExprNode::Call { func, type_args, args }
+        ExprNode::Call { func, type_args, args, .. }
             if matches!(&func.value, ExprNode::Var(name)
                 if Intrinsic::lookup(name).is_some()) => {
             let ExprNode::Var(name) = &func.value else { unreachable!() };

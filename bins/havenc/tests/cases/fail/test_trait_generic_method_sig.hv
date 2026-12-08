@@ -1,0 +1,18 @@
+// Names are matched up to renaming, but the types they appear in must still
+// agree: `*[Gain; 4]` is not `*[Gain; M]`.
+//@ error: signature mismatch on 'Stage::run'
+
+trait Stage {
+    fn run<const N: u64>(stages: *[Self; N]) -> f32
+}
+
+struct Gain { g: f32 }
+
+extend Gain: Stage {
+    fn run<const M: u64>(stages: *[Gain; 4]) -> f32 { return 0.0f32 }
+}
+
+@export
+fn main() -> i32 {
+    return 0
+}

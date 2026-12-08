@@ -1,0 +1,96 @@
+// A trait method may declare generic parameters of its own, beyond the trait's
+// `Self`. Every impl restates them (names may differ), and a call through a
+// bound binds them by turbofish or by inference, exactly like a generic free
+// function. Haven has no vtables, so nothing stops such a method from being
+// part of a trait: each call is monomorphized against the concrete impl.
+
+trait Stage {
+    fn process(*self, x: f32) -> f32
+
+    // a const-generic associated function over an array of `Self`
+    fn run_all<const N: u64>(stages: *[Self; N], x: f32) -> f32
+
+    // a type-generic method with a default body that uses its own parameter
+    fn tag<T>(*self, t: T) -> T { return t }
+
+    // a const-generic method with a default body reading `N` as a value
+    fn scaled<const N: u64>(*self, x: f32) -> f32 {
+        return (*self).process(x) * numerical_cast::<f32>(N)
+    }
+}
+
+struct Gain { g: f32 }
+
+extend Gain: Stage {
+    fn process(*self, x: f32) -> f32 { return x * (*self).g }
+
+    // renamed: `M` here matches the trait's `N`
+    fn run_all<const M: u64>(stages: *[Gain; M], x: f32) -> f32 {
+        let y = x
+        let i: u64 = 0
+        while i < M {
+            y = (*stages)[i].process(y)
+            i += 1
+        }
+        return y
+    }
+}
+
+// a generic impl: the method's own parameters come after the impl's.
+struct Offset<T> { d: f32, extra: T }
+
+extend Offset<T>: Stage {
+    fn process(*self, x: f32) -> f32 { return x + (*self).d }
+
+    fn run_all<const N: u64>(stages: *[Offset<T>; N], x: f32) -> f32 {
+        let y = x
+        let i: u64 = 0
+        while i < N {
+            y = (*stages)[i].process(y)
+            i += 1
+        }
+        return y
+    }
+
+    // overrides the default
+    fn tag<U>(*self, t: U) -> U { return t }
+}
+
+// called through a bound: `N` is the caller's own const parameter, passed on.
+fn cascade<B: Stage, const N: u64>(stages: *[B; N], x: f32) -> f32 {
+    return B::run_all::<N>(stages, x)
+}
+
+// the same, with `N` inferred from the argument instead of written.
+fn cascade_inferred<B: Stage, const N: u64>(stages: *[B; N], x: f32) -> f32 {
+    return B::run_all(stages, x)
+}
+
+// a method's generic named like the caller's own parameter: `T` here is not
+// the trait method's `T`.
+fn tag_through<T: Stage>(s: *T, v: i64) -> i64 {
+    return (*s).tag(v)
+}
+
+fn scaled_through<S: Stage>(s: *S, x: f32) -> f32 {
+    return (*s).scaled::<3>(x)
+}
+
+@export
+fn main() -> i32 {
+    let gains: [Gain; 3] = [Gain { g: 2.0f32 }, Gain { g: 3.0f32 }, Gain { g: 0.5f32 }]
+    println(Gain::run_all::<3>(&gains, 1.0f32))   // 3
+    println(cascade::<Gain, 3>(&gains, 2.0f32))   // 6
+    println(cascade_inferred(&gains, 4.0f32))     // 12
+
+    let offs: [Offset<i32>; 2] = [Offset::<i32> { d: 1.0f32, extra: 0 }, Offset::<i32> { d: 10.0f32, extra: 0 }]
+    println(cascade(&offs, 0.5f32))               // 11.5
+
+    let g = Gain { g: 2.0f32 }
+    println(g.tag::<i32>(7))                      // 7 (default)
+    println(tag_through(&g, 42))                  // 42
+    println(offs[0].tag(true))                    // true (override)
+    println(g.scaled::<4>(1.0f32))                // 8
+    println(scaled_through(&g, 1.0f32))           // 6
+    return 0
+}

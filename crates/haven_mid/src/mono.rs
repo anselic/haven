@@ -775,6 +775,7 @@ impl<'p, 'a> Mono<'p, 'a> {
         args.push(recv);
         args.extend(new_args.iter().cloned());
         Some(ExprNode::Call {
+            type_prefix: 0,
             func: Box::new(Metadata::new(ExprNode::Var(mangled), base.span)),
             type_args: Vec::new(),
             args,
@@ -906,7 +907,7 @@ impl<'p, 'a> Mono<'p, 'a> {
             left.span,
         );
         let call = Metadata::new(
-            ExprNode::Call { func: Box::new(callee), type_args: Vec::new(), args: vec![other] },
+            ExprNode::Call { func: Box::new(callee), type_args: Vec::new(), args: vec![other], type_prefix: 0 },
             span,
         );
         let call = self.rebuild_expr(&call, b);
@@ -922,7 +923,7 @@ impl<'p, 'a> Mono<'p, 'a> {
             return self.rebuild_expr(&named, b);
         }
         let node = match &expr.value {
-            ExprNode::Call { func, type_args, args } => {
+            ExprNode::Call { func, type_args, args, type_prefix } => {
                 let new_args: Vec<Expr<'a>> =
                     args.iter().map(|a| self.rebuild_expr(a, b)).collect();
 
@@ -948,10 +949,20 @@ impl<'p, 'a> Mono<'p, 'a> {
                 // intrinsics like `sizeof::<T>()`). A bare generic call carries an
                 // empty turbofish on the node; the typechecker recovered its args
                 // by inference, so fall back to those.
-                let effective_targs: &[GenericArg<'a>] = if type_args.is_empty() {
-                    self.inferred_type_args.get(&expr.id).map_or(type_args, Vec::as_slice)
+                //
+                // A type-qualified call that wrote only the type's arguments
+                // (`Buf::<i32>::make(x)`) had the method's own inferred too; the
+                // recorded list is then the whole one, so it wins over the
+                // partial turbofish, and the rebuilt call has no prefix left.
+                let inferred = self.inferred_type_args.get(&expr.id);
+                let effective_targs: &[GenericArg<'a>] = match inferred {
+                    Some(full) if type_args.is_empty() || *type_prefix == type_args.len() => full,
+                    _ => type_args,
+                };
+                let type_prefix = if inferred.is_some_and(|_| *type_prefix == type_args.len()) {
+                    0
                 } else {
-                    type_args
+                    *type_prefix
                 };
                 let subst_targs: Vec<GenericArg<'a>> =
                     effective_targs.iter().map(|ga| self.subst_targ(ga, b)).collect();
@@ -968,6 +979,7 @@ impl<'p, 'a> Mono<'p, 'a> {
                         let mangled = self.request(name, concrete, expr.span);
                         let new_func = Metadata::new(ExprNode::Var(mangled), func.span);
                         ExprNode::Call {
+                            type_prefix: 0,
                             func: Box::new(new_func),
                             type_args: Vec::new(),
                             args: new_args,
@@ -976,7 +988,7 @@ impl<'p, 'a> Mono<'p, 'a> {
                         // an intrinsic or an ordinary call: keep the (substituted)
                         // turbofish.
                         let new_func = self.rebuild_expr(func, b);
-                        ExprNode::Call { func: Box::new(new_func), type_args: subst_targs, args: new_args }
+                        ExprNode::Call { func: Box::new(new_func), type_args: subst_targs, args: new_args, type_prefix }
                     }
                 } else if let ExprNode::Path(path) = &func.value {
                     if path.path.segments.len() == 2 && b.types.contains_key(path.path.segments[0]) {
@@ -992,19 +1004,28 @@ impl<'p, 'a> Mono<'p, 'a> {
                         // an associated fn on a *generic* impl is itself a template
                         // (its instance carries the impl's bound params); a concrete
                         // impl's is already a final symbol.
+                        //
+                        // A trait method with generics of its own takes them
+                        // after the impl's, from the call's (substituted, or
+                        // typechecker-inferred) turbofish.
                         let name = if self.templates.contains_key(m.name) {
-                            let cargs: Vec<ConcreteArg<'a>> = m.generics.iter().map(|g| match g {
+                            let mut cargs: Vec<ConcreteArg<'a>> = m.generics.iter().map(|g| match g {
                                 GenericParam::Type { name, .. } => ConcreteArg::Type(
                                     self.subst_ty(u.types.get(name)
                                         .expect("impl param bound by unification"), &Bindings::empty())),
                                 GenericParam::Const(name, _) => ConcreteArg::Const(
                                     u.consts.get(name).expect("impl const bound").expect_lit()),
                             }).collect();
+                            cargs.extend(subst_targs.iter().map(|ga| match ga {
+                                GenericArg::Type(t) => ConcreteArg::Type(t.clone()),
+                                GenericArg::Const(cv) => ConcreteArg::Const(cv.expect_lit()),
+                            }));
                             self.request(m.name, cargs, expr.span)
                         } else {
                             m.name
                         };
                         ExprNode::Call {
+                            type_prefix: 0,
                             func: Box::new(Metadata::new(ExprNode::Var(name), func.span)),
                             type_args: Vec::new(),
                             args: new_args,
@@ -1026,6 +1047,7 @@ impl<'p, 'a> Mono<'p, 'a> {
                         let new_func = Metadata::new(
                             ExprNode::Path(new_path), func.span);
                         ExprNode::Call {
+                            type_prefix: 0,
                             func: Box::new(new_func),
                             type_args: Vec::new(),
                             args: new_args,
@@ -1034,11 +1056,11 @@ impl<'p, 'a> Mono<'p, 'a> {
                         // a non-generic enum-variant constructor: its turbofish is
                         // always empty (Phase 1/2 behavior, unchanged).
                         let new_func = self.rebuild_expr(func, b);
-                        ExprNode::Call { func: Box::new(new_func), type_args: subst_targs, args: new_args }
+                        ExprNode::Call { func: Box::new(new_func), type_args: subst_targs, args: new_args, type_prefix }
                     }
                 } else {
                     let new_func = self.rebuild_expr(func, b);
-                    ExprNode::Call { func: Box::new(new_func), type_args: subst_targs, args: new_args }
+                    ExprNode::Call { func: Box::new(new_func), type_args: subst_targs, args: new_args, type_prefix }
                 }
             }
             // a generic fn taken by value: mint its instance (the turbofish fully

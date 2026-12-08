@@ -1,0 +1,15 @@
+// Only the type's arguments may stand alone. Writing some but not all of
+// the method's own is still an arity error, as for any generic call.
+//@ error: expects 3 generic arguments
+
+struct Bank<T> { tag: T }
+
+extend Bank<T> {
+    fn two<U, V>(u: U, v: V) -> V { return v }
+}
+
+@export
+fn main() -> i32 {
+    println(Bank::<bool>::two::<i32>(1, 2))
+    return 0
+}

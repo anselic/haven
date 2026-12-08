@@ -1,0 +1,18 @@
+// A trait method's generic parameter must keep its kind in every impl: a
+// `const N` in the trait can't be met by a type parameter.
+//@ error: declares generic parameter 1 ('N') as a type parameter
+
+trait Stage {
+    fn run<const N: u64>(x: f32) -> f32
+}
+
+struct Gain { g: f32 }
+
+extend Gain: Stage {
+    fn run<N>(x: f32) -> f32 { return x }
+}
+
+@export
+fn main() -> i32 {
+    return 0
+}

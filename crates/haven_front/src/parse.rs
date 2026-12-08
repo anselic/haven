@@ -741,10 +741,12 @@ impl<'a> Parser<'a> {
 
     /// `fn name(receiver?, params...) [-> Ret] [effects]`, then a default body
     /// or nothing (optionally `;`) for a required method. A trait method takes
-    /// no attributes, `pub` or generics of its own.
+    /// no attributes or `pub`, but may bind generics of its own
+    /// (`fn m<const N: u64>(...)`), which every impl must restate.
     fn trait_method(&mut self) -> PResult<TraitMethod<'a>> {
         self.pos += 1;
         let name = self.expect_var("a method name")?;
+        let generics = self.generics()?;
         let (receiver, params) = self.params()?;
         let return_type = self.return_type()?;
         let effect_clause = self.effect_clause()?;
@@ -754,7 +756,7 @@ impl<'a> Parser<'a> {
             self.item_end();
             None
         };
-        Ok(TraitMethod { receiver, name, params, return_type, effect_clause, body })
+        Ok(TraitMethod { receiver, name, generics, params, return_type, effect_clause, body })
     }
 
     /// `extend Type [: Trait] [where ...] { type Item = T; methods }`. The
@@ -1266,6 +1268,7 @@ impl<'a> Parser<'a> {
             Box::new(Metadata::new(StmtNode::Break, span)),
         );
         let next_call = Metadata::new(ExprNode::Call {
+            type_prefix: 0,
             func: Box::new(Metadata::new(
                 ExprNode::Access {
                     base: Box::new(Metadata::new(ExprNode::Var(FOR_ITER), iter_span)),
@@ -1283,6 +1286,7 @@ impl<'a> Parser<'a> {
             body: Box::new(match_stmt),
         }, span);
         let into_iter = Metadata::new(ExprNode::Call {
+            type_prefix: 0,
             func: Box::new(Metadata::new(
                 ExprNode::Access { base: Box::new(iter), field: "into_iter" }, iter_span)),
             type_args: Vec::new(),
@@ -1504,7 +1508,7 @@ impl<'a> Parser<'a> {
                     let type_args = self.turbofish()?;
                     if self.at(&Token::LParen) {
                         let args = self.call_args()?;
-                        ExprNode::Call { func: Box::new(e), type_args, args }
+                        ExprNode::Call { func: Box::new(e), type_args, args, type_prefix: 0 }
                     } else {
                         // a generic function by value (a function pointer):
                         // `entry_init::<Gain>` with no call following.
@@ -1518,7 +1522,7 @@ impl<'a> Parser<'a> {
                 }
                 (Some(Token::LParen), _) => {
                     let args = self.call_args()?;
-                    ExprNode::Call { func: Box::new(e), type_args: Vec::new(), args }
+                    ExprNode::Call { func: Box::new(e), type_args: Vec::new(), args, type_prefix: 0 }
                 }
                 (Some(Token::LBracket), _) => {
                     self.pos += 1;
@@ -1671,6 +1675,7 @@ impl<'a> Parser<'a> {
         if self.at(&Token::ColonColon) && self.peek_at(1) == Some(&Token::BinaryOp(BinaryOp::Lt)) {
             let after_path = self.pos;
             let mut type_args = self.turbofish()?;
+            let type_prefix = type_args.len();
             if allow_struct && self.at(&Token::LBrace) {
                 let fields = self.struct_body()?;
                 return Ok(Metadata::new(
@@ -1694,7 +1699,7 @@ impl<'a> Parser<'a> {
                 let args = self.call_args()?;
                 let span = self.span_from(start);
                 let func = Box::new(Metadata::new(ExprNode::Path(NameRef::new(path)), span));
-                let call = Metadata::new(ExprNode::Call { func, type_args, args }, span);
+                let call = Metadata::new(ExprNode::Call { func, type_args, args, type_prefix }, span);
                 return self.postfix(start, call);
             }
             // a call or function pointer with a turbofish: the postfix's job.
@@ -1744,12 +1749,14 @@ fn expand_fstring<'a>(raw: &'a str, span: Span) -> Result<ExprNode<'a>, String> 
         Metadata::new(ExprNode::Path(NameRef::new(Path { segments })), span)
     };
     let call = |func: Expr<'a>, args: Vec<Expr<'a>>| ExprNode::Call {
+        type_prefix: 0,
         func: Box::new(func),
         type_args: Vec::new(),
         args,
     };
     // a method call `recv.name(arg)`.
     let method = |recv: Expr<'a>, name: &'a str, args: Vec<Expr<'a>>| ExprNode::Call {
+        type_prefix: 0,
         func: Box::new(Metadata::new(ExprNode::Access { base: Box::new(recv), field: name }, span)),
         type_args: Vec::new(),
         args,

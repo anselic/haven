@@ -781,6 +781,11 @@ pub enum ExprNode<'a> {
         /// calls.
         type_args: Vec<GenericArg<'a>>,
         args: Vec<Expr<'a>>,
+        /// How many leading `type_args` were written on the *type* of a
+        /// type-qualified call, `Buf::<i32>::make::<U>()` (here 1). They bind
+        /// the `extend` block's parameters; the method's own may then be
+        /// written after them or left to inference. 0 for every other call.
+        type_prefix: usize,
     },
     /// A reference to a generic function *as a value* (a function pointer),
     /// carrying its turbofish but no call: `entry_init::<Gain>`. The turbofish
@@ -842,7 +847,7 @@ impl<'a> Display for ExprNode<'a> {
             ExprNode::Index { slice, index } => write!(f, "{}[{}]", slice.value, index.value),
             ExprNode::Unary { op, operand } => write!(f, "({}{})", op, operand.value),
             ExprNode::Binary { op, left, right } => write!(f, "({} {} {})", left.value, op, right.value),
-            ExprNode::Call { func, type_args, args } => {
+            ExprNode::Call { func, type_args, args, .. } => {
                 let turbofish = if type_args.is_empty() {
                     String::new()
                 } else {
@@ -1513,6 +1518,9 @@ pub type Method<'a> = Metadata<MethodNode<'a>>;
 pub struct TraitMethod<'a> {
     pub receiver: Receiver,
     pub name: &'a str,
+    /// The method's own generic parameters, beyond the trait's `Self`. Every
+    /// impl must declare matching ones (compared up to renaming).
+    pub generics: Vec<GenericParam<'a>>,
     pub params: Vec<(&'a str, Type<'a>)>,
     pub return_type: Type<'a>,
     /// The bound every impl of this method is held to. An impl may narrow it

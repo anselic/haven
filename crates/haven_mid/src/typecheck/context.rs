@@ -65,6 +65,10 @@ pub struct MethodCall<'a> {
 #[derive(Clone, Debug)]
 pub struct TraitMethodSig<'a> {
     pub receiver: Receiver,
+    /// The method's own generic parameters (`fn m<const N: u64>`), which an
+    /// impl must restate up to renaming and a bounded call binds by turbofish
+    /// or inference. Empty for an ordinary trait method.
+    pub generics: Vec<GenericParam<'a>>,
     pub params: Vec<Type<'a>>,
     pub return_type: Type<'a>,
     /// The bound an impl's own clause may narrow but not widen.

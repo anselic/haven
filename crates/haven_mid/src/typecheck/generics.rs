@@ -313,11 +313,18 @@ pub(crate) fn check_bounds<'a>(
 /// type is expected (`hint`), from that type too; when that happens the
 /// recovered args are returned as `Some(..)` so the caller can stash them for
 /// mono, which otherwise sees a bare call with nothing to instantiate.
+///
+/// `type_prefix` is how many of `type_args` were written on the type of a
+/// type-qualified call (`Buf::<i32>::make(x)`). When those are all there is,
+/// they bind the leading parameters and the method's own are inferred, the
+/// same as if the whole turbofish had been left out.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_generic_call<'a>(
     cx: &mut Context<'a>,
     name: &'a str,
     sig: &GenericFnSig<'a>,
     type_args: &[GenericArg<'a>],
+    type_prefix: usize,
     args: &[Expr<'a>],
     span: &Span,
     hint: Option<&Type<'a>>,
@@ -335,7 +342,17 @@ pub(crate) fn check_generic_call<'a>(
     // Partial turbofish (some but not all args) stays an arity error: inference
     // is all-or-nothing, either every param is written or every param is inferred.
     let (type_bindings, const_bindings, inferred) = if type_args.is_empty() {
-        let (mut tb, cb) = infer_type_args(cx, name, sig, args, hint, span)?;
+        let (mut tb, cb) = infer_type_args(cx, name, sig, args, hint, span, Unified::default())?;
+        let materialized = materialize_targs(cx, name, &sig.generics, &mut tb, &cb, TargSite::Call, span)?;
+        (tb, cb, Some(materialized))
+    } else if type_prefix > 0 && type_args.len() == type_prefix
+        && type_prefix < sig.generics.len()
+    {
+        // the type's arguments are written, the method's own are not: bind
+        // the former, then infer the latter from the arguments as usual.
+        let (types, consts) = bind_turbofish(cx, name, &sig.generics[..type_prefix], type_args, span)?;
+        let seed = Unified { types, consts };
+        let (mut tb, cb) = infer_type_args(cx, name, sig, args, hint, span, seed)?;
         let materialized = materialize_targs(cx, name, &sig.generics, &mut tb, &cb, TargSite::Call, span)?;
         (tb, cb, Some(materialized))
     } else if type_args.len() == sig.generics.len() {
@@ -378,10 +395,12 @@ fn infer_type_args<'a>(
     args: &[Expr<'a>],
     hint: Option<&Type<'a>>,
     span: &Span,
+    seed: Unified<'a>,
 ) -> Result<GenericSubst<'a>, Error> {
     // the free names unify may bind are exactly the callee's own generics.
+    // `seed` holds any already bound by a partial (type-qualified) turbofish.
     let params = param_names(&sig.generics);
-    let mut u = Unified::default();
+    let mut u = seed;
     if let Some(hint) = hint {
         unify_hint(&sig.return_type, hint, &params, &mut u);
     }

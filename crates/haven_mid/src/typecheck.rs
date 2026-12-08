@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use haven_common::ast::*;
 use haven_common::defs::{DefId, Defs, TyHead};
 use haven_common::layout::{self, TypeInfo, TypeTable, EnumRepr};
@@ -14,7 +14,7 @@ mod vars;
 // Public surface re-exported for the rest of the crate (mil.rs) and the driver.
 pub use context::{Context, EnumDef, GenericFnSig, MethodCall, RecvAdjust, TraitDef, TraitMethodSig, ENUM_TAG_FIELD, ENUM_PAYLOAD_FIELD};
 
-use generics::{check_const_scope, check_type_resolves, subst_self_assoc};
+use generics::{check_const_scope, check_type_resolves, subst_self_assoc, subst_param_type};
 use enums::{enum_variant, enum_repr, enum_agg_deps_ready, payload_blob_type};
 use infer::{check_stmt, check_expr, always_returns};
 
@@ -789,7 +789,7 @@ pub fn typecheck_program<'a>(
                     .map(|(_, t)| t.clone()).collect();
                 let return_type = m.return_type.clone();
                 let effect_clause = m.effect_clause.as_ref().map(|c| c.value.clone());
-                ms.insert(m.name, TraitMethodSig { receiver: m.receiver, params, return_type, effect_clause });
+                ms.insert(m.name, TraitMethodSig { receiver: m.receiver, generics: m.generics.clone(), params, return_type, effect_clause });
             }
             if dup { continue; }
             cx.traits.insert(*def, TraitDef { methods: ms, assoc_types: assoc_types.clone() });
@@ -863,6 +863,59 @@ fn toplevel_def(node: &TopLevelNode) -> Option<DefId> {
         TopLevelNode::Alias { .. } => None,
         TopLevelNode::Extend { .. } => None,
     }
+}
+
+/// Whether an impl method's own generic parameters match the ones its trait
+/// method declares, up to renaming: the same count, the same kind at each
+/// position, equal const types, and the same set of bounds. `Err` holds what
+/// differs, phrased to follow the implementing type's name.
+fn match_method_generics<'a>(
+    cx: &Context<'a>,
+    want: &[GenericParam<'a>],
+    got: &[GenericParam<'a>],
+) -> Result<(), String> {
+    if want.len() != got.len() {
+        return Err(format!("declares {} generic parameter{}, the trait {}",
+            got.len(), if got.len() == 1 { "" } else { "s" }, want.len()));
+    }
+    for (i, (w, g)) in want.iter().zip(got).enumerate() {
+        match (w, g) {
+            (GenericParam::Type { bounds: wb, .. }, GenericParam::Type { name, bounds: gb }) => {
+                let ws: HashSet<DefId> = wb.iter().map(|b| b.def).collect();
+                let gs: HashSet<DefId> = gb.iter().map(|b| b.def).collect();
+                if ws != gs {
+                    return Err(format!("bounds '{}' differently", name));
+                }
+            }
+            (GenericParam::Const(_, wt), GenericParam::Const(name, gt)) => {
+                if wt != gt {
+                    return Err(format!("gives const parameter '{}' type `{}`, the trait `{}`",
+                        name, cx.show(gt), cx.show(wt)));
+                }
+            }
+            (_, g) => {
+                let (name, kind) = match g {
+                    GenericParam::Type { name, .. } => (*name, "a type"),
+                    GenericParam::Const(name, _) => (*name, "a const"),
+                };
+                return Err(format!("declares generic parameter {} ('{}') as {} parameter",
+                    i + 1, name, kind));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A generic parameter list as written, `<T: Bound, const N: u64>`.
+fn show_generics<'a>(cx: &Context<'a>, generics: &[GenericParam<'a>]) -> String {
+    if generics.is_empty() { return "no generic parameters".into(); }
+    let parts: Vec<String> = generics.iter().map(|g| match g {
+        GenericParam::Type { name, bounds } if bounds.is_empty() => name.to_string(),
+        GenericParam::Type { name, bounds } => format!("{}: {}", name,
+            bounds.iter().map(|b| cx.name_of(b.def)).collect::<Vec<_>>().join(" + ")),
+        GenericParam::Const(name, ty) => format!("const {}: {}", name, cx.show(ty)),
+    }).collect();
+    format!("<{}>", parts.join(", "))
 }
 
 /// Verify that `imp.target` implements every method of `imp.trait_` with a
@@ -941,23 +994,66 @@ fn check_impl_conformance<'a>(
         // compared symbolically - in terms of the impl's own parameters, which
         // is also how `self_ty` is spelled - so `extend Vec<T>: Delete` is
         // checked once for all `T` rather than per instance.
+        //
+        // A method with generics of its own is a generic function even on a
+        // concrete impl, so `generic_fns` is consulted first either way. Its
+        // parameter list is the impl's, then the method's own; only the tail is
+        // the method's to match against the trait's.
         let member = cx.members.get(&(imp.head, *mname));
         let found = match member {
-            Some(m) if m.generics.is_empty() => match cx.lookup(m.name) {
-                Some((_, Type::Function { params, return_type })) =>
-                    Some((params.clone(), (**return_type).clone())),
-                _ => None,
+            Some(m) => match cx.generic_fns.get(m.name) {
+                Some(sig) => {
+                    let own = sig.generics.get(m.generics.len()..)
+                        .map(<[_]>::to_vec).unwrap_or_default();
+                    Some((own, sig.params.clone(), sig.return_type.clone()))
+                }
+                None => match cx.lookup(m.name) {
+                    Some((_, Type::Function { params, return_type })) =>
+                        Some((Vec::new(), params.clone(), (**return_type).clone())),
+                    _ => None,
+                },
             },
-            Some(m) => cx.generic_fns.get(m.name)
-                .map(|sig| (sig.params.clone(), sig.return_type.clone())),
             None => None,
         };
-        let Some((params, return_type)) = found else {
+        let Some((own_generics, params, return_type)) = found else {
             errors.push(Error::new(imp.span,
                 format!("type '{}' does not implement trait '{}'", target, trait_))
                 .with_label(imp.span, format!("missing method '{}'", mname)));
             continue;
         };
+        // the method's own generics must agree with the trait's: same number,
+        // same kinds in the same order, same const types and the same bounds.
+        // Names may differ - the trait's are renamed to the impl's below.
+        if let Err(why) = match_method_generics(cx, &sig.generics, &own_generics) {
+            errors.push(Error::new(imp.span,
+                format!("generic parameters of '{}::{}' do not match the trait", trait_, mname))
+                .with_label(imp.span, format!("'{}' {}", target, why))
+                .with_note(format!("the trait declares `{}`", show_generics(cx, &sig.generics))));
+            continue;
+        }
+        // rename the trait's method generics to the impl's before `Self` goes
+        // in. That direction can't capture: the impl's own names are already
+        // forbidden from shadowing the impl block's parameters, which are the
+        // only other parameters `self_ty` can mention.
+        let mut rn_types: HashMap<&'a str, Type<'a>> = HashMap::new();
+        let mut rn_consts: HashMap<&'a str, ConstVal<'a>> = HashMap::new();
+        for (t, i) in sig.generics.iter().zip(&own_generics) {
+            match (t, i) {
+                (GenericParam::Type { name: tn, .. }, GenericParam::Type { name: inm, .. }) => {
+                    rn_types.insert(*tn, Type::Param(inm));
+                }
+                (GenericParam::Const(tn, _), GenericParam::Const(inm, _)) => {
+                    rn_consts.insert(*tn, ConstVal::Param(inm));
+                }
+                _ => unreachable!("kinds matched above"),
+            }
+        }
+        let rename = |cx: &Context<'a>, ty: &Type<'a>| if rn_types.is_empty() && rn_consts.is_empty() {
+            ty.clone()
+        } else {
+            subst_param_type(cx, &rn_types, &rn_consts, ty)
+        };
+
         // expected parameter list: the receiver's `self` type (if any) followed
         // by the declared params, with `Self` substituted to the concrete type.
         let mut expected: Vec<Type<'a>> = Vec::new();
@@ -966,8 +1062,8 @@ fn check_impl_conformance<'a>(
             Receiver::Value => expected.push(self_ty.clone()),
             Receiver::Pointer => expected.push(Type::Pointer(Box::new(self_ty.clone()))),
         }
-        for p in &sig.params { expected.push(subst_self_assoc(p, &self_ty, &assoc)); }
-        let expected_ret = subst_self_assoc(&sig.return_type, &self_ty, &assoc);
+        for p in &sig.params { expected.push(subst_self_assoc(&rename(cx, p), &self_ty, &assoc)); }
+        let expected_ret = subst_self_assoc(&rename(cx, &sig.return_type), &self_ty, &assoc);
 
         if params.len() != expected.len()
             || params.iter().zip(&expected).any(|(a, b)| a != b)

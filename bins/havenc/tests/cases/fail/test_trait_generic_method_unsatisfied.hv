@@ -1,0 +1,28 @@
+// A trait method's own bound is checked at a call through the trait's bound,
+// whether the argument is inferred or written.
+//@ error: does not implement trait `Show`
+
+trait Show {
+    fn show(*self) -> i32
+}
+
+trait Stage {
+    fn tag<T: Show>(*self, t: *T) -> i32
+}
+
+struct Gain { g: f32 }
+
+extend Gain: Stage {
+    fn tag<U: Show>(*self, t: *U) -> i32 { return (*t).show() }
+}
+
+fn call<S: Stage>(s: *S) -> i32 {
+    let x: i32 = 1
+    return (*s).tag(&x)
+}
+
+@export
+fn main() -> i32 {
+    let g = Gain { g: 1.0f32 }
+    return call(&g)
+}

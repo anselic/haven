@@ -1,0 +1,50 @@
+// A trait default with generics of its own is copied into every impl that
+// doesn't override it. When the impl's target already binds the same name -
+// the default's `const N` landing in `extend Bank<T, N>` - the copy's own
+// parameter is renamed, so the two `N`s stay distinct.
+
+trait Sum {
+    fn get(*self) -> i64
+
+    // `N` here is the method's own: how many copies to add up.
+    fn sum_of<const N: u64>(items: *[Self; N]) -> i64 {
+        let total: i64 = 0
+        let i: u64 = 0u64
+        while i < N {
+            total += (*items)[i].get()
+            i += 1u64
+        }
+        return total
+    }
+}
+
+// `N` here is the impl's: the bank's own size.
+struct Bank<T, const N: u64> { xs: [i64; N], tag: T }
+
+extend Bank<T, N>: Sum {
+    fn get(*self) -> i64 {
+        let s: i64 = 0
+        let i: u64 = 0u64
+        while i < N {
+            s += (*self).xs[i]
+            i += 1u64
+        }
+        return s
+    }
+}
+
+// through a bound, with the method's `N` inferred from the argument
+fn total_through<S: Sum, const K: u64>(xs: *[S; K]) -> i64 {
+    return S::sum_of(xs)
+}
+
+@export
+fn main() -> i32 {
+    // banks of 3, two of them: inner N = 3, the method's N = 2.
+    let a = Bank::<bool, 3> { xs: [1, 2, 3], tag: true }
+    let b = Bank::<bool, 3> { xs: [10, 20, 30], tag: false }
+    let banks: [Bank<bool, 3>; 2] = [a, b]
+    println(Bank::<bool, 3>::sum_of::<2>(&banks))   // 66
+    println(total_through(&banks))                 // 66, N inferred through a bound
+    return 0
+}

@@ -1,0 +1,186 @@
+//! dsp/wavefront: a faster way to run several `Biquad`s one after another.
+//!
+//! When a `Cascade` of `Biquad`s processes a block, this file does the work.
+//! The result should be exactly the same as running each sample through
+//! every `Biquad` in turn, only several times faster (about 4x for 8 biquads).
+//! It handles biquads only, so other filter types run the plain way.
+//!
+//! Many `Biquad`s in a row are everywhere in audio, e.g. a parametric EQ is
+//! one biquad per band, a crossover is a few per band, and any filter steeper
+//! than 12 dB/octave is built from them. So this is why we have some special
+//! handling for them, it is somewhat worth making this one case fast.
+//!
+//! The default way is slow because each sample has to go through biquad 1, then
+//! biquad 2, and so on, and each one waits for the one before it to finish, so
+//! most of the CPU sits idle, waiting.
+//!
+//! So it is faster if we treat it like an assembly line: while biquad 2 works
+//! on sample 1, biquad 1 already starts on sample 2. Every biquad stays busy,
+//! each on a different sample, and they all do the same math, so the CPU can
+//! run them side by side as one SIMD operation (one vector lane per biquad).
+//!
+//! When to use: you don't have to call this yourself. You can build the chain
+//! with `cascade([...])` and process blocks with `process_block` or `process_into`:
+//!
+//!     let eq = cascade([low_shelf, mid_peak, high_shelf])
+//!     eq.process_block(&block)
+//!
+//! Processing one sample at a time with `process` can't use it, the cascade
+//! assembly line needs a block of samples to work on.
+//!
+//! The output should be identical to the default one sample at a time loop,
+//! there should be no added latency, and the filter state will carries over
+//! from one block to the next.
+//!
+//! ---
+//!
+//! For maintainers: `Cascade::process_block` reaches `biquad_series` through
+//! `Mono::process_series`, which `Biquad` overrides. At step `t`, lane `k`
+//! processes sample `t - k`, using what lane `k - 1` produced at step `t - 1`.
+//! At the start of each block, the first `N - 1` steps fill the line, and the
+//! last `N - 1` empty it.
+//! Those steps update only the lanes that have a sample of this block (masked),
+//! so every biquad sees exactly this block's samples, in order. The vector
+//! width `W` is the stage count `N` rounded up to a power of two, because x86
+//! runs 12- or 24-lane vectors several times slower than 16 or 32 lanes.
+//! The extra lanes hold zeros and are never read.
+
+import std/simd { simd_splat, select }
+import filters { Biquad }
+
+/// Stages packed one per lane, `W` lanes.
+struct Lanes<const W: u64> {
+    b0: simd<f32, W>, b1: simd<f32, W>, b2: simd<f32, W>,
+    a1: simd<f32, W>, a2: simd<f32, W>,
+    s1: simd<f32, W>, s2: simd<f32, W>,
+}
+
+/// Pack `N <= W` stages into lanes `0 .. N`; the rest stay zero.
+fn pack<const N: u64, const W: u64>(stages: *[Biquad; N]) -> Lanes<W> without Alloc {
+    let zero = simd_splat::<f32, W>(0.0)
+    let p = Lanes::<W> { b0: zero, b1: zero, b2: zero, a1: zero, a2: zero, s1: zero, s2: zero }
+    let k = 0u64
+    while k < N {
+        let s = (*stages)[k]
+        p.b0[k] = s.b0
+        p.b1[k] = s.b1
+        p.b2[k] = s.b2
+        p.a1[k] = s.a1
+        p.a2[k] = s.a2
+        p.s1[k] = s.s1
+        p.s2[k] = s.s2
+        k += 1u64
+    }
+    return p
+}
+
+extend Lanes<W> {
+    /// Write the running state of lanes `0 .. N` back to `stages`.
+    fn unpack<const N: u64>(*self, stages: *[Biquad; N]) without Alloc {
+        let k = 0u64
+        while k < N {
+            (*stages)[k].s1 = self.s1[k]
+            (*stages)[k].s2 = self.s2[k]
+            k += 1u64
+        }
+    }
+
+    /// One step with every lane active: `Biquad::process` on each lane.
+    fn step(*self, x: simd<f32, W>) -> simd<f32, W> with [] {
+        let y = self.b0 * x + self.s1
+        self.s1 = self.b1 * x - self.a1 * y + self.s2
+        self.s2 = self.b2 * x - self.a2 * y
+        return y
+    }
+
+    /// One step where only lanes `lo ..= hi` advance their state. The others
+    /// have no sample of this block at this step.
+    fn step_masked(*self, x: simd<f32, W>, lane: simd<f32, W>, lo: u64, hi: u64) -> simd<f32, W> with [] {
+        let y = self.b0 * x + self.s1
+        let s1 = self.b1 * x - self.a1 * y + self.s2
+        let s2 = self.b2 * x - self.a2 * y
+        let after_lo = lane >= simd_splat::<f32, W>(numerical_cast::<f32>(lo))
+        let before_hi = lane <= simd_splat::<f32, W>(numerical_cast::<f32>(hi))
+        self.s1 = select(after_lo, select(before_hi, s1, self.s1), self.s1)
+        self.s2 = select(after_lo, select(before_hi, s2, self.s2), self.s2)
+        return y
+    }
+}
+
+/// Each stage's input for the next step: the new sample into lane 0, and every
+/// lane's output into the lane after it. `W` is a constant here, so the loop
+/// unrolls into one shuffle.
+fn shift_in<const W: u64>(x: f32, y: simd<f32, W>) -> simd<f32, W> with [] {
+    let v = y
+    v[0] = x
+    let k = 1u64
+    while k < W {
+        v[k] = y[k - 1u64]
+        k += 1u64
+    }
+    return v
+}
+
+/// `stages` in series over `block`, in place: what `Cascade<Biquad, N>`'s
+/// `process_block` does. Bit-identical to sending each sample through
+/// `stages[0].process`, then `stages[1].process`, and so on.
+///
+/// Picks the vector width `W`: `N` rounded up to a power of two. Every branch
+/// is instantiated, but `N` is a constant, so all but one fold away.
+pub fn biquad_series<const N: u64>(stages: *[Biquad; N], block: *[f32]) without Alloc {
+    if N <= 1u64 { run::<N, 1>(stages, block) }
+    else if N <= 2u64 { run::<N, 2>(stages, block) }
+    else if N <= 4u64 { run::<N, 4>(stages, block) }
+    else if N <= 8u64 { run::<N, 8>(stages, block) }
+    else if N <= 16u64 { run::<N, 16>(stages, block) }
+    else if N <= 32u64 { run::<N, 32>(stages, block) }
+    else if N <= 64u64 { run::<N, 64>(stages, block) }
+    else { run::<N, N>(stages, block) }
+}
+
+/// The wavefront over `N` stages in `W >= N` lanes.
+fn run<const N: u64, const W: u64>(stages: *[Biquad; N], block: *[f32]) without Alloc {
+    let n = slice_len::<f32>(block)
+    // `N > W` only in the branches `biquad_series` never takes.
+    if n == 0u64 || N == 0u64 || N > W { return }
+    let xs: [f32] = *block
+    let p = pack::<N, W>(stages)
+    let lane = simd_splat::<f32, W>(0.0)
+    let k = 0u64
+    while k < W {
+        lane[k] = numerical_cast::<f32>(k)
+        k += 1u64
+    }
+
+    // The last stage finishes sample `t - fill` at step `t`.
+    let fill = N - 1u64
+    let y = simd_splat::<f32, W>(0.0)
+
+    // Fill: at step t, stages 0 ..= t have a sample (and none past `n - 1`).
+    let t = 0u64
+    while t < fill {
+        let x = 0.0f32
+        let lo = 0u64
+        if t < n { x = xs[t] } else { lo = t - n + 1u64 }
+        y = p.step_masked(shift_in::<W>(x, y), lane, lo, t)
+        t += 1u64
+    }
+
+    // Steady state: every stage busy. Reads xs[t] before writing
+    // xs[t - fill], so in place is safe. `fill` is a constant, so the output
+    // is one extract from a fixed lane.
+    while t < n {
+        y = p.step(shift_in::<W>(xs[t], y))
+        xs[t - fill] = y[fill]
+        t += 1u64
+    }
+
+    // Drain: no new samples; stages t - n + 1 ..= fill still have one.
+    while t < n + fill {
+        y = p.step_masked(shift_in::<W>(0.0, y), lane, t - n + 1u64, fill)
+        xs[t - fill] = y[fill]
+        t += 1u64
+    }
+
+    p.unpack::<N>(stages)
+}

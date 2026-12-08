@@ -1,0 +1,15 @@
+// The type's arguments are bound first, so an argument that disagrees with
+// them is reported rather than overriding them.
+//@ error: mismatch
+
+struct Bank<T> { tag: T }
+
+extend Bank<T> {
+    fn pair<U>(t: T, u: U) -> U { return u }
+}
+
+@export
+fn main() -> i32 {
+    println(Bank::<bool>::pair(1, 7))
+    return 0
+}

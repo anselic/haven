@@ -933,6 +933,7 @@ impl<'a, 'c> Checker<'a, 'c> {
             return_type: Box::new(Type::Void),
         }, span);
         let call = self.expr(ExprNode::Call {
+            type_prefix: 0,
             func: Box::new(func), type_args: Vec::new(), args: vec![addr],
         }, Type::Void, span);
         Metadata::new(StmtNode::Expr(call), span)
@@ -941,7 +942,7 @@ impl<'a, 'c> Checker<'a, 'c> {
     /// The element type of a `drop_in_place::<T>(ptr, count)` call, or `None` if
     /// `expr` is some other call.
     fn drop_in_place_target(&self, expr: &Expr<'a>) -> Option<Type<'a>> {
-        let ExprNode::Call { func, type_args, args } = &expr.value else { return None };
+        let ExprNode::Call { func, type_args, args, .. } = &expr.value else { return None };
         let ExprNode::Var(name) = &func.value else { return None };
         if Intrinsic::lookup(name) != Some(Intrinsic::DropInPlace) { return None }
         // arity and kinds were settled by typechecking; a malformed call never

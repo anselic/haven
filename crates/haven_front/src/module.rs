@@ -897,7 +897,7 @@ fn self_subst_expr<'a>(e: &mut Expr<'a>, target: &Type<'a>, head: Option<&Path<'
             self_subst_head(&mut name.path, head);
             self_subst_args(type_args, target, assoc);
         }
-        ExprNode::Call { func, type_args, args } => {
+        ExprNode::Call { func, type_args, args, .. } => {
             self_subst_expr(func, target, head, assoc);
             self_subst_args(type_args, target, assoc);
             for a in args { self_subst_expr(a, target, head, assoc); }
@@ -964,6 +964,149 @@ fn self_subst_stmt<'a>(s: &mut Stmt<'a>, target: &Type<'a>, head: Option<&Path<'
         }
         StmtNode::Return(Some(e)) => self_subst_expr(e, target, head, assoc),
         StmtNode::Return(None) | StmtNode::Continue | StmtNode::Break => {}
+    }
+}
+
+/// Every single-segment name a type mentions, as a type or as a const: the
+/// superset of the parameters an `extend` target can bind. Used to decide
+/// whether a trait default's own generics would collide with the impl's.
+fn type_idents<'a>(ty: &Type<'a>, out: &mut HashSet<&'a str>) {
+    let cv = |c: &ConstVal<'a>, out: &mut HashSet<&'a str>| {
+        if let ConstVal::Param(n) = c { out.insert(*n); }
+    };
+    match ty {
+        Type::Path { path, args, .. } => {
+            if let Some(n) = path.as_single() { out.insert(n); }
+            for a in args {
+                match a {
+                    GenericArg::Type(t) => type_idents(t, out),
+                    GenericArg::Const(c) => cv(c, out),
+                }
+            }
+        }
+        Type::Param(n) => { out.insert(*n); }
+        Type::Pointer(inner) | Type::Slice(inner) => type_idents(inner, out),
+        Type::Array(inner, n) | Type::Simd(inner, n) => { type_idents(inner, out); cv(n, out); }
+        Type::Function { params, return_type } => {
+            for p in params { type_idents(p, out); }
+            type_idents(return_type, out);
+        }
+        Type::Tuple(fields) => for t in fields { type_idents(t, out); },
+        Type::Projection { base, .. } => type_idents(base, out),
+        _ => {}
+    }
+}
+
+/// Rename generic parameters throughout a copied trait default, before name
+/// resolution: in type positions, array lengths, turbofish arguments, and as
+/// values (a `const N` read in the body) or path heads (`T::make()`).
+///
+/// A default with generics of its own is copied into impls whose target may
+/// already bind the same name - `fn process_series<const N: u64>` landing in
+/// `extend Cascade<B, N>` - and the two must stay distinct. Mirrors
+/// `self_subst_stmt`'s traversal.
+struct GenericRename<'a>(HashMap<&'a str, &'a str>);
+
+impl<'a> GenericRename<'a> {
+    fn name(&self, n: &mut &'a str) {
+        if let Some(new) = self.0.get(n) { *n = new; }
+    }
+    fn cv(&self, c: &mut ConstVal<'a>) {
+        if let ConstVal::Param(n) = c { self.name(n); }
+    }
+    fn args(&self, args: &mut [GenericArg<'a>]) {
+        for a in args {
+            match a {
+                GenericArg::Type(t) => self.ty(t),
+                GenericArg::Const(c) => self.cv(c),
+            }
+        }
+    }
+    fn ty(&self, ty: &mut Type<'a>) {
+        match ty {
+            Type::Path { path, args, .. } => {
+                if path.segments.len() == 1 { self.name(&mut path.segments[0]); }
+                self.args(args);
+            }
+            Type::Param(n) => self.name(n),
+            Type::Pointer(inner) | Type::Slice(inner) => self.ty(inner),
+            Type::Array(inner, n) | Type::Simd(inner, n) => { self.ty(inner); self.cv(n); }
+            Type::Function { params, return_type } => {
+                for p in params { self.ty(p); }
+                self.ty(return_type);
+            }
+            Type::Tuple(fields) => for t in fields { self.ty(t); },
+            Type::Projection { base, .. } => self.ty(base),
+            _ => {}
+        }
+    }
+    fn path_head(&self, path: &mut Path<'a>) {
+        if let Some(first) = path.segments.first_mut() { self.name(first); }
+    }
+    fn expr(&self, e: &mut Expr<'a>) {
+        match &mut e.value {
+            ExprNode::Var(n) => self.name(n),
+            ExprNode::Path(nr) => self.path_head(&mut nr.path),
+            ExprNode::Struct { name, type_args, fields } => {
+                self.path_head(&mut name.path);
+                self.args(type_args);
+                for (_, v) in fields { self.expr(v); }
+            }
+            ExprNode::FnRef { name, type_args } => {
+                self.path_head(&mut name.path);
+                self.args(type_args);
+            }
+            ExprNode::Call { func, type_args, args, .. } => {
+                self.expr(func);
+                self.args(type_args);
+                for a in args { self.expr(a); }
+            }
+            ExprNode::Slice(elems) | ExprNode::Tuple(elems) => for el in elems { self.expr(el); },
+            ExprNode::Repeat { value, count } => { self.expr(value); self.cv(count); }
+            ExprNode::Access { base, .. } => self.expr(base),
+            ExprNode::Index { slice, index } => { self.expr(slice); self.expr(index); }
+            ExprNode::Unary { operand, .. } => self.expr(operand),
+            ExprNode::Binary { left, right, .. } => { self.expr(left); self.expr(right); }
+            _ => {}
+        }
+    }
+    fn pat(&self, p: &mut Pattern<'a>) {
+        match &mut p.value {
+            PatternNode::Path(nr) => self.path_head(&mut nr.path),
+            PatternNode::Variant { path, fields } => {
+                self.path_head(&mut path.path);
+                for f in fields { self.pat(f); }
+            }
+            PatternNode::StructVariant { path, fields } => {
+                self.path_head(&mut path.path);
+                for (_, f) in fields { self.pat(f); }
+            }
+            PatternNode::Tuple(fields) => for f in fields { self.pat(f); },
+            _ => {}
+        }
+    }
+    fn stmt(&self, s: &mut Stmt<'a>) {
+        match &mut s.value {
+            StmtNode::Expr(e) => self.expr(e),
+            StmtNode::Block(stmts) => for st in stmts { self.stmt(st); },
+            StmtNode::Declare { ty, value, .. } => {
+                if let Some(ty) = ty { self.ty(ty); }
+                self.expr(value);
+            }
+            StmtNode::Assign { left, value } => { self.expr(left); self.expr(value); }
+            StmtNode::If { condition, then_branch, else_branch } => {
+                self.expr(condition);
+                self.stmt(then_branch);
+                if let Some(e) = else_branch { self.stmt(e); }
+            }
+            StmtNode::While { condition, body } => { self.expr(condition); self.stmt(body); }
+            StmtNode::Match { scrutinee, arms } => {
+                self.expr(scrutinee);
+                for (pat, body) in arms { self.pat(pat); self.stmt(body); }
+            }
+            StmtNode::Return(Some(e)) => self.expr(e),
+            StmtNode::Return(None) | StmtNode::Continue | StmtNode::Break => {}
+        }
     }
 }
 
@@ -2196,7 +2339,7 @@ impl<'x, 'a> Rewriter<'x, 'a> {
     fn expr(&mut self, e: &mut Expr<'a>, gparams: &HashSet<&str>) {
         self.span = e.span;
         match &mut e.value {
-            ExprNode::Call { func, type_args, args } => {
+            ExprNode::Call { func, type_args, args, .. } => {
                 if let ExprNode::Path(path) = &mut func.value {
                     let span = func.span;
                     // `.Variant(args)`: nothing to look up, typecheck fills it in.
@@ -2479,12 +2622,17 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                     self.bound_refs(&mut decl.bounds);
                 }
                 for m in methods.iter_mut() {
+                    // the method's own generics are parameters in its signature,
+                    // alongside the trait's associated type names.
+                    self.bounds(&mut m.generics);
+                    let mut skip = assoc.clone();
+                    skip.extend(generic_names(&m.generics));
                     for (_, ty) in m.params.iter_mut() {
                         self.self_assoc(ty, sym.def, &assoc);
-                        self.ty(ty, &assoc);
+                        self.ty(ty, &skip);
                     }
                     self.self_assoc(&mut m.return_type, sym.def, &assoc);
-                    self.ty(&mut m.return_type, &assoc);
+                    self.ty(&mut m.return_type, &skip);
                 }
             }
             TopLevelNode::Extend { .. } => unreachable!("extend desugared before name resolution"),
@@ -3774,6 +3922,33 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                     continue
                 }
                 if tm.body.is_none() { continue }
+                // the default's own generics, renamed where the target already
+                // uses the name (see `GenericRename`). Renamed before `Self` is
+                // substituted, so the target's own mentions are left alone.
+                let mut taken: HashSet<&'a str> = HashSet::new();
+                type_idents(&ri.target, &mut taken);
+                let rename = GenericRename(tm.generics.iter().filter_map(|g| {
+                    let n = match g {
+                        GenericParam::Type { name, .. } | GenericParam::Const(name, _) => *name,
+                    };
+                    taken.contains(n).then(|| (n, &*arena.alloc_str(&format!("{}$d", n))))
+                }).collect());
+                let mut own_generics = tm.generics.clone();
+                let mut own_params = tm.params.clone();
+                let mut return_type = tm.return_type.clone();
+                let mut body = tm.body.clone().expect("only defaulted methods are collected");
+                if !rename.0.is_empty() {
+                    for g in own_generics.iter_mut() {
+                        match g {
+                            GenericParam::Type { name, .. } | GenericParam::Const(name, _) =>
+                                rename.name(name),
+                        }
+                        if let GenericParam::Const(_, ty) = g { rename.ty(ty); }
+                    }
+                    for (_, pty) in own_params.iter_mut() { rename.ty(pty); }
+                    rename.ty(&mut return_type);
+                    for st in body.iter_mut() { rename.stmt(st); }
+                }
                 let mut params: Vec<(&'a str, Type<'a>)> =
                     Vec::with_capacity(tm.params.len() + 1);
                 let self_ty = ri.target.clone();
@@ -3782,7 +3957,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                     Receiver::Value => params.push(("self", self_ty)),
                     Receiver::Pointer => params.push(("self", Type::Pointer(Box::new(self_ty)))),
                 }
-                params.extend(tm.params.iter().cloned());
+                params.extend(own_params);
                 let head = match &ri.target {
                     Type::Path { path, .. } => Some(path),
                     _ => None,
@@ -3791,9 +3966,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                 for (_, pty) in params.iter_mut() {
                     self_subst_type(pty, &ri.target, assoc);
                 }
-                let mut return_type = tm.return_type.clone();
                 self_subst_type(&mut return_type, &ri.target, assoc);
-                let mut body = tm.body.clone().expect("only defaulted methods are collected");
                 for st in body.iter_mut() {
                     // the *only* place an AST subtree is duplicated: one trait
                     // body becomes a method of every impl that inherited it.
@@ -3825,9 +3998,9 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                             // a default is held to its trait's bound like any
                             // other impl of the method.
                             effect_clause: tm.effect_clause.clone(),
-                            // a trait method declares no parameters of its own;
-                            // the impl's are prepended by pass 1.25.
-                            generics: Vec::new(),
+                            // the trait method's own parameters, if any; the
+                            // impl's are prepended by pass 1.25.
+                            generics: own_generics,
                             where_bounds: Vec::new(),
                             params,
                             return_type,

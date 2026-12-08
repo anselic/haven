@@ -1,0 +1,45 @@
+// A call through a generic type, `Buf::<A>::m(args)`, may write only the
+// type's arguments: the method's own generics are then inferred from the
+// arguments, just as when no turbofish is written at all.
+
+struct Bank<T> { tag: T }
+
+extend Bank<T> {
+    // a const parameter of the method's own
+    fn count<const N: u64>(xs: *[i64; N]) -> u64 { return N }
+
+    // a type parameter of the method's own, mixed with the impl's
+    fn pair<U>(t: T, u: U) -> U { return u }
+}
+
+trait Sum {
+    fn get(*self) -> i64
+    fn sum_of<const N: u64>(items: *[Self; N]) -> i64 {
+        let total: i64 = 0
+        let i: u64 = 0u64
+        while i < N {
+            total += (*items)[i].get()
+            i += 1u64
+        }
+        return total
+    }
+}
+
+struct Cell<T> { v: i64, tag: T }
+
+extend Cell<T>: Sum {
+    fn get(*self) -> i64 { return (*self).v }
+}
+
+@export
+fn main() -> i32 {
+    let xs: [i64; 3] = [1, 2, 3]
+    println(Bank::<bool>::count(&xs))               // 3, N inferred
+    println(Bank::<bool>::count::<3>(&xs))          // 3, all written
+    println(Bank::<bool>::pair(true, 7))            // 7, U inferred
+    println(Bank::<i32>::pair(1, false))            // false
+
+    let cells: [Cell<u8>; 2] = [Cell::<u8> { v: 5, tag: 0u8 }, Cell::<u8> { v: 6, tag: 0u8 }]
+    println(Cell::<u8>::sum_of(&cells))             // 11, trait default, N inferred
+    return 0
+}

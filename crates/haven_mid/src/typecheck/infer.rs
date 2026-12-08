@@ -128,8 +128,10 @@ fn method_signature<'a>(
 fn resolve_bounded_method<'a>(
     cx: &mut Context<'a>,
     base_ty: &Type<'a>,
-    field: &str,
+    field: &'a str,
+    type_args: &[GenericArg<'a>],
     args: &[Expr<'a>],
+    call_id: usize,
     span: &Span,
 ) -> Result<Option<Type<'a>>, Error> {
     let subject = match base_ty {
@@ -169,11 +171,11 @@ fn resolve_bounded_method<'a>(
     for tr in &bounds {
         if let Some(def) = cx.traits.get(tr)
             && let Some(m) = def.methods.get(field) {
-                sig = Some((m.params.clone(), m.return_type.clone()));
+                sig = Some((m.generics.clone(), m.params.clone(), m.return_type.clone()));
                 break;
             }
     }
-    let Some((params, return_type)) = sig else {
+    let Some((generics, params, return_type)) = sig else {
         // A blanket method may be available from the subject's existing bounds
         // even though none of those traits declares the method itself. For
         // example, `I: Iterator` satisfies the blanket `IntoIterator for I`, so
@@ -189,9 +191,12 @@ fn resolve_bounded_method<'a>(
             let mut u = Unified::default();
             if unify(&m.self_ty, &self_ty, &impl_params, &mut u)
                 && bounds_hold(&cx.impls, &cx.generic_bounds, &m.generics, &u)
-                && let Some(((_, all_params, return_type), _)) =
-                    method_signature(cx, &m, &u, field, &[], None, span)?
+                && let Some(((_, all_params, return_type), inferred)) =
+                    method_signature(cx, &m, &u, field, type_args, Some(args), span)?
             {
+                if let Some(targs) = inferred {
+                    cx.inferred_type_args.insert(call_id, targs);
+                }
                 let params = &all_params[1..];
                 if args.len() != params.len() {
                     return Err(Error::new(*span, format!(
@@ -210,15 +215,98 @@ fn resolve_bounded_method<'a>(
     };
 
     // `Self` in the trait signature refers to the bounded type or projection.
-    if args.len() != params.len() {
-        return Err(Error::new(*span, format!("method '{}' expects {} argument(s), got {}",
-            field, params.len(), args.len())));
+    check_bounded_trait_call(cx, field, "method", &generics, &params, &return_type,
+                             &self_ty, type_args, args, call_id, span).map(Some)
+}
+
+/// Names a trait method's own generic parameters are renamed to when they
+/// would collide with one in scope at the call. Static so they outlive the
+/// typechecker without an arena; a method with more generics than this keeps
+/// its own names and simply risks the collision.
+const FRESH_METHOD_PARAMS: [&str; 16] = [
+    "$m0", "$m1", "$m2", "$m3", "$m4", "$m5", "$m6", "$m7",
+    "$m8", "$m9", "$m10", "$m11", "$m12", "$m13", "$m14", "$m15",
+];
+
+/// Check a call to a trait method reached through a bound - `x.m(args)` with
+/// `x: T`, or `P::m(args)` - and return its result type. `self_ty` replaces
+/// `Self` in the trait's signature.
+///
+/// A method with generics of its own binds them as a generic free function
+/// would: from the turbofish, or inferred from the arguments, in which case the
+/// recovered arguments are recorded under `call_id` for mono. Before `Self` is
+/// substituted, those generics are renamed if they share a name with one in
+/// scope here - `trait Tr { fn m<T>(..) }` called from `fn f<T: Tr>` would
+/// otherwise make the trait's `T` and the caller's indistinguishable.
+#[allow(clippy::too_many_arguments)]
+fn check_bounded_trait_call<'a>(
+    cx: &mut Context<'a>,
+    name: &'a str,
+    what: &str,
+    generics: &[GenericParam<'a>],
+    params: &[Type<'a>],
+    return_type: &Type<'a>,
+    self_ty: &Type<'a>,
+    type_args: &[GenericArg<'a>],
+    args: &[Expr<'a>],
+    call_id: usize,
+    span: &Span,
+) -> Result<Type<'a>, Error> {
+    if generics.is_empty() {
+        // nothing a turbofish could bind - and silently dropping it would
+        // typecheck a different call than the one written.
+        if !type_args.is_empty() {
+            return Err(Error::new(*span, format!(
+                "trait {} '{}' takes no generic arguments", what, name)));
+        }
+        if args.len() != params.len() {
+            return Err(Error::new(*span, format!("{} '{}' expects {} argument(s), got {}",
+                what, name, params.len(), args.len())));
+        }
+        for (pty, arg) in params.iter().zip(args) {
+            let expected = subst_self(pty, self_ty);
+            check_expr(cx, &expected, arg)?;
+        }
+        return Ok(subst_self(return_type, self_ty));
     }
-    for (pty, arg) in params.iter().zip(args) {
-        let expected = subst_self(pty, &self_ty);
-        check_expr(cx, &expected, arg)?;
+
+    let collides = |n: &str| n == "Self"
+        || cx.generics.contains(&n) || cx.const_generics.contains(&n);
+    let mut generics = generics.to_vec();
+    let mut params = params.to_vec();
+    let mut return_type = return_type.clone();
+    if generics.len() <= FRESH_METHOD_PARAMS.len()
+        && generics.iter().any(|g| match g {
+            GenericParam::Type { name, .. } | GenericParam::Const(name, _) => collides(name),
+        })
+    {
+        let mut types: HashMap<&'a str, Type<'a>> = HashMap::new();
+        let mut consts: HashMap<&'a str, ConstVal<'a>> = HashMap::new();
+        for (g, fresh) in generics.iter_mut().zip(FRESH_METHOD_PARAMS) {
+            match g {
+                GenericParam::Type { name, .. } => {
+                    types.insert(*name, Type::Param(fresh));
+                    *name = fresh;
+                }
+                GenericParam::Const(name, _) => {
+                    consts.insert(*name, ConstVal::Param(fresh));
+                    *name = fresh;
+                }
+            }
+        }
+        for p in params.iter_mut() { *p = subst_param_type(cx, &types, &consts, p); }
+        return_type = subst_param_type(cx, &types, &consts, &return_type);
     }
-    Ok(Some(subst_self(&return_type, &self_ty)))
+    let sig = GenericFnSig {
+        generics,
+        params: params.iter().map(|p| subst_self(p, self_ty)).collect(),
+        return_type: subst_self(&return_type, self_ty),
+    };
+    let (ty, inferred) = check_generic_call(cx, name, &sig, type_args, 0, args, span, None)?;
+    if let Some(targs) = inferred {
+        cx.inferred_type_args.insert(call_id, targs);
+    }
+    Ok(ty)
 }
 
 /// Resolve an associated (no-`self`) call made *through a type parameter*,
@@ -232,6 +320,7 @@ fn resolve_bounded_assoc<'a>(
     cname: &NameRef<'a>,
     type_args: &[GenericArg<'a>],
     args: &[Expr<'a>],
+    call_id: usize,
     span: &Span,
 ) -> Result<Option<Type<'a>>, Error> {
     let segs = &cname.path.segments;
@@ -247,11 +336,11 @@ fn resolve_bounded_assoc<'a>(
     for tr in &bounds {
         if let Some(def) = cx.traits.get(tr)
             && let Some(m) = def.methods.get(method) {
-                sig = Some((m.receiver, m.params.clone(), m.return_type.clone()));
+                sig = Some((m.receiver, m.generics.clone(), m.params.clone(), m.return_type.clone()));
                 break;
             }
     }
-    let Some((receiver, params, return_type)) = sig else {
+    let Some((receiver, generics, params, return_type)) = sig else {
         return Err(Error::new(*span,
             format!("no associated function '{}' on type parameter '{}'", method, param))
             .with_note(format!(
@@ -263,22 +352,10 @@ fn resolve_bounded_assoc<'a>(
             format!("'{}::{}' takes a receiver", param, method))
             .with_note(format!("call it as a method, `x.{}(...)`", method)));
     }
-    if !type_args.is_empty() {
-        return Err(Error::new(*span, format!(
-            "associated function '{}' takes no generic arguments", method)));
-    }
-
     // `Self` in the trait signature is the param type `P` here.
     let self_ty = Type::Param(param);
-    if args.len() != params.len() {
-        return Err(Error::new(*span, format!("associated function '{}' expects {} argument(s), got {}",
-            method, params.len(), args.len())));
-    }
-    for (pty, arg) in params.iter().zip(args) {
-        let expected = subst_self(pty, &self_ty);
-        check_expr(cx, &expected, arg)?;
-    }
-    Ok(Some(subst_self(&return_type, &self_ty)))
+    check_bounded_trait_call(cx, method, "associated function", &generics, &params,
+                             &return_type, &self_ty, type_args, args, call_id, span).map(Some)
 }
 
 /// Check that `arg` is a `*T` for the turbofished element type `T`. Shared by
@@ -1190,7 +1267,7 @@ fn enum_ctor_with_hint<'a>(
     if !cx.generic_enums.contains_key(want) { return Ok(None); }
     let span = expr.span;
     match &expr.value {
-        ExprNode::Call { func, type_args, args } if type_args.is_empty() => {
+        ExprNode::Call { func, type_args, args, .. } if type_args.is_empty() => {
             let ExprNode::Path(cname) = &func.value else { return Ok(None) };
             let Some((ename, payload_tys)) = enum_variant_ctor(cx, cname) else { return Ok(None) };
             if ename != *want { return Ok(None); }
@@ -1221,11 +1298,12 @@ fn finish_generic_call<'a>(
     name: &'a str,
     sig: &GenericFnSig<'a>,
     type_args: &[GenericArg<'a>],
+    type_prefix: usize,
     args: &[Expr<'a>],
     hint: Option<&Type<'a>>,
 ) -> Result<Type<'a>, Error> {
     let span = expr.span;
-    let (ty, inferred) = check_generic_call(cx, name, sig, type_args, args, &span, hint)?;
+    let (ty, inferred) = check_generic_call(cx, name, sig, type_args, type_prefix, args, &span, hint)?;
     // a bare call with inferred turbofish keeps an empty `type_args` on the AST
     // node; record the recovered args so mono knows which instance to mint (it
     // reads this alongside `node_types`).
@@ -1455,11 +1533,11 @@ pub(crate) fn check_expr<'a>(
         // a generic call with no turbofish, `Vec::new()` or `mk(x)`, where a
         // type is expected: the callee's return type is matched against it, so
         // a parameter no argument mentions is still bound.
-        ExprNode::Call { func, type_args, args } if type_args.is_empty()
+        ExprNode::Call { func, type_args, args, .. } if type_args.is_empty()
             && !cx.node_types.get(&expr.id).is_some_and(contains_var)
             && let ExprNode::Var(name) = &func.value
             && let Some(sig) = cx.generic_fns.get(*name).cloned() =>
-            finish_generic_call(cx, expr, name, &sig, type_args, args, Some(expected))?,
+            finish_generic_call(cx, expr, name, &sig, type_args, 0, args, Some(expected))?,
 
         // a generic function named without a turbofish, where a function
         // pointer is expected: `let f: fn(i32) -> i32 = mk`.
@@ -1975,14 +2053,14 @@ fn infer_node<'a>(
             }
         },
 
-        ExprNode::Call { func, type_args, args }
+        ExprNode::Call { func, type_args, args, .. }
             if matches!(&func.value, ExprNode::Var(name)
                 if Intrinsic::lookup(name).is_some()) => {
             let ExprNode::Var(name) = &func.value else { unreachable!() };
             let intrinsic = Intrinsic::lookup(name).unwrap();
             typecheck_intrinsic(cx, intrinsic, type_args, args, span, metadata.id)?
         },
-        ExprNode::Call { func, type_args, args } => {
+        ExprNode::Call { func, type_args, args, type_prefix } => {
             // a receiver method call `recv.method(args)`: `func` is a field access
             // whose base is a struct/enum that has a method `Type$method`. Resolved
             // here (only the typechecker knows the receiver's type) into
@@ -1999,14 +2077,8 @@ fn infer_node<'a>(
                 // never lowered - monomorphization substitutes `T` and the
                 // concrete call re-resolves via the path below - so we only
                 // typecheck here and record nothing in `method_calls`.
-                if let Some(ret) = resolve_bounded_method(cx, &base_ty, field, args, &span)? {
-                    // a trait declares no generic methods, so there is nothing a
-                    // turbofish here could bind - and silently dropping it would
-                    // typecheck a different call than the one written.
-                    if !type_args.is_empty() {
-                        return Err(Error::new(span, format!(
-                            "trait method '{}' takes no generic arguments", field)));
-                    }
+                if let Some(ret) = resolve_bounded_method(
+                    cx, &base_ty, field, type_args, args, metadata.id, &span)? {
                     cx.node_types.insert(metadata.id, ret.clone());
                     return Ok(ret);
                 }
@@ -2091,7 +2163,7 @@ fn infer_node<'a>(
             // dispatch through `P`'s trait bound. Tried before the enum path since
             // a two-segment path headed by a type param is never an enum variant.
             if let ExprNode::Path(cname) = &func.value
-                && let Some(ret) = resolve_bounded_assoc(cx, cname, type_args, args, &span)? {
+                && let Some(ret) = resolve_bounded_assoc(cx, cname, type_args, args, expr.id, &span)? {
                     cx.node_types.insert(expr.id, ret.clone());
                     return Ok(ret);
                 }
@@ -2110,7 +2182,7 @@ fn infer_node<'a>(
             // borrow of cx
             if let ExprNode::Var(name) = &func.value
                 && let Some(sig) = cx.generic_fns.get(*name).cloned() {
-                    return finish_generic_call(cx, expr, name, &sig, type_args, args, None);
+                    return finish_generic_call(cx, expr, name, &sig, type_args, *type_prefix, args, None);
                 }
             if !type_args.is_empty() {
                 // a turbofished name that reached here is neither a generic fn (the

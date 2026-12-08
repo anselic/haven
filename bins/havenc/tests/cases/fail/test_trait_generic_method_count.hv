@@ -1,0 +1,18 @@
+// An impl must declare the same generic parameters a trait method does.
+// Here the impl leaves out the trait's `const N`.
+//@ error: generic parameters of 'Stage::run' do not match the trait
+
+trait Stage {
+    fn run<const N: u64>(xs: *[f32; N]) -> f32
+}
+
+struct Gain { g: f32 }
+
+extend Gain: Stage {
+    fn run(xs: *[f32; 4]) -> f32 { return (*xs)[0] }
+}
+
+@export
+fn main() -> i32 {
+    return 0
+}
