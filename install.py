@@ -46,6 +46,18 @@ def install_binary(src_file, dest_file):
             stale.unlink()
         except OSError:
             pass  # still running; a later install will get it
+    if os.name != "nt":
+        # POSIX refuses to write into a running executable too (ETXTBSY, an
+        # OSError, not the PermissionError Windows raises), but it lets a rename
+        # replace the directory entry: the running process keeps its old inode,
+        # and the next launch gets the new file. Copy beside it, then swap.
+        tmp = dest_file.with_name(f".{dest_file.name}.{time.time_ns()}.tmp")
+        try:
+            shutil.copy2(src_file, tmp)
+            os.replace(tmp, dest_file)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return None
     try:
         shutil.copy2(src_file, dest_file)
         return None

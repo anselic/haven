@@ -1438,7 +1438,7 @@ struct Scopes<'a> {
 /// import has no children, and a directory that also had a module of its own
 /// would fill both halves - nothing forbids it, there is just no syntax for it
 /// yet. A whole-module `pub import` exports the qualifier as a child scope.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct QualScope<'a> {
     calls: HashMap<&'a str, Sym<'a>>,
     types: HashMap<&'a str, Sym<'a>>,
@@ -1922,9 +1922,10 @@ impl<'x, 'a> Rewriter<'x, 'a> {
         let segs = &path.segments;
         let qual = segs[..scope_end].join("::");
         let rest = &segs[scope_end..];
-        if rest.len() > 2 {
-            self.error_here(format!(
-                "'{}' has too many `::` segments after the module qualifier '{}'", path, qual));
+        if rest.len() >= 2 {
+            // the walk stopped short: a type has no nested names, so the first
+            // unconsumed segment was meant as a module that isn't there.
+            self.module_miss(&qual, rest[0]);
         } else if names_module {
             // named a nested module where a name was expected - the likely slip
             // after importing a directory.
@@ -1935,6 +1936,18 @@ impl<'x, 'a> Rewriter<'x, 'a> {
             self.error_here(format!(
                 "{} '{}' is not exported by module '{}'", what, rest[0], qual));
         }
+    }
+
+    /// Report a qualifier walk that stopped at `seg` because `qual` exports no
+    /// module of that name. A private `import seg` in that module is the usual
+    /// cause, so say how to export it.
+    fn module_miss(&mut self, qual: &str, seg: &str) {
+        let span = self.span;
+        self.push(Error::new(span, format!(
+            "'{}' is not a module exported by '{}'", seg, qual))
+            .with_note(format!(
+                "a module's own `import {}` is private to it; it must `pub import {}` \
+                 for `{}::{}` to be reachable", seg, seg, qual, seg)));
     }
 
     /// What a written type path denotes.
@@ -2066,8 +2079,17 @@ impl<'x, 'a> Rewriter<'x, 'a> {
             // them before any user type can shadow them, so letting a `struct
             // i32` win here would make one name mean two things depending on
             // whether it is written in type or expression position.
+            //
+            // A module imported under a built-in's name (`import std/numeric/f32`
+            // then `f32::MAX`) still gets a look: when the type has no such
+            // member and a qualifier of that name is in scope, fall through to
+            // the module walk below instead of reporting a missing method.
             if let Some(head) = TyHead::of_builtin(segs[0]) {
-                return Some(self.builtin_qualified(head, segs[0], segs[1], span));
+                let module_hit = !self.members.contains_key(&(head, segs[1]))
+                    && self.scopes.quals.contains_key(segs[0]);
+                if !module_hit {
+                    return Some(self.builtin_qualified(head, segs[0], segs[1], span));
+                }
             }
             if let Some(&ty) = self.scopes.types.get(segs[0]) {
                 return self.type_qualified(r, ty.def, segs[1]);
@@ -2096,22 +2118,33 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                 }
                 Some(path.last())
             }
-            2 => {
+            rest => {
                 // `<qualifier...>::Type::sym`: resolve the type through the
                 // namespace, then take its member or variant exactly as an
                 // unqualified `Type::sym` would.
+                let qual = segs[..n].join("::");
                 let Some(&ty) = scope.types.get(segs[n]) else {
-                    self.error(span, format!(
-                        "type '{}' is not exported by module '{}'", segs[n], segs[..n].join("::")));
+                    // the walk stopped at a segment that is neither a module nor
+                    // a type here. Two left could have been `Type::sym`, more
+                    // could only have been a module.
+                    if rest == 2 {
+                        self.error(span, format!(
+                            "'{}' is not a type or module exported by '{}'", segs[n], qual));
+                    } else {
+                        self.span = *span;
+                        self.module_miss(&qual, segs[n]);
+                    }
                     return Some(path.last());
                 };
+                if rest > 2 {
+                    // a real type with something hanging off its member:
+                    // `Rect::make::extra`. Members have no members.
+                    self.error(span, format!(
+                        "'{}' has too many `::` segments: `{}::{}` already names a member, \
+                         and nothing can follow it", path, segs[n], segs[n + 1]));
+                    return Some(path.last());
+                }
                 self.type_qualified(r, ty.def, segs[n + 1])
-            }
-            _ => {
-                self.error(span, format!(
-                    "'{}' has too many `::` segments after the module qualifier '{}'",
-                    path, segs[..n].join("::")));
-                Some(path.last())
             }
         }
     }
@@ -2228,8 +2261,33 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                             "unknown module qualifier '{}' (did you `import .../{}`?)", qual, qual));
                     }
                 } else {
-                    self.error_here(format!(
-                        "'{}' has too many `::` segments; only `qualifier::Type` is supported", name));
+                    // a deeper path: `dsp::osc::Osc { .. }` or
+                    // `dsp::osc::Msg::Cc { .. }`. Walk the qualifier like any
+                    // other path, then read a struct or an enum's variant.
+                    let segs = name.path.segments.clone();
+                    match self.qual_prefix(&segs).map(|(sc, n)| (n, sc.types.get(segs[n]).copied())) {
+                        None => self.error_here(format!(
+                            "unknown module qualifier '{}' (did you `import .../{}`?)", segs[0], segs[0])),
+                        Some((n, Some(sym))) if segs.len() - n == 1 => name.def = sym.def,
+                        Some((n, Some(sym))) if segs.len() - n == 2 => {
+                            // same shape the two-segment `Enum::Variant { .. }`
+                            // takes, so typecheck and lowering see nothing new.
+                            name.path = Path { segments: vec![segs[n], segs[n + 1]] };
+                            name.def = sym.def;
+                        }
+                        Some((n, _)) => {
+                            let qual = segs[..n].join("::");
+                            if segs.len() - n == 1 {
+                                self.error_here(format!(
+                                    "type '{}' is not exported by module '{}'", segs[n], qual));
+                            } else if segs.len() - n == 2 {
+                                self.error_here(format!(
+                                    "'{}' is not a type or module exported by '{}'", segs[n], qual));
+                            } else {
+                                self.module_miss(&qual, segs[n]);
+                            }
+                        }
+                    }
                 }
                 for a in type_args.iter_mut() {
                     if let GenericArg::Type(t) = a { self.ty(t, gparams); }
@@ -3481,6 +3539,11 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     let mut all_scopes: Vec<Scopes> = Vec::with_capacity(modules.len());
     for (id, m) in modules.iter().enumerate() {
         let mut scopes = Scopes::default();
+        // qualifiers the prelude bound and no explicit import has claimed yet.
+        // An explicit import of the same name replaces one outright rather than
+        // merging into it, so `import mylib/math` never sees the prelude's
+        // `math` items under its qualifier.
+        let mut prelude_quals: HashSet<&str> = HashSet::new();
 
         // 1. implicit prelude whole-module import (except into the prelude itself).
         //    only `pub` prelude items are pulled in, a private prelude helper
@@ -3489,6 +3552,12 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
             && id != pid {
                 for (&k, v) in &symtabs[pid].fns { if v.is_pub { scopes.calls.insert(k, *v); } }
                 for (&k, v) in &symtabs[pid].structs { if v.is_pub { scopes.types.insert(k, *v); } }
+                // and its whole-module `pub import`s as qualifiers: `math::sqrt`
+                // with no import, the same way `sqrt` is reachable bare.
+                for (&name, scope) in &exported_quals[pid] {
+                    scopes.quals.insert(name, scope.clone());
+                    prelude_quals.insert(name);
+                }
             }
 
         // 2. explicit imports
@@ -3526,6 +3595,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                             "qualifier '{}' already refers to a different module", qualifier)));
                     }
                 qual_owner.insert(qualifier, owner);
+                if prelude_quals.remove(qualifier) { scopes.quals.remove(qualifier); }
                 for member in members {
                     let target_id = seen[&member.key];
                     let child = scopes.quals.entry(qualifier).or_default()
@@ -3553,6 +3623,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                                 "qualifier '{}' already refers to a different module", qualifier)));
                         }
                     qual_owner.insert(qualifier, owner);
+                    if prelude_quals.remove(qualifier) { scopes.quals.remove(qualifier); }
                     // only `pub` items are importable; private ones are invisible
                     // outside their own module.
                     let qual = scopes.quals.entry(qualifier).or_default();

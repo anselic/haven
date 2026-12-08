@@ -13,6 +13,11 @@ extend u16: Eq { fn eq(*self, other: *u16) -> bool = *self == *other }
 
 extend u16: Ord { fn cmp(*self, other: *u16) -> Ordering = order(*self < *other, *self > *other) }
 
+/// The largest finite value.
+pub const MAX: u16 = 65535
+/// The most negative finite value.
+pub const MIN: u16 = 0
+
 extend u16 {
     /// Reverse the byte order.
     pub fn swap_bytes(self) -> u16 with [] {

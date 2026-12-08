@@ -18,7 +18,7 @@
 //!   precision in `f32`. Compute them in `f64`, even if the filter runs in `f32`.  
 
 // re-exported so `import std/numeric/f32 { INFINITY }` keeps working
-pub import core/numeric/f32 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIVE, EPSILON }
+pub import core/numeric/f32 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIVE, EPSILON, PI, TAU }
 
 import core/parse { FromStr, ParseError }
 

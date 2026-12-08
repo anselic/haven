@@ -25,7 +25,8 @@
 //! At the bottom of the file is a broken version of `render` with the error
 //! the compiler gives for it.
 
-import std/math { sin, abs, max, clamp, tau_f32 }
+import std/math { sin, abs, max, clamp }
+import std/numeric/f32
 
 /// A sine oscillator. Nothing here has an effect clause: the compiler infers
 /// that these methods only do arithmetic, and that is what `render` relies on.
@@ -35,7 +36,7 @@ extend Osc {
     fn new(freq: f32, rate: f32) -> Self = Self { phase: 0.0, step: freq / rate }
 
     fn next(*self) -> f32 {
-        let y = sin(self.phase * tau_f32())
+        let y = sin(self.phase * f32::TAU)
         self.phase += self.step
         if self.phase >= 1.0 { self.phase = self.phase - 1.0 }
         return y

@@ -1,0 +1,11 @@
+// The prelude's whole-module `pub import`s are qualifiers in every module, the
+// same way its selective ones are bare names: no import needed for `math::` or
+// `mem::`.
+
+@export
+fn main() -> i32 {
+    println(math::square(3.0))                          // 9
+    println(mem::size_of::<i32>())                      // 4
+    println(numeric::f64::PI > 3.14)                    // true
+    return 0
+}

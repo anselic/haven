@@ -1,0 +1,10 @@
+// An explicit whole-module import replaces a prelude qualifier of the same
+// name outright. `square` here cubes, so 27 proves it is the user's `math`.
+
+import helpers/shadow/math
+
+@export
+fn main() -> i32 {
+    println(math::square(3.0))                          // 27
+    return 0
+}

@@ -20,8 +20,9 @@ extend f64: Ord { fn cmp(*self, other: *f64) -> Ordering = order(*self < *other,
 /// The consts here are module items, not members of the type: import them by
 /// name (`import core/numeric/f64 { INFINITY }`, or the same from
 /// `std/numeric/f64`, which re-exports them) or reach them through the parent
-/// module (`import core/numeric`, then `numeric::f64::INFINITY`). A bare
-/// `f64::INFINITY` names the type `f64`, which has no such member.
+/// module (`import core/numeric`, then `numeric::f64::INFINITY`). After
+/// `import core/numeric/f64`, `f64::INFINITY` works too: a name the type `f64`
+/// has no member for falls through to the module of the same name.
 pub const INFINITY: f64 = 1.0f64 / 0.0f64
 /// Negative infinity.
 pub const NEG_INFINITY: f64 = -1.0f64 / 0.0f64
@@ -36,6 +37,10 @@ pub const MIN: f64 = -1.7976931348623157e308f64
 pub const MIN_POSITIVE: f64 = 2.2250738585072014e-308f64
 /// The gap between 1.0 and the next larger value.
 pub const EPSILON: f64 = 2.220446049250313e-16f64
+/// Archimedes' constant, the ratio of a circle's circumference to its diameter.
+pub const PI: f64 = 3.14159265358979323846f64
+/// The full circle constant, 2*pi: one period of `sin` in radians.
+pub const TAU: f64 = 6.28318530717958647692f64
 
 extend f64 {
     /// Reinterpret an IEEE 754 bit pattern without numerical conversion.

@@ -12,7 +12,7 @@
 //! rounds once instead of once per step so the error is smaller.
 
 // re-exported so `import std/numeric/f64 { INFINITY }` keeps working
-pub import core/numeric/f64 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIVE, EPSILON }
+pub import core/numeric/f64 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIVE, EPSILON, PI, TAU }
 
 import core/parse { FromStr, ParseError }
 

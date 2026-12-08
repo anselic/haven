@@ -41,9 +41,21 @@ pub import core/mem
 pub import core/simd
 pub import core/ffi
 
+pub import numeric/f32
+pub import numeric/f64
+pub import numeric/i8
+pub import numeric/i16
+pub import numeric/i32
+pub import numeric/i64
+pub import numeric/u8
+pub import numeric/u16
+pub import numeric/u32
+pub import numeric/u64
+
 import fmt { display_print, display_println }
 
-// everything else std provides, available via `import std/...` in user code.
+// everything else std provides, reachable through `import std/<module>`, or
+// `import std` and then `std::<module>::<name>`.
 import numeric
 
 import alloc

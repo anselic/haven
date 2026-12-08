@@ -3,7 +3,7 @@
 // an error rather than a silently dropped tail. `Rect::make` resolves - it is a
 // real associated function - so what is rejected here is the trailing segment,
 // not an unknown name.
-//@ error: has too many `::` segments after the module qualifier
+//@ error: has too many `::` segments
 //@ dep: geom=bins/havenc/tests/pkgs/geom
 
 import geom/shapes

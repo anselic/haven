@@ -1,0 +1,3 @@
+// A user module named like a prelude qualifier. Importing it must replace the
+// prelude's `math`, not merge into it.
+pub fn square(x: f64) -> f64 = x * x * x

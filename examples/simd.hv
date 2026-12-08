@@ -22,7 +22,8 @@
 //! The record lands next to the binary as `simd.opt.yaml`.
 
 import std/simd { simd_splat, simd_load, simd_store, select, any }
-import std/math { sin, abs, clamp, sqrt, tau_f32 }
+import std/math { sin, abs, clamp, sqrt }
+import std/numeric/f32
 
 /// The per-sample curve, shared by both paths: drive, cubic soft clip, then
 /// silence anything under the gate threshold.
@@ -103,7 +104,7 @@ fn fill(buf: [f32], n: u64) {
     let i = 0u64
     while i < n {
         let t = numerical_cast::<f32>(i) / numerical_cast::<f32>(n)
-        buf[i] = sin(t * 40.0 * tau_f32()) * (1.0 - t)
+        buf[i] = sin(t * 40.0 * f32::TAU) * (1.0 - t)
         i += 1u64
     }
 }

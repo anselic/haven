@@ -1,0 +1,11 @@
+// A struct literal through a directory-qualified path, three segments deep.
+//@ dep: geom=bins/havenc/tests/pkgs/geom
+
+import geom/shapes
+
+@export
+fn main() -> i32 {
+    let r: shapes::rect::Rect = shapes::rect::Rect { w: 3, h: 4 }
+    println(r.area())                                   // 12
+    return 0
+}

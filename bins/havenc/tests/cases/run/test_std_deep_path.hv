@@ -1,0 +1,14 @@
+// `import std` once, then reach any of its modules by a full path. Works because
+// std's root `pub import`s its modules: a function, a const two modules deep,
+// a struct literal and an associated function through a qualified type.
+
+import std
+
+@export
+fn main() -> i32 with Alloc, IO {
+    let args: Vec<str> = std::env::args()
+    println(args.len() > 0u64)                          // true
+    println(std::numeric::f32::MAX.to_bits())           // 2139095039
+    println(std::numeric::f64::EPSILON.to_bits())       // 4372995238176751616
+    return 0
+}

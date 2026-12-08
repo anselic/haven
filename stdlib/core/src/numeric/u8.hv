@@ -12,6 +12,11 @@ extend u8: Eq { fn eq(*self, other: *u8) -> bool = *self == *other }
 
 extend u8: Ord { fn cmp(*self, other: *u8) -> Ordering = order(*self < *other, *self > *other) }
 
+/// The largest finite value.
+pub const MAX: u8 = 255
+/// The most negative finite value.
+pub const MIN: u8 = 0
+
 extend u8: FromStr {
     fn from_str(s: str) -> Result<u8, ParseError> {
         match parse_int_bits(s, false, 255u64, 0u64) {

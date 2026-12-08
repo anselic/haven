@@ -13,6 +13,11 @@ extend u32: Eq { fn eq(*self, other: *u32) -> bool = *self == *other }
 
 extend u32: Ord { fn cmp(*self, other: *u32) -> Ordering = order(*self < *other, *self > *other) }
 
+/// The largest finite value.
+pub const MAX: u32 = 4294967295
+/// The most negative finite value.
+pub const MIN: u32 = 0
+
 extend u32 {
     /// Count the 1 bits.
     pub fn count_ones(self) -> u32 with [] {

@@ -1,0 +1,11 @@
+// A qualifier walk that stops on a module the package doesn't export reports
+// that module, not "too many segments". geom's root never imports `shapes`.
+//@ error: 'shapes' is not a module exported by 'geom'
+//@ dep: geom=bins/havenc/tests/pkgs/geom
+
+import geom
+
+@export
+fn main() -> i32 {
+    return geom::shapes::rect::unit().area()
+}

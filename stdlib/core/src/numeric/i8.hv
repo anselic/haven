@@ -10,3 +10,8 @@ extend i8: Clone { fn clone(*self) -> i8 { return *self } }
 extend i8: Eq { fn eq(*self, other: *i8) -> bool = *self == *other }
 
 extend i8: Ord { fn cmp(*self, other: *i8) -> Ordering = order(*self < *other, *self > *other) }
+
+/// The largest finite value.
+pub const MAX: i8 = 127
+/// The most negative finite value.
+pub const MIN: i8 = -128

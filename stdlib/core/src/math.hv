@@ -29,14 +29,6 @@ extend simd<f64, N>: Float {}
 
 /// `x` squared (`x * x`).
 pub fn square(x: f64) -> f64 with [] = x * x
-/// The constant pi as an `f64`.
-pub fn pi() -> f64 with [] = 3.14159265358979323846f64
-/// The constant tau (2*pi) as an `f64`.
-pub fn tau() -> f64 with [] = 6.28318530717958647692f64
-/// The constant pi as an `f32`.
-pub fn pi_f32() -> f32 with [] = 3.14159265358979323846f32
-/// The constant tau (2*pi) as an `f32`.
-pub fn tau_f32() -> f32 with [] = 6.28318530717958647692f32
 
 // Exact operations. Each one is correctly rounded, so the result is the same
 // on every target and at every optimization level.

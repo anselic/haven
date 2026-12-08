@@ -13,7 +13,7 @@
 //! The rest are direct bindings to libm, as an `f64` function and an `f32` one
 //! suffixed `f`. Angles are in radians throughout.
 
-pub import core/math { Float, square, pi, tau, pi_f32, tau_f32, sqrt, abs, copysign, min, max, fma, mul_add, floor, ceil, trunc, round, round_even, clamp }
+pub import core/math { Float, square, sqrt, abs, copysign, min, max, fma, mul_add, floor, ceil, trunc, round, round_even, clamp }
 
 // Transcendental functions. These are not correctly rounded: the result can
 // differ in the last bits between platforms. On a vector, each lane is

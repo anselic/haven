@@ -12,6 +12,11 @@ extend i64: Eq { fn eq(*self, other: *i64) -> bool = *self == *other }
 
 extend i64: Ord { fn cmp(*self, other: *i64) -> Ordering = order(*self < *other, *self > *other) }
 
+/// The largest finite value.
+pub const MAX: i64 = 9223372036854775807
+/// The most negative finite value.
+pub const MIN: i64 = -9223372036854775808
+
 extend i64: FromStr {
     fn from_str(s: str) -> Result<i64, ParseError> {
         match parse_int_bits(s, true, 0x7fffffffffffffffu64, 0x8000000000000000u64) {
