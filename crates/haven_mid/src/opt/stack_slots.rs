@@ -50,10 +50,11 @@ fn escapes(function: &Function<'_>, root: Register) -> bool {
                     indirect
                         || args.iter().any(|(val, ty)| {
                             contains(val, &aliases)
-                                && !matches!(ty, Type::Array(..) | Type::Tuple(..))
+                                && !matches!(ty, Type::Array(..) | Type::Tuple(..) | Type::Named { .. })
                         })
-                    // Array/tuple parameters cross the ABI by value. The
-                    // callee receives registers or its own byval copy.
+                    // By-value aggregate parameters (arrays, tuples, structs,
+                    // data enums) cross the ABI by value; the callee receives
+                    // registers or its own copy, never a pointer to this slot.
                 }
                 Inst::Unary { val, .. } => contains(val, &aliases),
                 Inst::Binary { lhs, rhs, .. } => contains(lhs, &aliases) || contains(rhs, &aliases),
@@ -68,6 +69,8 @@ fn escapes(function: &Function<'_>, root: Register) -> bool {
                 Inst::Extend { val, .. } | Inst::Splat { val, .. } => contains(val, &aliases),
                 Inst::Shuffle { v0, v1, .. } => contains(v0, &aliases) || contains(v1, &aliases),
                 Inst::ExtractLane { vec, index, .. } => contains(vec, &aliases) || contains(index, &aliases),
+                Inst::InsertLane { vec, val, index, .. } =>
+                    contains(vec, &aliases) || contains(val, &aliases) || contains(index, &aliases),
                 Inst::Select { mask, a, b, .. } =>
                     contains(mask, &aliases) || contains(a, &aliases) || contains(b, &aliases),
                 Inst::Load { .. }

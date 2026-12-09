@@ -62,12 +62,33 @@ fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
             // (collect_locals pre-allocated it into env); point the literal at that
             // slot so it fills it in place instead of alloca'ing at the literal
             // site - which, inside a loop, would grow the stack every iteration.
-            if is_aggregate_ty(ty, &cx.enums)
-                && matches!(value.value, ExprNode::Struct { .. } | ExprNode::Slice(_) | ExprNode::Tuple(_) | ExprNode::Repeat { .. })
-            {
-                let (slot, _) = cx.env[&binding]; // pre-allocated in the entry block
-                cx.store_target = Some(slot);
-                lower_expr(cx, value); // fills `slot`, consuming store_target
+            // Aggregate locals (structs, data enums, tuples, fixed arrays) are
+            // always pre-allocated in the entry block (`collect_locals`) so
+            // loop-local aggregates never re-alloca per iteration. Literals and
+            // calls fill `slot` directly via `store_target`; anything else
+            // (copies from vars/fields/derefs, or intrinsics that ignore
+            // `store_target`) copies into `slot`.
+            if is_aggregate_ty(ty, &cx.enums) {
+                let (slot, _) = cx.env[&binding];
+                let direct = matches!(
+                    value.value,
+                    ExprNode::Struct { .. } | ExprNode::Slice(_) | ExprNode::Tuple(_)
+                    | ExprNode::Repeat { .. } | ExprNode::Call { .. }
+                );
+                if direct {
+                    cx.store_target = Some(slot);
+                }
+                let val = lower_expr(cx, value);
+                let unfilled = cx.store_target.take().is_some();
+                if cx.is_terminated() {
+                    return;
+                }
+                if !direct || unfilled {
+                    let Value::Reg(src) = val else {
+                        unreachable!("an aggregate value is always a pointer register")
+                    };
+                    copy_aggregate(cx, ty, src, slot);
+                }
                 return;
             }
             let val = lower_expr(cx, value);
@@ -77,57 +98,42 @@ fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
                 return;
             }
             let value_ty = cx.node_types[&value.id].clone();
-            match ty {
-                Type::Tuple(_) => {
-                    let Value::Reg(src) = val else { unreachable!() };
-                    let dst = cx.env.get(&binding).map(|(r, _)| *r)
-                        .unwrap_or_else(|| alloca_aggregate(cx, ty));
-                    copy_aggregate(cx, ty, src, dst);
-                    cx.env.insert(binding, (dst, ty.clone()));
-                }
-                Type::Array(_, _) => {
-                    let Value::Reg(src) = val else { unreachable!() };
-                    // a call writes its result into a fresh slot nobody else
-                    // aliases, so adopt it. anything else (a var, a field, an
-                    // index, a deref) is someone else's storage: copy it into this
-                    // local's own slot, hoisted by collect_locals. adopting it made
-                    // `let b = a; b[0] = x;` write through to `a`.
-                    if matches!(value.value, ExprNode::Call { .. }) {
-                        cx.env.insert(binding, (src, ty.clone()));
-                    } else {
-                        let (dst, _) = cx.env[&binding];
-                        copy_aggregate(cx, ty, src, dst);
-                    }
-                }
-                // a struct or data-enum aggregate: same value-semantics rules.
-                _ if aggregate_def(ty, &cx.enums).is_some() => {
-                    let struct_name = aggregate_def(ty, &cx.enums).unwrap();
-                    let src_reg = match val {
-                        Value::Reg(r) => r,
-                        _ => unreachable!(),
-                    };
-                    // a call (incl. a data-enum constructor) writes into a fresh
-                    // slot nobody else aliases, so adopt it. anything else (Var,
-                    // field access, ...) references someone else's storage and
-                    // needs a copy for value semantics. (Literals handled above.)
-                    if matches!(value.value, ExprNode::Call { .. }) {
-                        cx.env.insert(binding, (src_reg, ty.clone()));
-                    } else {
-                        let dst_reg = cx.fresh_reg();
-                        cx.emit(Inst::AllocaStruct { dst: dst_reg, def: struct_name, align: None });
-                        copy_struct(cx, struct_name, src_reg, dst_reg);
-                        cx.env.insert(binding, (dst_reg, ty.clone()));
-                    }
-                }
-                _ => {
-                    let val = coerce(cx, val, &value_ty, ty);
-                    let (ptr, _) = cx.env[&binding]; // already alloca'd
-                    cx.emit(Inst::Store { ptr, val, ty: ty.clone(), align: None });
-                }
-            }
+            let val = coerce(cx, val, &value_ty, ty);
+            let (ptr, _) = cx.env[&binding]; // already alloca'd
+            cx.emit(Inst::Store { ptr, val, ty: ty.clone(), align: None });
         }
 
         StmtNode::Assign { left, value } => {
+            // Writing one lane of a SIMD vector (`v[i] = x` or `mask[i] = b`):
+            // lower via load -> `insertelement` -> store instead of taking a
+            // byte-strided GEP, which would corrupt `<N x i1>` bit-packed masks
+            // and keep numeric vectors pinned to memory.
+            if let ExprNode::Index { slice, index } = &left.value
+                && let Type::Simd(lane, n) = cx.node_types[&slice.id].clone()
+            {
+                let vec_ptr = lower_lvalue(cx, slice);
+                let idx_val = lower_expr(cx, index);
+                let val = lower_expr(cx, value);
+                if cx.is_terminated() {
+                    return;
+                }
+                let simd_ty = Type::Simd(lane.clone(), n.clone());
+                let idx_ty = cx.node_types[&index.id].clone();
+                let old_vec = cx.fresh_reg();
+                cx.emit(Inst::Load { dst: old_vec, ptr: vec_ptr, ty: simd_ty.clone(), align: None });
+                let new_vec = cx.fresh_reg();
+                cx.emit(Inst::InsertLane {
+                    dst: new_vec,
+                    vec: Value::Reg(old_vec),
+                    val,
+                    index: idx_val,
+                    index_ty: idx_ty,
+                    ty: *lane,
+                    size: n.expect_lit(),
+                });
+                cx.emit(Inst::Store { ptr: vec_ptr, val: Value::Reg(new_vec), ty: simd_ty, align: None });
+                return;
+            }
             let ptr = lower_lvalue(cx, left);  // see below
             let val = lower_expr(cx, value);
             // a diverging RHS (`x = abort(...)`) terminated the block and yielded
@@ -404,7 +410,7 @@ fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
 /// Allocas can be emitted upfront in the entry block.
 fn collect_locals<'a>(stmt: &Stmt<'a>, enums: &HashMap<DefId, EnumDef<'a>>, out: &mut Vec<(usize, &'a str, Type<'a>)>) {
     match &stmt.value {
-        StmtNode::Declare { name, value, .. } => {
+        StmtNode::Declare { name, .. } => {
             let ty = stmt.declared_ty().clone();
             // A `let x: !` local has no storage: its only valid initializer is a
             // diverging expression, which terminates the block before the binding
@@ -413,28 +419,9 @@ fn collect_locals<'a>(stmt: &Stmt<'a>, enums: &HashMap<DefId, EnumDef<'a>>, out:
             if ty == Type::Never {
                 return;
             }
-            // key by the Declare stmt's node id (its binding identity)
-            match ty {
-                // A struct/array/data-enum *literal* used to alloca at its own
-                // site, which sits inside any enclosing loop body and grows the
-                // stack every iteration. Hoist one slot to the entry block; the
-                // Declare arm fills it in place via store_target. A fixed array
-                // copied from a place gets a hoisted slot too. Other non-literal
-                // aggregate declares (a call, incl. a data-enum constructor, or a
-                // struct var copy) still adopt or copy in lower_stmt and are not
-                // pre-allocated here.
-                _ if is_aggregate_ty(&ty, enums) => {
-                    let literal = matches!(value.value,
-                        ExprNode::Struct { .. } | ExprNode::Slice(_) | ExprNode::Tuple(_) | ExprNode::Repeat { .. });
-                    // a fixed array bound to anything but a call is copied into a
-                    // slot of its own (value semantics); hoist that slot as well.
-                    let array_copy = matches!(ty, Type::Array(..)) && !matches!(value.value, ExprNode::Call { .. });
-                    if literal || array_copy {
-                        out.push((stmt.id, name, ty));
-                    }
-                }
-                _ => out.push((stmt.id, name, ty)),
-            }
+            // Hoist every local variable (scalars and aggregates alike) to the
+            // entry block so loop-local bindings never grow the stack dynamically.
+            out.push((stmt.id, name, ty));
         }
         StmtNode::Block(stmts) => {
             for s in stmts { collect_locals(s, enums, out); }
@@ -689,6 +676,7 @@ pub fn lower<'a>(
         loop_stack: vec![],
         env: HashMap::new(),
         globals: HashMap::new(),
+        exported_fns: std::collections::HashSet::new(),
         types: typecheck_context.types.clone(),
         // the seam: from here on the pipeline works in emitted names, and this
         // is the only place the two representations meet.
@@ -713,11 +701,19 @@ pub fn lower<'a>(
     let mut globals = Vec::new();
     let mut enum_unions = HashMap::new();
 
-    // register every global up front so a function can reference one declared
-    // later in the file.
+    // register every global and `@export` function up front so calls can
+    // reference items declared later in the file.
     for toplevel in program {
-        if let TopLevelNode::Global { name, ty, .. } = &toplevel.value {
-            cx.globals.insert(name, ty.clone());
+        match &toplevel.value {
+            TopLevelNode::Global { name, ty, .. } => {
+                cx.globals.insert(name, ty.clone());
+            }
+            TopLevelNode::Function { name, attributes, generics, .. }
+                if generics.is_empty() && attributes.iter().any(|a| a.value.name == "export") =>
+            {
+                cx.exported_fns.insert(name);
+            }
+            _ => {}
         }
     }
 
@@ -763,11 +759,13 @@ pub fn lower<'a>(
                     .filter(|(_, ty)| !is_generic_type(&type_params, ty))
                     .map(|(_, ty)| ty.clone())
                     .collect();
+                let variadic = concrete_params.len() < params.len();
                 externs.push(ExternDecl {
                     name,
                     attributes: attributes.clone(),
                     params: concrete_params,
                     return_type: return_type.clone(),
+                    variadic,
                 });
             }
             // generic struct templates carry `Param` fields and are never laid out

@@ -1,0 +1,16 @@
+// An open `without Alloc, IO` clause does not satisfy an exhaustive `with []`
+// trait contract.
+//@ error: open effect clause
+trait Pure {
+    fn step(*self) -> i32 with []
+}
+
+struct Filter { x: i32 }
+
+extend Filter: Pure {
+    fn step(*self) -> i32 without Alloc, IO {
+        return self.x
+    }
+}
+
+fn main() -> i32 { return 0 }

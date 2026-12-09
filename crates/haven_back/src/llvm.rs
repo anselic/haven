@@ -197,6 +197,10 @@ struct EmitCtx<'a> {
     /// Symbols already declared or defined in this module (from `module.externs`
     /// and `module.functions`), so `extra_decls` never emits a duplicate `declare`.
     declared_syms: std::collections::HashSet<String>,
+    /// Variadic C externs: name -> `(fixed_source_param_count, "(fixed_llvm_types, ...)")`.
+    /// Calls to these emit the explicit variadic LLVM function signature and apply
+    /// C default argument promotions (`f32 -> f64`, narrow ints -> `i32`).
+    variadic_externs: HashMap<String, (usize, String)>,
     /// When the function currently being emitted returns a struct in registers
     /// (Direct class), this holds the local slot the body writes the result
     /// into, its coerced register pieces, and the struct's exact byte size - so
@@ -436,6 +440,10 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
             // %result = call <return_type> <callee>(<arg_type> <arg_val>, ...)
             // where <callee> is either a function symbol @name or a fn-pointer %reg
             let is_llvm_intrinsic = matches!(&callee, Callee::Direct(name) if name.starts_with("llvm."));
+            let variadic = match &callee {
+                Callee::Direct(name) => cx.variadic_externs.get(*name).cloned(),
+                Callee::Indirect(_) => None,
+            };
             let callee_str = match &callee {
                 Callee::Direct(name) => format!("@{}", ir_symbol(name)),
                 Callee::Indirect(val) => emit_value(val.clone()),
@@ -443,7 +451,8 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
             // Expand arguments, coercing Direct-class by-value structs into their
             // registers (the loads land before the call, above).
             let mut arg_frags: Vec<String> = Vec::new();
-            for (val, ty) in args {
+            for (arg_idx, (val, ty)) in args.into_iter().enumerate() {
+                let is_vararg = variadic.as_ref().is_some_and(|(fixed, _)| arg_idx >= *fixed);
                 match &ty {
                     _ if cx.is_aggregate_ty(&ty) => match cx.abi_of(&ty) {
                         Abi::Direct(regs) => {
@@ -472,6 +481,25 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                             arg_frags.push(format!("ptr align {align} {copy}"));
                         }
                     },
+                    // C default argument promotions for variadic arguments:
+                    // `f32 -> f64` and integers narrower than `i32` -> `i32`.
+                    Type::Float32 if is_vararg => {
+                        let promoted = cx.abi_tmp();
+                        emitln!(cx, "    {promoted} = fpext float {} to double", emit_value(val));
+                        arg_frags.push(format!("double {promoted}"));
+                    }
+                    Type::Bool | Type::Uint8 | Type::Uint16 if is_vararg => {
+                        let promoted = cx.abi_tmp();
+                        let from = emit_type(&ty, &cx.types, &cx.symbols);
+                        emitln!(cx, "    {promoted} = zext {from} {} to i32", emit_value(val));
+                        arg_frags.push(format!("i32 {promoted}"));
+                    }
+                    Type::Int8 | Type::Int16 if is_vararg => {
+                        let promoted = cx.abi_tmp();
+                        let from = emit_type(&ty, &cx.types, &cx.symbols);
+                        emitln!(cx, "    {promoted} = sext {from} {} to i32", emit_value(val));
+                        arg_frags.push(format!("i32 {promoted}"));
+                    }
                     _ => {
                         let ext = if is_llvm_intrinsic { None } else { cx.scalar_ext(&ty) };
                         let ext_s = ext_suffix(ext);
@@ -480,6 +508,7 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                 }
             }
             let args_str = arg_frags.join(", ");
+            let varargs_sig = variadic.as_ref().map(|(_, sig)| format!(" {sig}")).unwrap_or_default();
             match sret {
                 Some((slot, ret_ty)) => match cx.abi_of(&ret_ty) {
                     // Direct struct return: the call yields the coerced aggregate;
@@ -487,7 +516,7 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                     Abi::Direct(regs) => {
                         let agg_ty = coerced_aggregate_ty(&regs);
                         let r = cx.abi_tmp();
-                        emitln!(cx, "    {r} = call {agg_ty} {callee_str}({args_str})");
+                        emitln!(cx, "    {r} = call {agg_ty}{varargs_sig} {callee_str}({args_str})");
                         let vals: Vec<String> = if regs.len() == 1 {
                             vec![r]
                         } else {
@@ -509,7 +538,7 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                         } else {
                             format!("{sret_arg}, {args_str}")
                         };
-                        emitln!(cx, "    call void {callee_str}({all_args})");
+                        emitln!(cx, "    call void{varargs_sig} {callee_str}({all_args})");
                     }
                 },
                 None => {
@@ -526,7 +555,7 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                             cx.current_fast_math_flags.to_ir(),
                         _ => String::new(),
                     };
-                    emitln!(cx, "    {dst_prefix}call{flags} {ret_ext}{call_ty} {callee_str}({args_str})");
+                    emitln!(cx, "    {dst_prefix}call{flags} {ret_ext}{call_ty}{varargs_sig} {callee_str}({args_str})");
                 }
             }
         }
@@ -743,6 +772,12 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
             let lane = emit_type(&ty, &cx.types, &cx.symbols);
             let idx = emit_type(&index_ty, &cx.types, &cx.symbols);
             emitln!(cx, "    {dst} = extractelement <{size} x {lane}> {}, {idx} {}", emit_value(vec), emit_value(index));
+        }
+        InsertLane { dst, vec, val, index, index_ty, ty, size } => {
+            let lane = emit_type(&ty, &cx.types, &cx.symbols);
+            let idx = emit_type(&index_ty, &cx.types, &cx.symbols);
+            emitln!(cx, "    {dst} = insertelement <{size} x {lane}> {}, {lane} {}, {idx} {}",
+                emit_value(vec), emit_value(val), emit_value(index));
         }
         Shuffle { dst, value_size, v0, v1, ty, size, mask } => {
             let ty_str = emit_type(&ty, &cx.types, &cx.symbols);
@@ -1100,7 +1135,15 @@ fn emit_extern<'a>(cx: &mut EmitCtx<'a>, ext: ExternDecl<'a>) {
             emit_type(ty, &cx.types, &cx.symbols),
         ),
     };
-    emitln!(cx, "declare {ret_str} @{}({}){attrs_str}", ir_symbol(ext.name), params.join(", "));
+    let fixed_count = ext.params.len();
+    if ext.variadic {
+        params.push("...".to_string());
+    }
+    let params_joined = params.join(", ");
+    if ext.variadic {
+        cx.variadic_externs.insert(ext.name.to_string(), (fixed_count, format!("({params_joined})")));
+    }
+    emitln!(cx, "declare {ret_str} @{}({params_joined}){attrs_str}", ir_symbol(ext.name));
 }
 
 /// The LLVM parameter type(s) for a single source-level parameter of type `ty`.
@@ -1315,6 +1358,7 @@ pub fn emit_for_target<'a>(module: Module<'a>, target: TargetSpec) -> String {
         sret_direct: None,
         extra_decls: std::collections::BTreeSet::new(),
         declared_syms: std::collections::HashSet::new(),
+        variadic_externs: HashMap::new(),
     };
     emit_module(&mut cx, module);
     for decl in std::mem::take(&mut cx.extra_decls) {
@@ -1334,7 +1378,7 @@ mod tests {
     use std::collections::HashSet;
 
     fn ext<'a>(name: &'a str, params: Vec<Type<'a>>, return_type: Type<'a>) -> ExternDecl<'a> {
-        ExternDecl { name, attributes: vec![], params, return_type }
+        ExternDecl { name, attributes: vec![], params, return_type, variadic: false }
     }
 
     fn forward_agg<'a>(name: &'a str, callee: &'a str, ty: Type<'a>) -> Function<'a> {

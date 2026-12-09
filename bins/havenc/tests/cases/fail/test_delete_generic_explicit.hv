@@ -1,0 +1,8 @@
+// Calling `.delete()` directly on a generic owner (e.g. `Vec<i32>`) must be
+// rejected even though monomorphization lowers it into a direct call.
+//@ error: is a destructor and cannot be called directly
+fn main() -> i32 {
+    let v = Vec::<i32>::new()
+    v.delete()
+    return 0
+}

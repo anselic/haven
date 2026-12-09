@@ -1082,7 +1082,13 @@ fn check_impl_conformance<'a>(
         // caller bounded by the trait relies on its clause. One that wrote no
         // clause inherited the trait's in the front end, so it is equal here.
         let (Some(bound), Some(m)) = (&sig.effect_clause, member) else { continue };
-        let Some(clause) = clauses.get(m.name) else { continue };
+        let Some(clause) = clauses.get(m.name) else {
+            errors.push(Error::new(imp.span,
+                format!("'{}::{}' has no effect clause, but trait '{}' requires `{}`",
+                    target, mname, trait_, bound))
+                .with_label(imp.span, format!("must satisfy `{}`", bound)));
+            continue;
+        };
         let extra: Vec<Effect> = Effect::ALL.into_iter()
             .filter(|&e| !clause.value.forbids(e) && bound.forbids(e))
             .collect();
@@ -1094,6 +1100,19 @@ fn check_impl_conformance<'a>(
                 .with_note(format!(
                     "the trait declares `{}`; an impl may narrow a trait method's effects, \
                      but not widen them", bound)));
+        } else if matches!(bound, EffectClause::With(_))
+            && matches!(clause.value, EffectClause::Without(_))
+        {
+            // An exhaustive `with [...]` contract rules out unknown/open calls;
+            // an open `without ...` denylist does not, even if it lists every
+            // named effect.
+            errors.push(Error::new(clause.span,
+                format!("'{}::{}' has an open effect clause `{}`, but trait '{}' requires exhaustive `{}`",
+                    target, mname, clause.value, trait_, bound))
+                .with_label(clause.span, format!("`{}` does not rule out unknown effects", clause.value))
+                .with_note(format!(
+                    "the trait declares `{}`; use a `with [...]` clause to satisfy an exhaustive contract",
+                    bound)));
         }
     }
 

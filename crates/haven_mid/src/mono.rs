@@ -493,22 +493,22 @@ impl<'p, 'a> Mono<'p, 'a> {
         def
     }
 
-    /// Whether the `extend` block `m` came from actually covers the instance
-    /// `base<args>` — that is, whether its `where` clause holds there.
+    /// If the `Delete` impl covers `base<args>`, return the concrete arguments
+    /// (in `m_generics` order) needed to instantiate its destructor.
     ///
-    /// Unifies rather than zipping `m.generics` against `args` positionally,
-    /// because the two need not line up: `extend Vec<Box<T>>`'s single parameter
-    /// is `T`, while the instance's single argument is `Box<i32>`.
-    fn impl_applies(&self, m: &Member<'a>, base: DefId, args: &[ConcreteArg<'a>]) -> bool {
-        if !m.generics.iter().any(|g| matches!(g,
-            GenericParam::Type { bounds, .. } if !bounds.is_empty())) {
-            return true;
-        }
-        // the arguments are in instance form (`Vec$i32`), and the `where` clause
-        // this is about to check asks whether one of them implements a trait -
-        // a question the conformance list answers in template form only. Without
-        // the round trip a conditional impl silently never applies as soon as its
-        // argument is itself generic, and the instance goes undestroyed.
+    /// Always unifies `m_self_ty` against `base<args>` rather than zipping
+    /// positionally or skipping when there are no trait bounds: `extend
+    /// Vec<Box<T>>: Delete`, `extend Pair<T, T>: Delete`, and reordered params
+    /// `extend<U, T> Pair<T, U>: Delete` all depend on unification.
+    fn destructor_args(
+        &mut self,
+        m_self_ty: &Type<'a>,
+        m_generics: &[GenericParam<'a>],
+        base: DefId,
+        args: &[ConcreteArg<'a>],
+    ) -> Option<Vec<ConcreteArg<'a>>> {
+        // The arguments are in instance form (`Vec$i32`), while conformance
+        // checks and `m_self_ty` are in template form (`Vec<i32>`).
         let concrete = Type::Named {
             def: base,
             args: args.iter().map(|a| match a {
@@ -516,48 +516,47 @@ impl<'p, 'a> Mono<'p, 'a> {
                 ConcreteArg::Const(n) => GenericArg::Const(ConstVal::Lit(*n)),
             }).collect(),
         };
-        let params: Vec<&'a str> = m.generics.iter().map(|g| match g {
+        let params: Vec<&'a str> = m_generics.iter().map(|g| match g {
             GenericParam::Type { name, .. } => *name,
             GenericParam::Const(name, _) => *name,
         }).collect();
         let mut u = Unified::default();
-        // no `scope`: this runs after substitution, so every argument is a real
-        // type and there is no parameter left whose bound could answer for it.
-        unify(&m.self_ty, &concrete, &params, &mut u)
-            && bounds_hold(self.impls, &ParamBounds::new(), &m.generics, &u)
+        if !unify(m_self_ty, &concrete, &params, &mut u)
+            || !bounds_hold(self.impls, &ParamBounds::new(), m_generics, &u)
+        {
+            return None;
+        }
+        let empty = Bindings::empty();
+        let mut out = Vec::with_capacity(m_generics.len());
+        for gp in m_generics {
+            match gp {
+                GenericParam::Type { name, .. } => {
+                    let ty = u.types.get(name)?;
+                    out.push(ConcreteArg::Type(self.subst_ty(ty, &empty)));
+                }
+                GenericParam::Const(name, _) => {
+                    let c = u.consts.get(name)?;
+                    out.push(ConcreteArg::Const(c.expect_lit()));
+                }
+            }
+        }
+        Some(out)
     }
 
     /// Mint the destructor for a freshly created generic-type instance.
-    ///
-    /// Every other method of a generic `extend` is instantiated on demand, from
-    /// the call that needs it. A destructor has no such call: the ownership pass
-    /// *synthesizes* the calls to it, and runs after monomorphization has
-    /// finished, so by the time anything wants `Vec$delete$i32` there is nobody
-    /// left to mint it. Creating the type is therefore what creates its
-    /// destructor, and the instance's `delete` is registered as a member of the
-    /// instance so the ownership pass can find it by the concrete type in hand.
-    ///
-    /// Requesting it here rather than lazily costs one specialized function per
-    /// owning instance, which is exactly the set that can need destroying.
     fn instantiate_destructor(&mut self, base: DefId, inst: DefId, args: &[ConcreteArg<'a>]) {
         let Some(m) = self.members.get(&(TyHead::Def(base), DELETE_METHOD)) else { return };
-        // a non-generic `delete` on a generic type cannot happen (the impl's
-        // parameters are the type's), but a template that never made it into the
-        // function table can - a conformance error, already reported.
         if m.generics.is_empty() || !self.templates.contains_key(m.name) { return; }
-        // a conditional impl - `extend Vec<T>: Delete where T: Delete` - does not
-        // cover every instance. `Vec<u8>` gets no destructor, and so stays `Copy`;
-        // minting one anyway would specialize a body that calls `u8::delete`.
-        if !self.impl_applies(m, base, args) { return; }
         let (name, receiver, is_pub, module) = (m.name, m.receiver, m.is_pub, m.module);
-        let mangled = self.request(name, args.to_vec(), self.cur_span);
+        let m_self_ty = m.self_ty.clone();
+        let m_generics = m.generics.clone();
+        let Some(fn_args) = self.destructor_args(&m_self_ty, &m_generics, base, args) else { return };
+        let mangled = self.request(name, fn_args, self.cur_span);
         self.defs.add_member(TyHead::Def(inst), DELETE_METHOD, Member {
             name: mangled,
             receiver,
             self_ty: Type::named(inst),
             generics: Vec::new(),
-            // inherited from the template's `Delete` impl (a trait method, so
-            // always public); the instance's destructor is as reachable as it.
             is_pub,
             module,
         });
@@ -1490,61 +1489,57 @@ pub fn monomorphize<'a>(
     // NOTE: the depth/count guards below fire after pop, i.e. after this item was
     // already built+queued - so we overshoot the cutoff by one instance. fine as
     // a backstop, just not a tight bound.
+    // Drain function, struct, and enum instantiation queues together to a
+    // fixpoint: substituting a struct/enum field can request a nested generic
+    // type whose `Delete` impl queues a new destructor function onto `m.queue`,
+    // and building that destructor can in turn request more types or functions.
     let mut instances: HashMap<DefId, Vec<TopLevel<'a>>> = HashMap::new();
-    let mut materialized = 0usize;
-    while let Some(inst) = m.queue.pop_front() {
-        let base_name = m.defs.get(inst.base).source_name;
-        materialized += 1;
-        if let Some(deep) = inst.args.iter().find_map(|a| match a {
-            ConcreteArg::Type(t) if type_depth(t) > TYPE_DEPTH_LIMIT => Some(t),
-            _ => None,
-        }) {
-            return Err(Error::new(inst.span,
-                format!("type argument nested deeper than {}", TYPE_DEPTH_LIMIT))
-                .with_label(inst.span, format!(
-                    "monomorphizing '{}' produced `{}`", base_name, deep))
-                .with_note("this usually means unbounded generic recursion: a generic \
-                            function calling itself at an ever-growing type"));
-        }
-        if materialized > INSTANTIATION_LIMIT {
-            return Err(Error::new(inst.span, format!(
-                "monomorphization exceeded {} instantiations at call to '{}'",
-                INSTANTIATION_LIMIT, base_name,
-            )));
-        }
-        let tl = m.template_of(inst.base);
-        let TopLevelNode::Function { generics, .. } = &tl.value else { unreachable!() };
-        // pair each declared generic param with its concrete arg (positional).
-        let mut bindings = Bindings::empty();
-        for (gp, arg) in generics.iter().zip(&inst.args) {
-            match (gp, arg) {
-                (GenericParam::Type { name: n, .. }, ConcreteArg::Type(t)) => {
-                    bindings.types.insert(n, t.clone());
-                }
-                (GenericParam::Const(n, ty), ConcreteArg::Const(v)) => {
-                    bindings.consts.insert(n, ConstBind { val: *v, ty: ty.clone() });
-                }
-                _ => unreachable!("generic param/arg kind mismatch - validated in typecheck"),
-            }
-        }
-        let f = m.rebuild_function(tl, &bindings, Some((inst.def, inst.mangled)));
-        instances.entry(inst.base).or_default().push(f);
-    }
-
-    // build each requested generic-struct/enum instance. substituting a field or
-    // payload type can request further instances of EITHER kind (`Box<Option<i32>>`
-    // needs `Option$i32`; `Option<Buf<i32,4>>` needs `Buf$i32$4`), so drain BOTH
-    // queues together to a fixpoint - whichever has a pending item goes next. the
-    // same depth/count guards backstop growing recursion (`struct Bad<T> { p:
-    // *Bad<*T> }`). fn instances above already seeded these queues via their
-    // param/return/body types.
     let mut struct_instances: HashMap<DefId, Vec<TopLevel<'a>>> = HashMap::new();
     let mut enum_instances: HashMap<DefId, Vec<TopLevel<'a>>> = HashMap::new();
-    let mut materialized = 0usize;
+    let mut fn_materialized = 0usize;
+    let mut type_materialized = 0usize;
     loop {
+        if let Some(inst) = m.queue.pop_front() {
+            let base_name = m.defs.get(inst.base).source_name;
+            fn_materialized += 1;
+            if let Some(deep) = inst.args.iter().find_map(|a| match a {
+                ConcreteArg::Type(t) if type_depth(t) > TYPE_DEPTH_LIMIT => Some(t),
+                _ => None,
+            }) {
+                return Err(Error::new(inst.span,
+                    format!("type argument nested deeper than {}", TYPE_DEPTH_LIMIT))
+                    .with_label(inst.span, format!(
+                        "monomorphizing '{}' produced `{}`", base_name, deep))
+                    .with_note("this usually means unbounded generic recursion: a generic \
+                                function calling itself at an ever-growing type"));
+            }
+            if fn_materialized > INSTANTIATION_LIMIT {
+                return Err(Error::new(inst.span, format!(
+                    "monomorphization exceeded {} instantiations at call to '{}'",
+                    INSTANTIATION_LIMIT, base_name,
+                )));
+            }
+            let tl = m.template_of(inst.base);
+            let TopLevelNode::Function { generics, .. } = &tl.value else { unreachable!() };
+            let mut bindings = Bindings::empty();
+            for (gp, arg) in generics.iter().zip(&inst.args) {
+                match (gp, arg) {
+                    (GenericParam::Type { name: n, .. }, ConcreteArg::Type(t)) => {
+                        bindings.types.insert(n, t.clone());
+                    }
+                    (GenericParam::Const(n, ty), ConcreteArg::Const(v)) => {
+                        bindings.consts.insert(n, ConstBind { val: *v, ty: ty.clone() });
+                    }
+                    _ => unreachable!("generic param/arg kind mismatch - validated in typecheck"),
+                }
+            }
+            let f = m.rebuild_function(tl, &bindings, Some((inst.def, inst.mangled)));
+            instances.entry(inst.base).or_default().push(f);
+            continue;
+        }
         if let Some(inst) = m.struct_queue.pop_front() {
             let base_name = m.defs.get(inst.base).source_name;
-            materialized += 1;
+            type_materialized += 1;
             if let Some(deep) = inst.args.iter().find_map(|a| match a {
                 ConcreteArg::Type(t) if type_depth(t) > TYPE_DEPTH_LIMIT => Some(t),
                 _ => None,
@@ -1556,7 +1551,7 @@ pub fn monomorphize<'a>(
                     .with_note("this usually means an unbounded generic struct: one whose \
                                 field mentions itself at an ever-growing type"));
             }
-            if materialized > INSTANTIATION_LIMIT {
+            if type_materialized > INSTANTIATION_LIMIT {
                 return Err(Error::new(inst.span, format!(
                     "monomorphization exceeded {} struct/enum instantiations at '{}'",
                     INSTANTIATION_LIMIT, base_name,
@@ -1565,8 +1560,6 @@ pub fn monomorphize<'a>(
             let tl = m.struct_templates[&inst.base];
             let TopLevelNode::Struct { generics, fields, attributes, is_pub, .. } = &tl.value
             else { unreachable!() };
-            // bind each declared param to its concrete arg (positional): type params
-            // to types, const params to values (so `[T; N]` fields substitute both).
             let mut bindings = Bindings::empty();
             for (gp, arg) in generics.iter().zip(&inst.args) {
                 match (gp, arg) {
@@ -1579,7 +1572,6 @@ pub fn monomorphize<'a>(
                     _ => unreachable!("struct generic param/arg kind mismatch - validated in typecheck"),
                 }
             }
-            // field types report against this instance's span while being substituted.
             m.cur_span = inst.span;
             let new_fields: Vec<(&'a str, Type<'a>)> = fields.iter()
                 .map(|(fname, fty)| (*fname, m.subst_ty(fty, &bindings)))
@@ -1600,7 +1592,7 @@ pub fn monomorphize<'a>(
         }
         if let Some(inst) = m.enum_queue.pop_front() {
             let base_name = m.defs.get(inst.base).source_name;
-            materialized += 1;
+            type_materialized += 1;
             if let Some(deep) = inst.args.iter().find_map(|a| match a {
                 ConcreteArg::Type(t) if type_depth(t) > TYPE_DEPTH_LIMIT => Some(t),
                 _ => None,
@@ -1612,7 +1604,7 @@ pub fn monomorphize<'a>(
                     .with_note("this usually means an unbounded generic enum: one whose \
                                 payload mentions itself at an ever-growing type"));
             }
-            if materialized > INSTANTIATION_LIMIT {
+            if type_materialized > INSTANTIATION_LIMIT {
                 return Err(Error::new(inst.span, format!(
                     "monomorphization exceeded {} struct/enum instantiations at '{}'",
                     INSTANTIATION_LIMIT, base_name,
@@ -1633,9 +1625,6 @@ pub fn monomorphize<'a>(
                     _ => unreachable!("enum generic param/arg kind mismatch - validated in typecheck"),
                 }
             }
-            // discriminants don't depend on the bound params - only payload field
-            // types are substituted; field names (real or synthesized "0"/"1") and
-            // discriminant values pass through unchanged.
             m.cur_span = inst.span;
             let new_variants: Vec<EnumVariant<'a>> = variants.iter()
                 .map(|(vname, disc, payload)| (

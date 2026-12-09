@@ -1,0 +1,25 @@
+// Writing individual lanes of a `simd<bool, N>` mask uses `insertelement`
+// rather than byte-strided `gep i1`, so adjacent stack slots stay intact.
+import std/simd { simd_splat, any, all }
+
+fn main() -> i32 {
+    let guard_lo: u64 = 11111111u64
+    let z = simd_splat::<i32, 8>(0)
+    let m: simd<bool, 8> = z > z
+    let guard_hi: u64 = 22222222u64
+
+    m[0] = true
+    m[3] = true
+    m[7] = true
+    m[3] = false
+
+    println(m[0])
+    println(m[1])
+    println(m[3])
+    println(m[7])
+    println(any(m))
+    println(all(m))
+    println(guard_lo)
+    println(guard_hi)
+    return 0
+}

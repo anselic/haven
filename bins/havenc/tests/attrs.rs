@@ -196,6 +196,50 @@ fn main() -> i32 {
 }
 
 #[test]
+fn loop_local_struct_with_method_reuses_entry_stack_slot() {
+    // A loop-local struct bound from a call or var copy and passed by `*self`
+    // to a method must hoist its slot to the entry block instead of growing
+    // the stack dynamically on every iteration.
+    let dir = tempfile::tempdir().unwrap();
+    let ir = compile_ir(dir.path(), r#"
+struct State { a: [i32; 8], acc: i32 }
+extend State {
+    fn bump(*self, x: i32) { self.acc = self.acc + x }
+}
+
+@inline(never)
+fn make(x: i32) -> State { return State { a: [x; 8], acc: x } }
+
+@export
+fn main() -> i32 {
+    let base: State = make(1)
+    let i: i32 = 0
+    let total: i32 = 0
+    while i < 1000000 {
+        let s: State = make(1)
+        s.bump(2)
+        let copy: State = base
+        copy.bump(3)
+        total = total + s.acc + copy.acc - 7
+        i = i + 1
+    }
+    if total == 0 { return 0 }
+    return 1
+}
+"#);
+    let main = ir.split("define ").find(|part| part.contains("@main("))
+        .unwrap_or_else(|| panic!("missing main in:\n{ir}"));
+    let entry_end = main.find("b1:").expect("loop must have a second block");
+    // Exactly 3 slots (`base`, `s`, `copy`), all in the entry block.
+    assert_eq!(main.matches("alloca %").count(), 3, "{main}");
+    assert_eq!(main[..entry_end].matches("alloca %").count(), 3, "{main}");
+
+    let status = std::process::Command::new(dir.path().join("app"))
+        .status().expect("failed to run fixture");
+    assert!(status.success(), "loop stack-slot test failed: {status}");
+}
+
+#[test]
 fn inline_hints_become_llvm_function_attributes() {
     let dir = tempfile::tempdir().unwrap();
     let ir = ir(dir.path());

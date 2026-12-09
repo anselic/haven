@@ -1,0 +1,38 @@
+// Data enums with 16/32-byte SIMD payloads and 2-byte payloads must align
+// `$payload` to the variant's required alignment (not capped at 8B or 1B).
+import std/simd { simd_splat }
+
+enum SimdVal {
+    Empty,
+    V4(simd<f32, 4>),
+    V8(simd<f32, 8>),
+}
+
+@repr(u8)
+enum Small16 {
+    None,
+    Val(i16),
+}
+
+@inline(never)
+fn sum_simd(v: SimdVal) -> f32 {
+    match v {
+        SimdVal::Empty -> { return 0.0 }
+        SimdVal::V4(x) -> { return x[0] + x[1] + x[2] + x[3] }
+        SimdVal::V8(x) -> { return x[0] + x[7] }
+    }
+}
+
+fn main() -> i32 {
+    println(sizeof::<Small16>())
+    let a = SimdVal::V4(simd_splat::<f32, 4>(2.5))
+    let b = SimdVal::V8(simd_splat::<f32, 8>(3.0))
+    println(sum_simd(a))
+    println(sum_simd(b))
+    let s = Small16::Val(1234i16)
+    match s {
+        Small16::Val(n) -> { println(n) }
+        Small16::None -> { println(0) }
+    }
+    return 0
+}

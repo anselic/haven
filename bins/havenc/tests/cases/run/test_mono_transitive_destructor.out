@@ -1,0 +1,4 @@
+drop Inner
+drop Pair<T,T>
+drop Res<i32> 7
+drop Inner

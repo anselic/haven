@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use haven_common::ast::*;
 use haven_common::defs::DefId;
 use haven_common::layout::TypeTable;
@@ -265,6 +265,10 @@ pub struct LowerCtx<'a> {
     /// Module-level globals in scope: final emitted name -> type. Referenced as
     /// bare vars, distinct from `env` (locals/params), which shadow these.
     pub globals: HashMap<&'a str, Type<'a>>,
+    /// Functions marked `@export`: their slice parameters are lowered as two
+    /// separate `(ptr, u64)` parameters, so Haven call sites must split slices
+    /// the same way.
+    pub exported_fns: HashSet<&'a str>,
     pub types: TypeTable<'a>, // from typecheck
     /// Emitted symbol per definition, for the aggregates this module declares.
     pub symbols: HashMap<DefId, &'a str>,

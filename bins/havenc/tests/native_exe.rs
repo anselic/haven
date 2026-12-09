@@ -290,3 +290,61 @@ fn main() -> i32 {
         String::from_utf8_lossy(&run.stderr));
     assert_eq!(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"), "ok\n");
 }
+
+/// Variadic C externs emit `, ...`, explicit variadic call signatures, and
+/// C default argument promotions (`f32 -> f64`, narrow ints -> `i32`).
+#[test]
+fn variadic_c_extern_promotes_args_and_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    scaffold(dir.path(), &[
+        ("varargs.c", r#"
+#include <stdarg.h>
+#include <stdint.h>
+
+double c_vararg_f32_double(int32_t tag, ...) {
+    va_list ap;
+    va_start(ap, tag);
+    double v = va_arg(ap, double);
+    va_end(ap);
+    return v + (double)tag;
+}
+
+int32_t c_vararg_i8_int(int32_t tag, ...) {
+    va_list ap;
+    va_start(ap, tag);
+    int v = va_arg(ap, int);
+    va_end(ap);
+    return tag + v;
+}
+"#),
+        ("main.hv", r#"
+extern c_vararg_f32_double<T>(tag: i32, x: T) -> f64
+extern c_vararg_i8_int<T>(tag: i32, x: T) -> i32
+
+fn main() -> i32 {
+    let a = c_vararg_f32_double(10, 2.5f32)
+    if a != 12.5 { return 1 }
+    let b = c_vararg_i8_int(100, -7i8)
+    if b != 93 { return 2 }
+    let c = c_vararg_i8_int(100, 200u8)
+    if c != 300 { return 3 }
+    println("ok")
+    return 0
+}
+"#),
+    ]);
+    let out = dir.path().join("varargs_prog");
+
+    let res = common::havenc_cmd()
+        .current_dir(dir.path())
+        .arg("main.hv")
+        .arg("--c-file").arg("varargs.c")
+        .arg("-o").arg(&out)
+        .output().expect("failed to spawn havenc");
+    assert!(res.status.success(),
+        "compiling variadic test failed:\n{}", String::from_utf8_lossy(&res.stderr));
+
+    let run = std::process::Command::new(&out).output().expect("failed to run built binary");
+    assert!(run.status.success(), "variadic binary exited {:?}", run.status.code());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"), "ok\n");
+}

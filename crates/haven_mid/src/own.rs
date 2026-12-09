@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 
 use haven_common::ast::*;
-use haven_common::defs::{DefId, TyHead};
+use haven_common::defs::{deinstance, DefId, TyHead};
 use haven_common::layout::TypeTable;
 
 use crate::intrinsics::Intrinsic;
@@ -457,6 +457,17 @@ impl<'a, 'c> Checker<'a, 'c> {
                             .with_note("it is called for you when the value is destroyed"));
                     }
                 } else {
+                    // Mono rewrites generic method calls (`v.delete()` on `Vec<i32>`)
+                    // into direct `Call { func: Var(mangled) }` calls, bypassing
+                    // `cx.method_calls`; catch direct destructor calls here too.
+                    if let ExprNode::Var(name) = func.value
+                        && self.model.delete_fns.contains(name)
+                    {
+                        self.push(Error::new(e.span, format!(
+                            "'{}' is a destructor and cannot be called directly", DELETE_METHOD))
+                            .with_label(e.span, "calling it here would release the resource twice")
+                            .with_note("it is called for you when the value is destroyed"));
+                    }
                     self.visit(func);
                 }
                 for a in args { self.consume(a); }
@@ -1252,6 +1263,19 @@ impl<'a, 'c> Checker<'a, 'c> {
 
             StmtNode::Return(Some(e)) => {
                 self.consume(&e);
+                // Expand `return drop_in_place::<T>(p, n)` in a `void` fn just
+                // like `StmtNode::Expr`, so elements are actually destroyed and
+                // effects checking sees the destructor calls.
+                if let Some(elem_ty) = self.drop_in_place_target(&e) {
+                    let elem_drops = self.model.drops_for(&elem_ty);
+                    if !elem_drops.is_empty() {
+                        self.expand_drop_in_place(e, elem_ty, &elem_drops, span, out);
+                        let drops = self.unwind(0, span);
+                        out.extend(drops);
+                        out.push(Metadata { span, id, value: StmtNode::Return(None) });
+                        return true;
+                    }
+                }
                 let drops = self.unwind(0, span);
                 if drops.is_empty() {
                     out.push(Metadata { span, id, value: StmtNode::Return(Some(e)) });
@@ -1491,9 +1515,15 @@ pub fn ownership_check<'a>(
     for (inst, i) in cx.instances.iter() {
         if deletes.contains_key(inst) { continue; }
         let Some(&name) = deletes.get(&i.template) else { continue };
-        let concrete_impl = cx.members.get(&(TyHead::Def(i.template), DELETE_METHOD))
-            .is_some_and(|m| m.generics.is_empty());
-        if concrete_impl { deletes.insert(*inst, name); }
+        let Some(m) = cx.members.get(&(TyHead::Def(i.template), DELETE_METHOD)) else { continue };
+        if !m.generics.is_empty() { continue; }
+        // Only share the concrete impl when this instance actually matches
+        // `m.self_ty` (e.g. `extend Res<i32>: Delete` covers `Res<i32>`, not `Res<f64>`).
+        let concrete = deinstance(&cx.instances, &Type::named(*inst));
+        let mut u = Unified::default();
+        if unify(&m.self_ty, &concrete, &[], &mut u) {
+            deletes.insert(*inst, name);
+        }
     }
 
     if deletes.is_empty() { return Ok(()); }

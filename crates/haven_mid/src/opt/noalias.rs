@@ -125,6 +125,11 @@ fn infer_pointer_params(function: &mut Function<'_>) {
                 expose_value(&mut exposed, vec);
                 expose_value(&mut exposed, index);
             }
+            Inst::InsertLane { vec, val, index, .. } => {
+                expose_value(&mut exposed, vec);
+                expose_value(&mut exposed, val);
+                expose_value(&mut exposed, index);
+            }
             Inst::Call { .. } => unreachable!("calls excluded above"),
         }
     }

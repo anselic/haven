@@ -1,0 +1,63 @@
+// Verifies:
+// 1. Transitive generic destructors (`Outer<T> { inner: Inner<T> }`) are
+//    materialized by mono's combined fixpoint loop.
+// 2. Specialized `extend Pair<T, T>: Delete` matches `Pair<i32, i32>` and not
+//    `Pair<i32, f32>`.
+// 3. Concrete `extend Res<i32>: Delete` applies only to `Res<i32>`, not `Res<f64>`.
+// 4. `return drop_in_place::<T>(p, n)` actually executes the destructor.
+import std/alloc { alloc, dealloc }
+
+struct Inner<T> { val: T }
+extend Inner<T>: Delete {
+    fn delete(*self) { println("drop Inner") }
+}
+
+struct Outer<T> { inner: Inner<T> }
+
+struct Pair<A, B> { a: A, b: B }
+extend Pair<T, T>: Delete {
+    fn delete(*self) { println("drop Pair<T,T>") }
+}
+
+struct Res<T> { v: T }
+extend Res<i32>: Delete {
+    fn delete(*self) { println(f"drop Res<i32> {self.v}") }
+}
+
+fn check_outer() {
+    let o = Outer::<i32> { inner: Inner::<i32> { val: 1 } }
+}
+
+fn check_pair() {
+    let same = Pair::<i32, i32> { a: 1, b: 2 }
+    let diff = Pair::<i32, f32> { a: 1, b: 2.0 }
+    let _copy = diff
+}
+
+fn check_res() {
+    let r1 = Res::<i32> { v: 7 }
+    let r2 = Res::<f64> { v: 3.5 }
+    let _copy = r2
+}
+
+fn drop_one(p: *Inner<i32>) {
+    return drop_in_place::<Inner<i32>>(p, 1u64)
+}
+
+fn drop_outer_f64(p: *Outer<f64>) {
+    // `Inner<f64>` is never named in any function - only discovered when
+    // `Outer<f64>`'s field is substituted during struct monomorphization.
+    drop_in_place::<Outer<f64>>(p, 0u64)
+}
+
+fn main() -> i32 {
+    check_outer()
+    check_pair()
+    check_res()
+    let p = alloc::<Inner<i32>>(1u64).unwrap()
+    ptr_write::<Inner<i32>>(p, Inner::<i32> { val: 9 })
+    drop_one(p)
+    dealloc::<Inner<i32>>(p)
+    drop_outer_f64(null::<*Outer<f64>>())
+    return 0
+}

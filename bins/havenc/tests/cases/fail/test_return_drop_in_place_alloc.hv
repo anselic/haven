@@ -1,0 +1,19 @@
+// `return drop_in_place::<T>(p, n)` must expand `T`'s destructor so effects
+// checking catches any allocation inside `T::delete`.
+//@ error: has effect clause `without Alloc` but may allocate
+import std/alloc { alloc, dealloc }
+
+struct Owner { p: *i32 }
+extend Owner: Delete {
+    fn delete(*self) { dealloc::<i32>(self.p) }
+}
+
+fn clean(ptr: *Owner) without Alloc {
+    return drop_in_place::<Owner>(ptr, 1u64)
+}
+
+fn main() -> i32 {
+    let o = Owner { p: alloc::<i32>(1u64).unwrap() }
+    clean(&o)
+    return 0
+}

@@ -42,21 +42,25 @@ pub(crate) fn enum_agg_deps_ready<'a>(
 }
 
 /// The `$payload` byte-blob type for a data enum's aggregate: an array sized to
-/// hold the largest variant, chunked so the array's natural alignment matches
-/// `needed_align` - the max any variant's payload requires. A plain `[N x i8]`
-/// is always align 1, which under-reports whenever a variant holds a pointer or
-/// `f64` (align 8): the payload would then sit right after a 4-byte `i32` tag at
-/// offset 4, misaligned versus a C `struct { int tag; union { ... }; }`. `i32`/
-/// `i64` chunks instead let LLVM's layout (and our `layout` module, which
-/// mirrors it) pad and align the field correctly - no change at access sites,
-/// since a `FieldPtr` re-bases through the variant's own payload struct and
-/// never sees `$payload`'s element type. Alignments above 8 (e.g. SIMD) are not
-/// modeled and stay under-aligned; nothing exercises that yet.
+/// Build the `$payload` field type: an array of integer or SIMD chunks large
+/// enough to hold the largest variant, chunked so the array's natural alignment
+/// matches `needed_align` - the max any variant's payload requires.
+///
+/// Alignments of 16+ bytes (e.g. `simd<f32, 4>` at align 16, `simd<f32, 8>` at
+/// align 32) use `<K x i64>` vector chunks so LLVM aligns `$payload` properly
+/// for aligned vector loads/stores (`movaps`/`vmovaps`). Alignment 2 uses `i16`
+/// so `@repr(u8)` enums with `i16`/`u16` payloads place `$payload` at offset 2.
 pub(crate) fn payload_blob_type<'a>(bytes: usize, needed_align: usize) -> Type<'a> {
-    let (chunk, chunk_size) = if needed_align >= 8 {
+    let (chunk, chunk_size) = if needed_align >= 16 {
+        let align = needed_align.next_power_of_two();
+        let lanes = (align / 8).clamp(2, 64);
+        (Type::Simd(Box::new(Type::Int64), ConstVal::Lit(lanes)), lanes * 8)
+    } else if needed_align >= 8 {
         (Type::Int64, 8)
     } else if needed_align >= 4 {
         (Type::Int32, 4)
+    } else if needed_align >= 2 {
+        (Type::Int16, 2)
     } else {
         (Type::Int8, 1)
     };

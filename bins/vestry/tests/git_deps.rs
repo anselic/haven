@@ -180,3 +180,25 @@ fn rejects_more_than_one_ref() {
     assert!(!res.status.success(), "build should reject two pinned refs");
     assert!(err(&res).contains("at most one"), "error should explain the rule:\n{}", err(&res));
 }
+
+#[test]
+fn rejects_dash_prefixed_url_and_rev() {
+    let work = tempfile::tempdir().unwrap();
+    let home = work.path().join("home");
+
+    // A URL starting with `-` must be rejected before reaching `git clone`.
+    let app1 = work.path().join("app1");
+    make_app(&app1, "{ git = \"--upload-pack=sh -c true\" }");
+    let res1 = vestry_env(&app1, &["build"], &[("VESTRY_HOME", home.as_path())]);
+    assert!(!res1.status.success());
+    assert!(err(&res1).contains("must not start with `-`"), "got:\n{}", err(&res1));
+
+    // A rev starting with `-` must be rejected before reaching `git rev-parse`.
+    let lib = tempfile::tempdir().unwrap();
+    let (url, _sha) = make_lib_repo(lib.path());
+    let app2 = work.path().join("app2");
+    make_app(&app2, &format!("{{ git = \"{url}\", rev = \"--help\" }}"));
+    let res2 = vestry_env(&app2, &["build"], &[("VESTRY_HOME", home.as_path())]);
+    assert!(!res2.status.success());
+    assert!(err(&res2).contains("must not start with `-`"), "got:\n{}", err(&res2));
+}

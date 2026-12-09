@@ -151,6 +151,8 @@ pub enum Inst<'a> {
     Select { dst: Register, mask: Value, a: Value, b: Value, ty: Type<'a> },
     // %dst = extractelement <size x ty> %vec, index_ty %index (read one lane)
     ExtractLane { dst: Register, vec: Value, index: Value, index_ty: Type<'a>, ty: Type<'a>, size: usize },
+    // %dst = insertelement <size x ty> %vec, ty %val, index_ty %index (write one lane)
+    InsertLane { dst: Register, vec: Value, val: Value, index: Value, index_ty: Type<'a>, ty: Type<'a>, size: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +219,8 @@ pub struct ExternDecl<'a> {
     pub attributes: Vec<Attribute<'a>>,
     pub params: Vec<Type<'a>>,
     pub return_type: Type<'a>,
+    /// True when the extern accepts C variadic arguments (`...`) after `params`.
+    pub variadic: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -47,7 +47,10 @@ pub fn checkout(name: &str, dep: &GitDep) -> Result<PathBuf, String> {
             let _ = std::fs::remove_dir_all(&db);
         }
         status(Status::Fetching, format_args!("{name} ({url})"));
-        run_git(Path::new("."), &["clone", "--quiet", url, &db.to_string_lossy()])
+        if url.starts_with('-') {
+            return Err(format!("dependency `{name}`: invalid git url `{url}` (must not start with `-`)"));
+        }
+        run_git(Path::new("."), &["clone", "--quiet", "--", url, &db.to_string_lossy()])
             .map_err(|e| format!("dependency `{name}`: failed to clone `{url}`: {e}"))?;
         fetched = true;
     }
@@ -168,6 +171,9 @@ fn fetch(db: &Path, name: &str) -> Result<(), String> {
 
 /// Resolve a revision expression to a full commit SHA within `db`. Runs offline.
 fn rev_parse(db: &Path, refspec: &str) -> Result<String, String> {
+    if refspec.starts_with('-') {
+        return Err(format!("invalid git revision `{refspec}` (must not start with `-`)"));
+    }
     let out = run_git(db, &["rev-parse", "--verify", "--quiet", refspec])?;
     let sha = out.trim().to_string();
     if sha.is_empty() {

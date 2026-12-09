@@ -1,0 +1,25 @@
+// Calling a `*self` method on a `const` global, its field, or its fixed-array
+// element must copy into a mutable stack slot rather than writing into .rodata.
+struct Counter { n: i32 }
+extend Counter {
+    fn bump(*self) -> i32 {
+        self.n = self.n + 1
+        return self.n
+    }
+}
+
+struct Holder { inner: Counter }
+
+const G_COUNTER: Counter = Counter { n: 10 }
+const G_HOLDER: Holder = Holder { inner: Counter { n: 20 } }
+const G_ARR: [Counter; 2] = [Counter { n: 30 }, Counter { n: 40 }]
+
+fn main() -> i32 {
+    println(G_COUNTER.bump())
+    println(G_COUNTER.n)
+    println(G_HOLDER.inner.bump())
+    println(G_HOLDER.inner.n)
+    println(G_ARR[1].bump())
+    println(G_ARR[1].n)
+    return 0
+}

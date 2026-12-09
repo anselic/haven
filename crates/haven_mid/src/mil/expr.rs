@@ -329,6 +329,7 @@ fn intrinsic_symbol<'a>(
         attributes: Vec::new(),
         params: arg_tys,
         return_type: return_type.clone(),
+        variadic: false,
     });
     symbol
 }
@@ -826,6 +827,7 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
         // `method_calls`. Lower to a direct call to the desugared function, passing
         // the adjusted receiver (address-of, or as-is) as the leading `self` arg.
         ExprNode::Call { func, args, .. } if cx.method_calls.contains_key(&expr.id) => {
+            let store_target = cx.store_target.take();
             let mc = cx.method_calls[&expr.id].clone();
             let base = match &func.value {
                 ExprNode::Access { base, .. } => base,
@@ -851,6 +853,10 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 return Value::Const(Const::Undef);
             }
 
+            if cx.exported_fns.contains(mc.target) {
+                lowered_args = split_export_slice_args(cx, lowered_args);
+            }
+
             let callee = Callee::Direct(mc.target);
             let return_type = mc.return_type.clone();
             // a `!`-returning method never comes back - void call + unreachable.
@@ -860,7 +866,7 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 return Value::Const(Const::Undef);
             }
             if is_aggregate_ty(&return_type, &cx.enums) {
-                let slot = alloca_aggregate(cx, &return_type);
+                let slot = store_target.unwrap_or_else(|| alloca_aggregate(cx, &return_type));
                 cx.emit(Inst::Call {
                     dst: None, callee, args: lowered_args,
                     return_type: Type::Void, sret: Some((slot, return_type.clone())),
@@ -888,6 +894,7 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                         return construct_data_variant(cx, ename, path, c, args);
                     }
                 }
+            let store_target = cx.store_target.take();
             cx.emit(Inst::Comment(format!("call {}(...)", func.value)));
             // a bare name that isn't a local/param/global is a top-level function
             // -> direct call. Anything else (a local holding a fn pointer, a struct
@@ -903,7 +910,7 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 Some(Type::Function { params, .. }) => params,
                 _ => vec![],
             };
-            let lowered_args: Vec<(Value, Type<'a>)> = args.iter().enumerate().map(|(i, arg)| {
+            let mut lowered_args: Vec<(Value, Type<'a>)> = args.iter().enumerate().map(|(i, arg)| {
                 let arg_ty = cx.node_types[&arg.id].clone();
                 let val = lower_expr(cx, arg);
                 let param_ty = param_tys.get(i).cloned()
@@ -916,6 +923,12 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             // the call itself is unreachable, so drop it.
             if cx.is_terminated() {
                 return Value::Const(Const::Undef);
+            }
+
+            if let Callee::Direct(name) = callee
+                && cx.exported_fns.contains(name)
+            {
+                lowered_args = split_export_slice_args(cx, lowered_args);
             }
 
             let return_type = cx.node_types[&expr.id].clone();
@@ -932,9 +945,9 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 return Value::Const(Const::Undef);
             }
             if is_aggregate_ty(&return_type, &cx.enums) {
-                // if sret, allocate the result slot here and hand the callee a
-                // pointer to it. The call returns void & the slot is the value
-                let slot = alloca_aggregate(cx, &return_type);
+                // if sret, use the hoisted local slot if given, otherwise allocate
+                // a fresh result slot here.
+                let slot = store_target.unwrap_or_else(|| alloca_aggregate(cx, &return_type));
                 cx.emit(Inst::Call {
                     dst: None,
                     callee,
@@ -1016,16 +1029,55 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
 /// This is deliberately the *lowering's* notion of a place rather than the
 /// ownership pass's: a field of a temporary (`make().inner`) is a place here,
 /// because the temporary's own lowering already put it in a slot.
-fn is_place<'a>(cx: &LowerCtx<'a>, expr: &Expr<'a>) -> bool {
+/// `@export` functions lower each `[T]` parameter as two separate `(ptr, u64)`
+/// arguments; mirror that split at Haven call sites targeting an `@export` fn.
+fn split_export_slice_args<'a>(
+    cx: &mut LowerCtx<'a>,
+    args: Vec<(Value, Type<'a>)>,
+) -> Vec<(Value, Type<'a>)> {
+    let mut out = Vec::with_capacity(args.len());
+    for (val, ty) in args {
+        if let Type::Slice(inner) = ty {
+            let ptr_reg = cx.fresh_reg();
+            cx.emit(Inst::ExtractValue { dst: ptr_reg, val: val.clone(), index: 0 });
+            let len_reg = cx.fresh_reg();
+            cx.emit(Inst::ExtractValue { dst: len_reg, val, index: 1 });
+            out.push((Value::Reg(ptr_reg), Type::Pointer(inner)));
+            out.push((Value::Reg(len_reg), Type::Uint64));
+        } else {
+            out.push((val, ty));
+        }
+    }
+    out
+}
+
+/// True when `expr` addresses storage inside a read-only `const` global
+/// (`G`, `G.field`, `G[i]` on a fixed array/SIMD). Dereferencing a pointer
+/// stored in a global (`*G.p`) or indexing a slice/pointer is not rooted in
+/// `.rodata` and returns `false`.
+fn is_global_rooted<'a>(cx: &LowerCtx<'a>, expr: &Expr<'a>) -> bool {
     match &expr.value {
-        // a local or parameter is an alloca. A module-level global deliberately
-        // is *not* a place: every one is emitted as an LLVM `constant`, and
-        // `*self` carries no distinction between reading and writing, so
-        // borrowing one directly would hand a writable pointer into read-only
-        // memory - undefined behaviour for a `bump()` that the reader of
-        // `G.display()` never asked to be different. Copying is well defined and
-        // is what a constant *is*: a value, not storage. `&G` is another matter
-        // and still yields the real address; the user wrote that one.
+        ExprNode::Var(name) => {
+            !cx.resolved.get(&expr.id).is_some_and(|b| cx.env.contains_key(b))
+                && cx.globals.contains_key(name)
+        }
+        ExprNode::Access { base, .. } => {
+            !matches!(cx.node_types.get(&base.id), Some(Type::Pointer(_)))
+                && is_global_rooted(cx, base)
+        }
+        ExprNode::Index { slice, .. } => {
+            matches!(cx.node_types.get(&slice.id), Some(Type::Array(..) | Type::Simd(..)))
+                && is_global_rooted(cx, slice)
+        }
+        _ => false,
+    }
+}
+
+fn is_place<'a>(cx: &LowerCtx<'a>, expr: &Expr<'a>) -> bool {
+    if is_global_rooted(cx, expr) {
+        return false;
+    }
+    match &expr.value {
         ExprNode::Var(_) =>
             cx.resolved.get(&expr.id).is_some_and(|b| cx.env.contains_key(b)),
         ExprNode::Access { .. }
@@ -1038,16 +1090,9 @@ fn is_place<'a>(cx: &LowerCtx<'a>, expr: &Expr<'a>) -> bool {
 /// The address to pass as `self` for a method whose receiver is `*self`.
 ///
 /// A place has one already. Anything else is a *temporary* - `7.display()`,
-/// `(a + b).show()`, `make().len()`, and a `const` global, which is a value
-/// rather than storage - and `self` still has to point somewhere, so the value
-/// is spilled into a slot of its own. That slot is exactly as long-lived as the
-/// call, which is all a borrowing `*self` needs; a receiver that *owns*
-/// something is rejected earlier, in the ownership pass, because nothing would
-/// ever destroy it.
-///
-/// Before this existed the whole family reached `lower_lvalue` and panicked
-/// there, so a method on a builtin - the very thing `extend i32` is for - could
-/// not be called on anything but a variable.
+/// `(a + b).show()`, `make().len()`, and a `const` global (or its fields/array
+/// elements), which live in read-only `.rodata` - so the value is spilled into
+/// a mutable stack slot of its own.
 fn lower_receiver<'a>(cx: &mut LowerCtx<'a>, base: &Expr<'a>) -> Register {
     if is_place(cx, base) {
         return lower_lvalue(cx, base);
@@ -1056,12 +1101,12 @@ fn lower_receiver<'a>(cx: &mut LowerCtx<'a>, base: &Expr<'a>) -> Register {
 }
 
 /// Give a temporary storage and return its address: evaluate the value and
-/// `Store` it into a fresh slot as long-lived as the enclosing function. Used by
-/// a `*self` receiver on a temporary and by an explicit `&<temporary>`, which
-/// have the same need - a value that must be pointed at but owns no place.
+/// `Store` it into a fresh slot as long-lived as the enclosing function.
 ///
-/// A struct, a data enum and a fixed array are produced *in* storage already, and
-/// the register lowering hands back is that storage, so no copy is made.
+/// Aggregates already live in storage; for a fresh temporary (like `make()`)
+/// that slot is mutable stack storage so we reuse it directly, whereas for a
+/// `const` global (or field/element inside one) we copy into a fresh mutable
+/// stack slot so a `*self` method can never write into `.rodata`.
 fn spill_temporary<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Register {
     let ty = cx.node_types[&expr.id].clone();
     let val = lower_expr(cx, expr);
@@ -1069,6 +1114,11 @@ fn spill_temporary<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Register {
         let Value::Reg(r) = val else {
             unreachable!("an aggregate lowers to the register holding its storage")
         };
+        if is_global_rooted(cx, expr) {
+            let slot = alloca_aggregate(cx, &ty);
+            copy_aggregate(cx, &ty, r, slot);
+            return slot;
+        }
         return r;
     }
     let slot = cx.fresh_reg();
