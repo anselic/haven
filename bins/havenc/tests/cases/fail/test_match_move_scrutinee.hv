@@ -1,0 +1,24 @@
+// Moving the scrutinee inside a `match` arm while a payload binding views into
+// it would leave the view dangling and risk a double-drop.
+//@ error: cannot move 'o' while it is borrowed by a `match` pattern
+
+struct Res { id: i32 }
+extend Res: Delete {
+    fn delete(*self) {}
+}
+
+enum Opt { None, Some(Res) }
+
+fn take_opt(o: Opt) {}
+
+@export
+fn main() -> i32 {
+    let o = Opt::Some(Res { id: 1 })
+    match o {
+        Opt::Some(v) -> {
+            take_opt(o)
+            return v.id
+        }
+        Opt::None -> { return 0 }
+    }
+}

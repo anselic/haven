@@ -1,0 +1,65 @@
+-- take_first --
+make 1
+make 2
+drop 2
+got 1
+-- take_first_wild --
+make 3
+make 4
+drop 4
+got 3
+-- take_struct_wild --
+make 5
+make 6
+drop 6
+got 5
+-- fallthrough_move --
+make 7
+make 8
+take 7
+drop 7
+drop 8
+after fallthrough
+-- branch_partial true --
+make 9
+make 10
+take 9
+drop 9
+drop 10
+after branch_partial
+-- branch_partial false --
+make 11
+make 12
+drop 11
+drop 12
+after branch_partial
+-- branch_either true --
+make 13
+make 14
+take 13
+drop 13
+drop 14
+after branch_either
+-- branch_either false --
+make 15
+make 16
+take 16
+drop 16
+drop 15
+after branch_either
+-- take_both --
+make 17
+make 18
+both 35
+drop 18
+drop 17
+-- ignore_wildcards --
+make 19
+make 20
+take_pair 0
+drop 19
+drop 20
+-- end --
+drop 5
+drop 3
+drop 1

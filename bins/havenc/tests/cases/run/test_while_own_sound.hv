@@ -1,0 +1,52 @@
+// Sound ownership patterns in `while` loops: every `make N` must match exactly
+// one `drop N`.
+//@ exit: 0
+
+struct Res { id: i32 }
+
+fn note(what: str, id: i32) { print(what); print(" "); println(id) }
+
+extend Res {
+    fn make(id: i32) -> Self { note("make", id); return Self { id: id } }
+}
+extend Res: Delete {
+    fn delete(*self) { note("drop", self.id) }
+}
+
+fn take_keep_going(r: Res) -> bool {
+    note("cond", r.id)
+    return r.id < 3
+}
+
+fn take(r: Res) { note("take", r.id) }
+
+@export
+fn main() -> i32 {
+    println("-- move in cond + reinit in body --")
+    let r = Res::make(1)
+    let next = 2
+    while take_keep_going(r) {
+        r = Res::make(next)
+        next = next + 1
+    }
+
+    println("-- moved before loop, reinit + consume each iter --")
+    let s = Res::make(10)
+    take(s)
+    let i = 0
+    while i < 2 {
+        s = Res::make(11 + i)
+        take(s)
+        i = i + 1
+    }
+
+    println("-- while true move + break --")
+    let t = Res::make(20)
+    while true {
+        take(t)
+        break
+    }
+
+    println("-- done --")
+    return 0
+}

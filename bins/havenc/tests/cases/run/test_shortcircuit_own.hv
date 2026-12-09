@@ -1,0 +1,43 @@
+// Sound ownership patterns with short-circuiting `&&` / `||`:
+// - by-value consumption of a temporary on the RHS preserves short-circuiting
+// - LHS borrowing temp is still hoisted and dropped once
+// - LHS unconditional move is still valid
+//@ exit: 0
+
+struct Res { id: i32 }
+
+fn note(what: str, id: i32) { print(what); print(" "); println(id) }
+
+extend Res {
+    fn make(id: i32) -> Self { note("make", id); return Self { id: id } }
+    fn ok(*self) -> bool { note("ok", self.id); return self.id > 0 }
+}
+extend Res: Delete {
+    fn delete(*self) { note("drop", self.id) }
+}
+
+fn take_bool(r: Res) -> bool {
+    note("take", r.id)
+    return r.id > 0
+}
+
+@export
+fn main() -> i32 {
+    println("-- rhs skipped --")
+    let f = false
+    if f && take_bool(Res::make(1)) { println("bad") }
+
+    println("-- rhs evaluated --")
+    let t = true
+    if t && take_bool(Res::make(2)) { println("hit") }
+
+    println("-- lhs temp hoisted --")
+    if Res::make(3).ok() && f { println("bad") }
+
+    println("-- lhs unconditional move --")
+    let r = Res::make(4)
+    if take_bool(r) && f { println("bad") }
+
+    println("-- done --")
+    return 0
+}

@@ -1,0 +1,22 @@
+// Overwriting an owning `match` payload binding in place would leak the
+// replaced value inside the scrutinee's payload storage.
+//@ error: cannot overwrite a 'Res' in place
+
+struct Res { id: i32 }
+extend Res: Delete {
+    fn delete(*self) {}
+}
+
+enum Opt { None, Some(Res) }
+
+@export
+fn main() -> i32 {
+    let o = Opt::Some(Res { id: 1 })
+    match o {
+        Opt::Some(v) -> {
+            v = Res { id: 2 }
+        }
+        Opt::None -> {}
+    }
+    return 0
+}

@@ -1,0 +1,21 @@
+// Borrowing an owning temporary on the RHS of `&&` cannot be hoisted before
+// the statement (doing so would break short-circuiting), so it is rejected.
+//@ error: owns a resource
+
+struct Res { id: i32 }
+extend Res {
+    fn make(id: i32) -> Self { return Self { id: id } }
+    fn ok(*self) -> bool { return self.id > 0 }
+}
+extend Res: Delete {
+    fn delete(*self) {}
+}
+
+@export
+fn main() -> i32 {
+    let flag = false
+    if flag && Res::make(1).ok() {
+        return 1
+    }
+    return 0
+}

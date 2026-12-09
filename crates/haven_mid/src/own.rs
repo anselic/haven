@@ -241,6 +241,29 @@ struct Slot<'a> {
     name: &'a str,
     ty: Type<'a>,
     drops: Vec<DropPath<'a>>,
+    /// For a match-arm payload field of a multi-owning-field variant: the
+    /// scrutinee binding whose own drop glue covers this field while live.
+    /// This slot is destroyed individually only once `guard` has been moved
+    /// away (e.g. a sibling payload was moved out). `None` for normal locals.
+    guard: Option<Binding<'a>>,
+}
+
+/// Flow states recorded on exits (`break`) and back-edges (`continue`) of an
+/// enclosing `while` loop.
+struct LoopCtx<'a> {
+    scope_depth: usize,
+    breaks: Vec<Flow<'a>>,
+    continues: Vec<Flow<'a>>,
+}
+
+/// A live `match` arm's payload views borrowing a scrutinee place `(owner, fields)`.
+/// Moving or overwriting any place overlapping `(owner, fields)` while any view
+/// in `bindings` is still live would invalidate the `FieldPtr` views.
+struct ActiveView<'a> {
+    owner: Binding<'a>,
+    fields: Vec<&'a str>,
+    bindings: Vec<(Binding<'a>, &'a str)>,
+    pat_span: Span,
 }
 
 /// Where a place expression lives, for deciding whether consuming it is a move.
@@ -264,10 +287,13 @@ struct Checker<'a, 'c> {
     /// Innermost-last stack of scopes, each listing what it owns in declaration
     /// order. Scope 0 is the function's parameters plus its top-level locals.
     scopes: Vec<Vec<Slot<'a>>>,
-    /// `scopes.len()` at the point each enclosing loop was entered, so `break`
-    /// and `continue` know how many scopes they leave.
-    loops: Vec<usize>,
+    /// Enclosing `while` loops, tracking scope depth plus `break`/`continue`
+    /// flow states so loop exit and back-edge invariants see every branch.
+    loops: Vec<LoopCtx<'a>>,
     moved: Flow<'a>,
+    /// Span of the most recent re-initialization of a previously moved binding,
+    /// for loop re-init diagnostics.
+    reinit_spans: HashMap<Binding<'a>, Span>,
     ret_ty: Type<'a>,
     /// The source name of every `Local` binding, for diagnostics. A `Slot` also
     /// carries a name, but only droppable values get a slot: a value moved out of
@@ -284,6 +310,8 @@ struct Checker<'a, 'c> {
     /// borrowed storage, and what marks the enum consumed when the move is legal
     /// so its own destructor does not then run over the hole.
     payload_src: HashMap<Binding<'a>, Root<'a>>,
+    /// Active `match` arms whose payload bindings view into a local/param place.
+    active_views: Vec<ActiveView<'a>>,
 }
 
 impl<'a, 'c> Checker<'a, 'c> {
@@ -343,6 +371,69 @@ impl<'a, 'c> Checker<'a, 'c> {
             ExprNode::Index { .. } | ExprNode::Unary { op: UnaryOp::Deref, .. } => Root::Borrowed,
             _ => Root::Temp,
         }
+    }
+
+    /// Local/param root and field projection path of a place expression, when
+    /// it addresses storage directly owned by a binding (not through a pointer
+    /// or slice). Used to detect moves/overwrites that alias active `match`
+    /// payload views.
+    fn place_path(&self, e: &Expr<'a>) -> Option<(Binding<'a>, Vec<&'a str>)> {
+        match &e.value {
+            ExprNode::Var(_) => self.cx.resolved.get(&e.id).map(|&b| (b, Vec::new())),
+            ExprNode::Access { base, field } => {
+                if matches!(self.ty_of(base), Some(Type::Pointer(_))) {
+                    return None;
+                }
+                let (b, mut fields) = self.place_path(base)?;
+                fields.push(*field);
+                Some((b, fields))
+            }
+            ExprNode::Index { slice, .. } => {
+                if matches!(self.ty_of(slice), Some(Type::Array(_, _))) {
+                    self.place_path(slice)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// If `e` overlaps an active `match` arm's scrutinee that still has a live
+    /// payload view, return `(owner, view_name, pat_span)`.
+    fn overlapping_active_view(&self, e: &Expr<'a>) -> Option<(Binding<'a>, &'a str, Span)> {
+        let (b, fields) = self.place_path(e)?;
+        for av in self.active_views.iter().rev() {
+            if av.owner != b { continue; }
+            if !av.fields.starts_with(&fields) && !fields.starts_with(&av.fields) {
+                continue;
+            }
+            if let Some(&(_, vname)) = av.bindings.iter().find(|&&(vb, _)| {
+                !matches!(self.moved.get(&vb), Some(State::Moved(_) | State::Settled(_)))
+            }) {
+                return Some((av.owner, vname, av.pat_span));
+            }
+        }
+        None
+    }
+
+    fn report_active_view_conflict(&mut self, action: &str, verb: &str, span: Span,
+                                   owner: Binding<'a>, view_name: &'a str, pat_span: Span) {
+        let owner_name = self.binding_name(owner);
+        let pat_label = if view_name == DROP_PAYLOAD {
+            format!("unmoved payload of '{}' is still held by this pattern", owner_name)
+        } else {
+            format!("payload binding '{}' views into '{}' here", view_name, owner_name)
+        };
+        self.push(Error::new(span, format!(
+            "cannot {} '{}' while it is borrowed by a `match` pattern", action, owner_name))
+            .with_label(span, format!("{} here", verb))
+            .with_label(pat_span, pat_label)
+            .with_note(format!(
+                "payload bindings view directly into the matched value's storage; \
+                 {} it would invalidate them",
+                if action == "move" { "moving" } else { "overwriting" }
+            )));
     }
 
     /// Reading a binding: an error if its value has been moved away.
@@ -406,6 +497,15 @@ impl<'a, 'c> Checker<'a, 'c> {
                 self.borrowed_temp(operand);
             }
             ExprNode::Unary { operand, .. } => self.visit(operand),
+            ExprNode::Binary { op: BinaryOp::And | BinaryOp::Or, left, right } => {
+                // `left` always runs; `right` only runs when `left` does not
+                // short-circuit, so any move in `right` holds on only some paths.
+                self.visit(left);
+                let after_left = self.moved.clone();
+                self.visit(right);
+                let after_right = std::mem::replace(&mut self.moved, after_left.clone());
+                self.moved = merge(&after_left, after_left.clone(), false, after_right, false);
+            }
             ExprNode::Binary { left, right, .. } => { self.visit(left); self.visit(right); }
             // a literal takes ownership of whatever is put into it.
             ExprNode::Struct { fields, .. } => {
@@ -554,9 +654,15 @@ impl<'a, 'c> Checker<'a, 'c> {
                 self.spill(operand, decls);
             }
             ExprNode::Unary { operand, .. } => self.hoist_temps(operand, decls),
-            ExprNode::Binary { left, right, .. } => {
+            ExprNode::Binary { op, left, right } => {
                 self.hoist_temps(left, decls);
-                self.hoist_temps(right, decls);
+                // Do not hoist owning temporaries out of a short-circuiting RHS:
+                // spilling before the statement would evaluate `right` even when
+                // `left` short-circuits. Any borrowed owning temporary left in
+                // `right` is rejected by `borrowed_temp` (like `while` conditions).
+                if !matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    self.hoist_temps(right, decls);
+                }
             }
             ExprNode::Struct { fields, .. } => {
                 for (_, f) in fields { self.hoist_temps(f, decls); }
@@ -613,6 +719,14 @@ impl<'a, 'c> Checker<'a, 'c> {
         self.visit(e);
         let Some(ty) = self.ty_of(e) else { return };
         if self.model.is_copy(&ty) { return; }
+        // Moving the scrutinee (or an enclosing struct/array) directly while a
+        // `match` arm holds live payload views into it would leave those views
+        // dangling and risk a double-drop. Moving a payload binding itself does
+        // not hit this check because `av.owner` is the scrutinee, not the view.
+        if let Some((owner, view_name, pat_span)) = self.overlapping_active_view(e) {
+            self.report_active_view_conflict("move", "moved", e.span, owner, view_name, pat_span);
+            return;
+        }
         // a payload binding stands in for the enum it views, so resolve it to
         // where that enum actually lives before deciding anything.
         let mut root = self.root(e);
@@ -668,6 +782,9 @@ impl<'a, 'c> Checker<'a, 'c> {
     fn first_dropped_read(&self, e: &Expr<'a>) -> Option<Binding<'a>> {
         let owned: HashSet<Binding<'a>> = self.scopes.iter().flatten()
             .filter(|s| !self.moved.contains_key(&s.binding))
+            .filter(|s| s.guard.is_none_or(|g| {
+                matches!(self.moved.get(&g), Some(State::Moved(_) | State::Settled(_)))
+            }))
             .map(|s| s.binding)
             .collect();
         let mut hit = None;
@@ -703,25 +820,129 @@ impl<'a, 'c> Checker<'a, 'c> {
         if let Binding::Local(_) = binding { self.names.insert(binding, name); }
         let drops = self.model.drops_for(&ty);
         if drops.is_empty() { return; }
-        self.scopes.last_mut().unwrap().push(Slot { binding, name, ty, drops });
+        self.scopes.last_mut().unwrap().push(Slot { binding, name, ty, drops, guard: None });
     }
 
-    /// Record the source names of a match arm's payload bindings, so a move out
-    /// of one (`Some(v) -> return v`) names `v` rather than `<local>`. The binding
-    /// identity is the sub-pattern's node id, matching what name resolution wired
-    /// every use of it to.
-    fn note_pattern_binds(&mut self, pat: &Pattern<'a>, src: Root<'a>) {
+    /// Prepare a `match` arm's payload bindings:
+    /// - records `names` and `payload_src` for every bound pattern variable;
+    /// - when the scrutinee is a whole binding and the matched variant carries
+    ///   two or more owning fields with at least one bound, rewrites any
+    ///   wildcard on an owning sibling into a synthetic bind and registers
+    ///   guarded `Slot`s so moving one payload still destroys its unmoved
+    ///   siblings;
+    /// - returns `(arm_payload_bindings, active_view_bindings)` for cleanup and
+    ///   scrutinee-aliasing protection.
+    fn setup_match_arm(
+        &mut self,
+        pat: &mut Pattern<'a>,
+        scrutinee_ty: Option<&Type<'a>>,
+        scrutinee_root: Root<'a>,
+    ) -> (Vec<Binding<'a>>, Vec<(Binding<'a>, &'a str)>) {
+        let mut payload_binds = Vec::new();
+        let mut view_binds = Vec::new();
+
+        // Look up the matched variant's payload field types when matching a
+        // data enum.
+        let enum_def = scrutinee_ty.and_then(|t| t.def()).and_then(|d| self.model.enums.get(&d));
+
+        let mut handle_variant = |fields: Vec<(&mut Pattern<'a>, Type<'a>)>| {
+            let owning_count = fields.iter()
+                .filter(|(_, fty)| !self.model.drops_for(fty).is_empty())
+                .count();
+            let any_owning_bound = fields.iter()
+                .any(|(fp, fty)| matches!(fp.value, PatternNode::Bind(_)) && !self.model.drops_for(fty).is_empty());
+            let guard = match scrutinee_root {
+                Root::Whole(b) if owning_count >= 2 && any_owning_bound => Some(b),
+                _ => None,
+            };
+            for (fpat, fty) in fields {
+                let drops = self.model.drops_for(&fty);
+                let is_owning = !drops.is_empty();
+                if guard.is_some() && is_owning && matches!(fpat.value, PatternNode::Wildcard) {
+                    fpat.value = PatternNode::Bind(DROP_PAYLOAD);
+                }
+                if let PatternNode::Bind(bname) = fpat.value {
+                    let b = Binding::Local(fpat.id);
+                    self.names.insert(b, bname);
+                    self.payload_src.insert(b, scrutinee_root);
+                    payload_binds.push(b);
+                    view_binds.push((b, bname));
+                    if let Some(g) = guard
+                        && is_owning
+                    {
+                        self.scopes.last_mut().unwrap().push(Slot {
+                            binding: b,
+                            name: bname,
+                            ty: fty,
+                            drops,
+                            guard: Some(g),
+                        });
+                    }
+                }
+            }
+        };
+
+        match &mut pat.value {
+            PatternNode::Variant { path, fields } => {
+                if let Some(e) = enum_def
+                    && let Some(payload) = e.payloads.get(path.variant())
+                {
+                    let pairs: Vec<_> = fields.iter_mut()
+                        .zip(payload.iter().map(|(_, t)| t.clone()))
+                        .collect();
+                    handle_variant(pairs);
+                    return (payload_binds, view_binds);
+                }
+            }
+            PatternNode::StructVariant { path, fields } => {
+                if let Some(e) = enum_def
+                    && let Some(payload) = e.payloads.get(path.variant())
+                {
+                    // Collect in declaration order so guarded drop order is
+                    // deterministic (reverse declaration order).
+                    let mut ordered: Vec<(usize, &mut Pattern<'a>, Type<'a>)> = Vec::with_capacity(fields.len());
+                    for (fname, fpat) in fields.iter_mut() {
+                        if let Some((idx, (_, fty))) = payload.iter().enumerate().find(|(_, (n, _))| n == fname) {
+                            ordered.push((idx, fpat, fty.clone()));
+                        }
+                    }
+                    ordered.sort_by_key(|(idx, _, _)| *idx);
+                    let pairs: Vec<_> = ordered.into_iter().map(|(_, fp, ty)| (fp, ty)).collect();
+                    handle_variant(pairs);
+                    return (payload_binds, view_binds);
+                }
+            }
+            _ => {}
+        }
+
+        // Fallback for non-variant patterns (e.g. tuple / bare bind).
+        self.note_pattern_binds(pat, scrutinee_root, &mut payload_binds, &mut view_binds);
+        (payload_binds, view_binds)
+    }
+
+    fn note_pattern_binds(
+        &mut self,
+        pat: &Pattern<'a>,
+        src: Root<'a>,
+        payload_binds: &mut Vec<Binding<'a>>,
+        view_binds: &mut Vec<(Binding<'a>, &'a str)>,
+    ) {
         match &pat.value {
             PatternNode::Bind(name) => {
-                self.names.insert(Binding::Local(pat.id), name);
-                self.payload_src.insert(Binding::Local(pat.id), src);
+                let b = Binding::Local(pat.id);
+                self.names.insert(b, name);
+                self.payload_src.insert(b, src);
+                payload_binds.push(b);
+                view_binds.push((b, name));
             }
             PatternNode::Variant { fields, .. } => {
-                for f in fields { self.note_pattern_binds(f, src); }
+                for f in fields { self.note_pattern_binds(f, src, payload_binds, view_binds); }
             }
-            PatternNode::Tuple(fields) => for f in fields { self.note_pattern_binds(f, src); },
+            PatternNode::Tuple(fields) => {
+                for f in fields { self.note_pattern_binds(f, src, payload_binds, view_binds); }
+            }
             PatternNode::StructVariant { fields, .. } => {
-                for (_, f) in fields { self.note_pattern_binds(f, src); }
+                for (_, f) in fields { self.note_pattern_binds(f, src, payload_binds, view_binds); }
             }
             _ => {}
         }
@@ -731,10 +952,31 @@ impl<'a, 'c> Checker<'a, 'c> {
     /// moved away. A value moved on only some paths is the case that cannot be
     /// decided statically, and is reported here rather than guessed at.
     fn destroy(&mut self, scope: usize, index: usize, span: Span) -> Vec<Stmt<'a>> {
-        let (binding, name, ty, drops) = {
+        let (binding, name, ty, drops, guard) = {
             let s = &self.scopes[scope][index];
-            (s.binding, s.name, s.ty.clone(), s.drops.clone())
+            (s.binding, s.name, s.ty.clone(), s.drops.clone(), s.guard)
         };
+        if let Some(g) = guard {
+            match self.moved.get(&g) {
+                // Scrutinee is still live: its own drop glue owns this payload.
+                None => return Vec::new(),
+                // Scrutinee was moved away: drop this payload unless it too was moved.
+                Some(State::Moved(_) | State::Settled(_)) => {}
+                Some(State::Maybe(at)) => {
+                    if !self.moved.contains_key(&binding) {
+                        let at = *at;
+                        let gname = self.binding_name(g);
+                        self.push(Error::new(at, format!(
+                            "'{}' is moved away on some paths but not others", gname))
+                            .with_label(at, "moved here")
+                            .with_note("it owns a resource, so whether it still needs destroying at \
+                                        the end of its scope is not decidable at compile time; move \
+                                        it on every path, or on none"));
+                    }
+                    return Vec::new();
+                }
+            }
+        }
         match self.moved.get(&binding) {
             Some(State::Moved(_) | State::Settled(_)) => return Vec::new(),
             Some(State::Maybe(at)) => {
@@ -1124,10 +1366,15 @@ impl<'a, 'c> Checker<'a, 'c> {
 
             StmtNode::Assign { left, value } => {
                 self.consume(&value);
+                if let Some((owner, view_name, pat_span)) = self.overlapping_active_view(&left) {
+                    self.report_active_view_conflict(
+                        "overwrite", "overwritten", span, owner, view_name, pat_span,
+                    );
+                }
                 match self.root(&left) {
-                    // overwriting a whole local: its old value, if it still has
-                    // one, has to be destroyed first.
-                    Root::Whole(b) => {
+                    // overwriting a whole local (not a match payload view): its
+                    // old value, if it still has one, has to be destroyed first.
+                    Root::Whole(b) if !self.payload_src.contains_key(&b) => {
                         if self.slot(b).is_some() {
                             if self.reads(&value, b) {
                                 let name = self.binding_name(b);
@@ -1143,10 +1390,14 @@ impl<'a, 'c> Checker<'a, 'c> {
                             }
                         }
                         // whatever it held before, it holds a fresh value now.
-                        self.moved.remove(&b);
+                        if self.moved.remove(&b).is_some() {
+                            self.reinit_spans.insert(b, span);
+                        }
                     }
                     _ => {
-                        // the left side is read: `x.f = ...` needs a live `x`.
+                        // the left side is read: `x.f = ...` needs a live `x`,
+                        // and overwriting an owning field, deref, or match
+                        // payload view in place would leak the replaced value.
                         self.visit(&left);
                         if let Some(ty) = self.ty_of(&left)
                             && !self.model.is_copy(&ty) {
@@ -1188,49 +1439,140 @@ impl<'a, 'c> Checker<'a, 'c> {
             }
 
             StmtNode::While { condition, body } => {
+                // Snapshot before `condition` so a move in the condition itself
+                // (`while take(r) { ... }`) is checked against the back-edges.
+                let pre_cond = self.moved.clone();
                 self.visit(&condition);
-                let entry = self.moved.clone();
+                let after_cond = self.moved.clone();
                 let depth = self.scopes.len();
-                self.loops.push(depth);
-                let (body, _) = self.branch(body);
-                self.loops.pop();
-                // moving something declared *outside* the loop happens again on
-                // the next iteration, on a value that is already gone. anything
-                // declared inside is a fresh binding each time round, and its
-                // scope has been popped by now.
-                let escaped: Vec<(Binding<'a>, Span)> = self.moved.iter()
-                    .filter(|(b, _)| !entry.contains_key(b) && self.slot(**b).is_some())
-                    .map(|(b, s)| (*b, s.span()))
-                    .collect();
-                for (b, at) in escaped {
-                    let name = self.binding_name(b);
-                    self.push(Error::new(at, format!(
-                        "'{}' is declared outside this loop but moved away inside it", name))
-                        .with_label(at, "moved here")
-                        .with_note("the next iteration would move a value that is already gone"));
+                self.loops.push(LoopCtx {
+                    scope_depth: depth,
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                });
+                let (body, body_div) = self.branch(body);
+                let loop_ctx = self.loops.pop().unwrap();
+
+                // Collect every back-edge (body fallthrough if reachable, plus
+                // every `continue` targeting this loop) and verify that outer
+                // bindings return to the loop header in a compatible state:
+                // - live before loop -> must still be live on every back-edge
+                // - moved before loop -> must not become live on a back-edge
+                //   (re-initializing without moving again would leak on later
+                //   iterations or after the loop).
+                let fallthrough = (!body_div).then(|| self.moved.clone());
+                let back_edges = fallthrough.iter().chain(loop_ctx.continues.iter());
+                let mut reported_moved: HashSet<Binding<'a>> = HashSet::new();
+                let mut reported_reinit: HashSet<Binding<'a>> = HashSet::new();
+                for back in back_edges {
+                    for (b, st) in back {
+                        let is_outer = self.slot(*b).is_some() || self.payload_src.contains_key(b);
+                        if !pre_cond.contains_key(b) && is_outer && reported_moved.insert(*b) {
+                            let name = self.binding_name(*b);
+                            let at = st.span();
+                            self.push(Error::new(at, format!(
+                                "'{}' is declared outside this loop but moved away inside it", name))
+                                .with_label(at, "moved here")
+                                .with_note("the next iteration would move a value that is already gone"));
+                        }
+                    }
+                    for (b, pre_st) in &pre_cond {
+                        if !matches!(pre_st, State::Moved(_) | State::Settled(_)) { continue; }
+                        let is_outer = self.slot(*b).is_some() || self.payload_src.contains_key(b);
+                        if !is_outer { continue; }
+                        if !matches!(back.get(b), Some(State::Moved(_) | State::Settled(_)))
+                            && reported_reinit.insert(*b)
+                        {
+                            let name = self.binding_name(*b);
+                            let reinit_at = self.reinit_spans.get(b).copied().unwrap_or(span);
+                            self.push(Error::new(reinit_at, format!(
+                                "'{}' was moved before this loop and re-initialized inside it", name))
+                                .with_label(reinit_at, "re-initialized inside the loop here")
+                                .with_label(pre_st.span(), "moved out before the loop here")
+                                .with_note("whether it holds a value on the next iteration or after \
+                                            the loop is not decidable at compile time; keep it \
+                                            initialized across the loop, or move it again before \
+                                            the next iteration"));
+                        }
+                    }
                 }
-                // the body may run zero times, so nothing it did is guaranteed.
-                self.moved = entry;
+
+                // Loop exits are the normal `condition == false` exit (unless
+                // `condition` is literally `true`) plus every `break` targeting
+                // this loop. Retain only bindings still live in outer scopes.
+                let always_true = matches!(condition.value, ExprNode::Bool(true));
+                let mut exits: Vec<Flow<'a>> = Vec::with_capacity(loop_ctx.breaks.len() + 1);
+                if !always_true {
+                    exits.push(after_cond.clone());
+                }
+                for mut brk in loop_ctx.breaks {
+                    brk.retain(|b, _| self.slot(*b).is_some() || self.payload_src.contains_key(b));
+                    exits.push(brk);
+                }
+
+                let diverged = exits.is_empty();
+                self.moved = if diverged {
+                    pre_cond
+                } else {
+                    let mut it = exits.into_iter();
+                    let first = it.next().unwrap();
+                    it.fold(first, |acc, f| merge(&after_cond, acc, false, f, false))
+                };
                 out.push(Metadata { span, id, value: StmtNode::While { condition, body } });
-                false
+                diverged
             }
 
             StmtNode::Match { scrutinee, arms } => {
                 // payload bindings are views into the scrutinee's storage rather
                 // than copies, so an arm borrows rather than takes.
                 self.visit(&scrutinee);
+                let scrutinee_ty = self.ty_of(&scrutinee);
                 let scrutinee_root = self.root(&scrutinee);
+                let scrutinee_path = self.place_path(&scrutinee);
                 let entry = self.moved.clone();
                 let mut pats = Vec::with_capacity(arms.len());
                 let mut branches = Vec::with_capacity(arms.len());
-                for (pat, body) in arms {
+                for (mut pat, body) in arms {
                     self.moved = entry.clone();
-                    // a payload binding is a view into the scrutinee's storage;
-                    // moving it out is a move of *that*, so record both the name
-                    // (for diagnostics) and where the storage lives.
-                    self.note_pattern_binds(&pat, scrutinee_root);
-                    let (body, div) = self.branch(body);
-                    let state = std::mem::take(&mut self.moved);
+                    self.scopes.push(Vec::new());
+                    let (payload_binds, view_binds) = self.setup_match_arm(
+                        &mut pat, scrutinee_ty.as_ref(), scrutinee_root,
+                    );
+                    let pushed_view = if let Some((owner, ref fields)) = scrutinee_path
+                        && !view_binds.is_empty()
+                    {
+                        self.active_views.push(ActiveView {
+                            owner,
+                            fields: fields.clone(),
+                            bindings: view_binds,
+                            pat_span: pat.span,
+                        });
+                        true
+                    } else {
+                        false
+                    };
+                    let (mut body, div) = self.branch(body);
+                    if !div {
+                        let depth = self.scopes.len() - 1;
+                        let drops = self.unwind(depth, span);
+                        if !drops.is_empty() {
+                            let body_span = body.span;
+                            let mut stmts = vec![*body];
+                            stmts.extend(drops);
+                            body = Box::new(Metadata::new(StmtNode::Block(stmts), body_span));
+                        }
+                    }
+                    if pushed_view {
+                        self.active_views.pop();
+                    }
+                    self.scopes.pop();
+                    for b in &payload_binds {
+                        self.payload_src.remove(b);
+                    }
+                    let mut state = std::mem::take(&mut self.moved);
+                    for b in &payload_binds {
+                        state.remove(b);
+                    }
                     pats.push(pat);
                     branches.push((Some(body), state, div));
                 }
@@ -1308,18 +1650,41 @@ impl<'a, 'c> Checker<'a, 'c> {
             }
 
             StmtNode::Break => {
-                let from = self.loops.last().copied().unwrap_or(self.scopes.len());
+                let from = self.loops.last().map(|l| l.scope_depth).unwrap_or(self.scopes.len());
                 let drops = self.unwind(from, span);
+                if let Some(lp) = self.loops.last_mut() {
+                    lp.breaks.push(self.moved.clone());
+                }
                 out.extend(drops);
                 out.push(Metadata { span, id, value: StmtNode::Break });
                 true
             }
             StmtNode::Continue => {
-                let from = self.loops.last().copied().unwrap_or(self.scopes.len());
+                let from = self.loops.last().map(|l| l.scope_depth).unwrap_or(self.scopes.len());
                 let drops = self.unwind(from, span);
+                if let Some(lp) = self.loops.last_mut() {
+                    lp.continues.push(self.moved.clone());
+                }
                 out.extend(drops);
                 out.push(Metadata { span, id, value: StmtNode::Continue });
                 true
+            }
+        }
+    }
+
+    /// Mark every guarded payload slot transitively covered by `root` as
+    /// `Settled` in `flow` (used when `settle` drops `root` as a whole enum).
+    fn mark_guarded_settled(&self, root: Binding<'a>, at: Span, flow: &mut Flow<'a>) {
+        let mut covered = HashSet::new();
+        covered.insert(root);
+        for sc in &self.scopes {
+            for s in sc {
+                if let Some(g) = s.guard
+                    && covered.contains(&g)
+                {
+                    flow.entry(s.binding).or_insert(State::Settled(at));
+                    covered.insert(s.binding);
+                }
             }
         }
     }
@@ -1342,33 +1707,62 @@ impl<'a, 'c> Checker<'a, 'c> {
               branches: &mut [(Option<Box<Stmt<'a>>>, Flow<'a>, bool)], span: Span) {
         let live: Vec<usize> = (0..branches.len()).filter(|&i| !branches[i].2).collect();
         if live.len() < 2 { return; }
-        let mut candidates: Vec<(Binding<'a>, Span)> = Vec::new();
-        for &i in &live {
-            for (b, st) in &branches[i].1 {
-                if entry.contains_key(b) || candidates.iter().any(|(c, _)| c == b) { continue; }
-                candidates.push((*b, st.span()));
+
+        let mut branch_drops: Vec<Vec<((usize, usize), Binding<'a>)>> = vec![Vec::new(); branches.len()];
+
+        // Repeat to a fixpoint so settling a whole enum also marks its guarded
+        // payload slots settled in that branch, which in turn lets any unmoved
+        // sibling payload slots in other branches be settled individually.
+        loop {
+            let mut progress = false;
+            let mut candidates: Vec<(Binding<'a>, Span)> = Vec::new();
+            for &i in &live {
+                for (b, st) in &branches[i].1 {
+                    if entry.contains_key(b) || candidates.iter().any(|(c, _)| c == b) { continue; }
+                    candidates.push((*b, st.span()));
+                }
             }
+            let mut to_settle: Vec<((usize, usize), Binding<'a>, Span)> = candidates.into_iter()
+                .filter(|(b, _)| live.iter().all(|&i| !matches!(branches[i].1.get(b), Some(State::Maybe(_)))))
+                .filter(|(b, _)| live.iter().any(|&i| !branches[i].1.contains_key(b)))
+                .filter_map(|(b, at)| self.find_slot(b).map(|pos| (pos, b, at)))
+                .filter(|&((si, sj), _, _)| {
+                    let Some(g) = self.scopes[si][sj].guard else { return true };
+                    live.iter().all(|&i| matches!(
+                        branches[i].1.get(&g),
+                        Some(State::Moved(_) | State::Settled(_))
+                    ))
+                })
+                .collect();
+            if to_settle.is_empty() { break; }
+            // Settle outer slots before inner ones so dropping a parent enum
+            // marks its guarded children settled before they are considered.
+            to_settle.sort_by_key(|a| a.0);
+
+            for ((si, sj), b, at) in to_settle {
+                for &i in &live {
+                    if branches[i].1.contains_key(&b) { continue; }
+                    branch_drops[i].push(((si, sj), b));
+                    branches[i].1.insert(b, State::Settled(at));
+                    self.mark_guarded_settled(b, at, &mut branches[i].1);
+                    progress = true;
+                }
+            }
+            if !progress { break; }
         }
-        // destroy in reverse declaration order, like a scope's end.
-        let mut settled: Vec<((usize, usize), Binding<'a>, Span)> = candidates.into_iter()
-            .filter(|(b, _)| live.iter().all(|&i| !matches!(branches[i].1.get(b), Some(State::Maybe(_)))))
-            .filter(|(b, _)| live.iter().any(|&i| !branches[i].1.contains_key(b)))
-            .filter_map(|(b, at)| self.find_slot(b).map(|pos| (pos, b, at)))
-            .collect();
-        if settled.is_empty() { return; }
-        settled.sort_by(|a, b| b.0.cmp(&a.0));
+
         for &i in &live {
+            if branch_drops[i].is_empty() { continue; }
+            // destroy in reverse declaration order, like a scope's end.
+            branch_drops[i].sort_by(|a, b| b.0.cmp(&a.0));
             let mut drops = Vec::new();
-            for &((si, sj), b, at) in &settled {
-                if branches[i].1.contains_key(&b) { continue; }
+            for &((si, sj), b) in &branch_drops[i] {
                 let (name, ty, paths) = {
                     let s = &self.scopes[si][sj];
                     (s.name, s.ty.clone(), s.drops.clone())
                 };
                 for p in &paths { drops.push(self.delete_call(b, name, &ty, p, span)); }
-                branches[i].1.insert(b, State::Settled(at));
             }
-            if drops.is_empty() { continue; }
             let stmt = match branches[i].0.take() {
                 Some(body) => {
                     let body_span = body.span;
@@ -1468,65 +1862,58 @@ pub fn ownership_check<'a>(
     delete_trait: Option<DefId>,
     impls: &[ImplDecl<'a>],
 ) -> Result<(), Vec<Error>> {
-    // no `Delete` trait means the program has no prelude at all (`--no-prelude`),
-    // so nothing in it owns anything and every value is `Copy` exactly as it was
-    // before. This is a real answer, not a failed lookup: a prelude that does not
-    // declare `Delete` is rejected at load, precisely so that skipping the whole
-    // pass here can never be the silent consequence of not finding the lang item.
-    let Some(delete_trait) = delete_trait else { return Ok(()) };
-
-    // which definitions own something. `extend Vec<T>: Delete` records the
-    // *template*, so a concrete `Vec$i32` is an owner by way of the template it
-    // instantiates - conformance is a property of the generic type, not of each
-    // instance separately. Conformance checking has already rejected a `Delete`
-    // impl on anything but a named type, so a non-`Def` head cannot appear here.
-    let owning: HashSet<DefId> = impls.iter()
-        .filter(|i| i.trait_ == delete_trait)
-        .filter_map(|i| match i.head { TyHead::Def(d) => Some(d), _ => None })
-        .collect();
-
-    // the destructor to call for each owning type, taken from the member table
-    // rather than from `impls` directly: for a generic owner the name wanted is
-    // the *instance's* `delete` (`Vec$delete$i32`), which monomorphization minted
-    // and registered against the instance when it created it. Reading `impls`
-    // alone would find only the template's, which has no code by this point.
     let mut deletes: HashMap<DefId, &'a str> = HashMap::new();
-    for ((head, name), m) in cx.members.iter() {
-        if *name != DELETE_METHOD { continue; }
-        let TyHead::Def(d) = head else { continue };
-        let owner = owning.contains(d)
-            || cx.instances.get(d).is_some_and(|i| owning.contains(&i.template));
-        // a missing `delete` was already reported by conformance checking.
-        if owner { deletes.insert(*d, m.name); }
-    }
+    if let Some(delete_trait) = delete_trait {
+        // which definitions own something. `extend Vec<T>: Delete` records the
+        // *template*, so a concrete `Vec$i32` is an owner by way of the template it
+        // instantiates - conformance is a property of the generic type, not of each
+        // instance separately. Conformance checking has already rejected a `Delete`
+        // impl on anything but a named type, so a non-`Def` head cannot appear here.
+        let owning: HashSet<DefId> = impls.iter()
+            .filter(|i| i.trait_ == delete_trait)
+            .filter_map(|i| match i.head { TyHead::Def(d) => Some(d), _ => None })
+            .collect();
 
-    // a *concrete* impl on an instantiation of a generic type - `extend Res<i32>:
-    // Delete` - is registered against the template like every impl is, but unlike
-    // a generic one it desugars to an ordinary non-generic `delete` that survives
-    // mono under its own name. So the instance can share the template's entry.
-    //
-    // The guard is what keeps that from being wrong in the generic case. A
-    // generic impl's instances already have their own entry, minted by mono's
-    // `instantiate_destructor` and naming the body specialized for them, so they
-    // never reach here; but an instance a *conditional* impl does not cover
-    // (`Vec<u8>` under `extend Vec<T>: Delete where T: Delete`) has none, and
-    // deliberately so - handing it the template's name would call a destructor
-    // that was never instantiated. Only a concrete impl has a name to share.
-    for (inst, i) in cx.instances.iter() {
-        if deletes.contains_key(inst) { continue; }
-        let Some(&name) = deletes.get(&i.template) else { continue };
-        let Some(m) = cx.members.get(&(TyHead::Def(i.template), DELETE_METHOD)) else { continue };
-        if !m.generics.is_empty() { continue; }
-        // Only share the concrete impl when this instance actually matches
-        // `m.self_ty` (e.g. `extend Res<i32>: Delete` covers `Res<i32>`, not `Res<f64>`).
-        let concrete = deinstance(&cx.instances, &Type::named(*inst));
-        let mut u = Unified::default();
-        if unify(&m.self_ty, &concrete, &[], &mut u) {
-            deletes.insert(*inst, name);
+        // the destructor to call for each owning type, taken from the member table
+        // rather than from `impls` directly: for a generic owner the name wanted is
+        // the *instance's* `delete` (`Vec$delete$i32`), which monomorphization minted
+        // and registered against the instance when it created it. Reading `impls`
+        // alone would find only the template's, which has no code by this point.
+        for ((head, name), m) in cx.members.iter() {
+            if *name != DELETE_METHOD { continue; }
+            let TyHead::Def(d) = head else { continue };
+            let owner = owning.contains(d)
+                || cx.instances.get(d).is_some_and(|i| owning.contains(&i.template));
+            // a missing `delete` was already reported by conformance checking.
+            if owner { deletes.insert(*d, m.name); }
+        }
+
+        // a *concrete* impl on an instantiation of a generic type - `extend Res<i32>:
+        // Delete` - is registered against the template like every impl is, but unlike
+        // a generic one it desugars to an ordinary non-generic `delete` that survives
+        // mono under its own name. So the instance can share the template's entry.
+        //
+        // The guard is what keeps that from being wrong in the generic case. A
+        // generic impl's instances already have their own entry, minted by mono's
+        // `instantiate_destructor` and naming the body specialized for them, so they
+        // never reach here; but an instance a *conditional* impl does not cover
+        // (`Vec<u8>` under `extend Vec<T>: Delete where T: Delete`) has none, and
+        // deliberately so - handing it the template's name would call a destructor
+        // that was never instantiated. Only a concrete impl has a name to share.
+        for (inst, i) in cx.instances.iter() {
+            if deletes.contains_key(inst) { continue; }
+            let Some(&name) = deletes.get(&i.template) else { continue };
+            let Some(m) = cx.members.get(&(TyHead::Def(i.template), DELETE_METHOD)) else { continue };
+            if !m.generics.is_empty() { continue; }
+            // Only share the concrete impl when this instance actually matches
+            // `m.self_ty` (e.g. `extend Res<i32>: Delete` covers `Res<i32>`, not `Res<f64>`).
+            let concrete = deinstance(&cx.instances, &Type::named(*inst));
+            let mut u = Unified::default();
+            if unify(&m.self_ty, &concrete, &[], &mut u) {
+                deletes.insert(*inst, name);
+            }
         }
     }
-
-    if deletes.is_empty() { return Ok(()); }
 
     let model = Model {
         types: cx.types.clone(),
@@ -1551,9 +1938,11 @@ pub fn ownership_check<'a>(
             scopes: vec![Vec::new()],
             loops: Vec::new(),
             moved: Flow::new(),
+            reinit_spans: HashMap::new(),
             ret_ty: return_type.clone(),
             names: HashMap::new(),
             payload_src: HashMap::new(),
+            active_views: Vec::new(),
         };
         // a by-value parameter of an owning type was moved into this call, so
         // this function destroys it. That is what makes passing one a transfer

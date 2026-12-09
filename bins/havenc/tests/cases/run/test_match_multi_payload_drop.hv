@@ -1,0 +1,134 @@
+// Multi-owning-field enum match payload moves: moving one payload out must
+// still destroy its unmoved owning siblings (including wildcards `_`, struct
+// variants, fallthrough arms, and conditional `if` branches) exactly once.
+//@ exit: 0
+
+struct Res { id: i32 }
+
+fn note(what: str, id: i32) { print(what); print(" "); println(id) }
+
+extend Res {
+    fn make(id: i32) -> Self { note("make", id); return Self { id: id } }
+}
+extend Res: Delete {
+    fn delete(*self) { note("drop", self.id) }
+}
+
+enum Pair {
+    Empty,
+    Both(Res, Res),
+}
+
+enum SPair {
+    Empty,
+    Both { first: Res, second: Res },
+}
+
+fn take(r: Res) { note("take", r.id) }
+fn take_pair(p: Pair) { note("take_pair", 0) }
+
+fn take_first(p: Pair) -> Res {
+    match p {
+        Pair::Both(a, b) -> { return a }
+        Pair::Empty -> { return Res::make(99) }
+    }
+}
+
+fn take_first_wild(p: Pair) -> Res {
+    match p {
+        Pair::Both(a, _) -> { return a }
+        Pair::Empty -> { return Res::make(99) }
+    }
+}
+
+fn take_struct_wild(p: SPair) -> Res {
+    match p {
+        SPair::Both { first: a, second: _ } -> { return a }
+        SPair::Empty -> { return Res::make(99) }
+    }
+}
+
+fn fallthrough_move(p: Pair) {
+    match p {
+        Pair::Both(a, b) -> { take(a) }
+        Pair::Empty -> { println("empty") }
+    }
+    println("after fallthrough")
+}
+
+fn branch_partial(p: Pair, cond: bool) {
+    match p {
+        Pair::Both(a, b) -> {
+            if cond { take(a) }
+        }
+        Pair::Empty -> {}
+    }
+    println("after branch_partial")
+}
+
+fn branch_either(p: Pair, cond: bool) {
+    match p {
+        Pair::Both(a, b) -> {
+            if cond { take(a) } else { take(b) }
+        }
+        Pair::Empty -> {}
+    }
+    println("after branch_either")
+}
+
+fn take_both(p: Pair) {
+    match p {
+        Pair::Both(a, b) -> {
+            let x = a
+            let y = b
+            note("both", x.id + y.id)
+        }
+        Pair::Empty -> {}
+    }
+}
+
+fn ignore_wildcards(p: Pair) {
+    match p {
+        Pair::Both(_, _) -> { take_pair(p) }
+        Pair::Empty -> {}
+    }
+}
+
+@export
+fn main() -> i32 {
+    println("-- take_first --")
+    let r1 = take_first(Pair::Both(Res::make(1), Res::make(2)))
+    note("got", r1.id)
+
+    println("-- take_first_wild --")
+    let r2 = take_first_wild(Pair::Both(Res::make(3), Res::make(4)))
+    note("got", r2.id)
+
+    println("-- take_struct_wild --")
+    let r3 = take_struct_wild(SPair::Both { first: Res::make(5), second: Res::make(6) })
+    note("got", r3.id)
+
+    println("-- fallthrough_move --")
+    fallthrough_move(Pair::Both(Res::make(7), Res::make(8)))
+
+    println("-- branch_partial true --")
+    branch_partial(Pair::Both(Res::make(9), Res::make(10)), true)
+
+    println("-- branch_partial false --")
+    branch_partial(Pair::Both(Res::make(11), Res::make(12)), false)
+
+    println("-- branch_either true --")
+    branch_either(Pair::Both(Res::make(13), Res::make(14)), true)
+
+    println("-- branch_either false --")
+    branch_either(Pair::Both(Res::make(15), Res::make(16)), false)
+
+    println("-- take_both --")
+    take_both(Pair::Both(Res::make(17), Res::make(18)))
+
+    println("-- ignore_wildcards --")
+    ignore_wildcards(Pair::Both(Res::make(19), Res::make(20)))
+
+    println("-- end --")
+    return 0
+}

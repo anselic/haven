@@ -1,0 +1,20 @@
+// Moving an owner on the RHS of `&&` only happens when the LHS does not
+// short-circuit, so the owner is only maybe-moved afterwards.
+//@ error: moved away on some paths
+
+struct Res { id: i32 }
+extend Res: Delete {
+    fn delete(*self) {}
+}
+
+fn take_bool(r: Res) -> bool { return r.id > 0 }
+
+@export
+fn main() -> i32 {
+    let r = Res { id: 1 }
+    let flag = false
+    if flag && take_bool(r) {
+        return 1
+    }
+    return 0
+}

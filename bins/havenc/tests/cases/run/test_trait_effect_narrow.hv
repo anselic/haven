@@ -1,8 +1,9 @@
 //@ exit: 12
 // Trait method effect clauses: an impl may narrow the clause (`with []` under
-// `with IO`, `without Alloc` under `with IO`) or omit it and inherit it, and a
+// `with IO`, `with IO` under `without Alloc`) or omit it and inherit it, and a
 // generic caller bounded by the trait may rely on the trait's clause.
 trait Io { fn run(*self) -> i32 with IO }
+trait NoAlloc { fn run(*self) -> i32 without Alloc }
 trait Pure { fn run(*self) -> i32 with [] }
 
 struct A { v: i32 }
@@ -10,7 +11,7 @@ struct B { v: i32 }
 struct C { v: i32 }
 
 extend A: Io { fn run(*self) -> i32 with [] { return self.v } }
-extend B: Io { fn run(*self) -> i32 without Alloc { return self.v } }
+extend B: NoAlloc { fn run(*self) -> i32 with IO { return self.v } }
 // no clause: inherits `with []`, which this body satisfies
 extend C: Pure { fn run(*self) -> i32 { return self.v } }
 

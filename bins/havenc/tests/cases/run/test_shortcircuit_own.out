@@ -1,0 +1,15 @@
+-- rhs skipped --
+-- rhs evaluated --
+make 2
+take 2
+drop 2
+hit
+-- lhs temp hoisted --
+make 3
+ok 3
+drop 3
+-- lhs unconditional move --
+make 4
+take 4
+drop 4
+-- done --

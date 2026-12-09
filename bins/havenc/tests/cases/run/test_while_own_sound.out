@@ -1,0 +1,25 @@
+-- move in cond + reinit in body --
+make 1
+cond 1
+drop 1
+make 2
+cond 2
+drop 2
+make 3
+cond 3
+drop 3
+-- moved before loop, reinit + consume each iter --
+make 10
+take 10
+drop 10
+make 11
+take 11
+drop 11
+make 12
+take 12
+drop 12
+-- while true move + break --
+make 20
+take 20
+drop 20
+-- done --

@@ -1,0 +1,17 @@
+// Overwriting the scrutinee inside a `match` arm while a payload binding views
+// into it would corrupt the view (even for Copy payloads).
+//@ error: cannot overwrite 'x' while it is borrowed by a `match` pattern
+
+enum Val { A(i32), B(f64) }
+
+@export
+fn main() -> i32 {
+    let x = Val::A(42)
+    match x {
+        Val::A(n) -> {
+            x = Val::B(3.14)
+            return n
+        }
+        Val::B(_) -> { return 0 }
+    }
+}

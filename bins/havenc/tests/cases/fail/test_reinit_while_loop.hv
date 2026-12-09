@@ -1,0 +1,22 @@
+// Re-initializing a previously moved owner inside a `while` loop without moving
+// it again on the back-edge would leak each iteration's value.
+//@ error: was moved before this loop and re-initialized inside it
+
+struct Res { id: i32 }
+extend Res: Delete {
+    fn delete(*self) {}
+}
+
+fn take(r: Res) {}
+
+@export
+fn main() -> i32 {
+    let r = Res { id: 1 }
+    take(r)
+    let i = 0
+    while i < 3 {
+        r = Res { id: i }
+        i = i + 1
+    }
+    return 0
+}

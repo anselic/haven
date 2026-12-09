@@ -1,0 +1,20 @@
+// Moving an outer owner inside a `while` condition without re-initializing it
+// in the body would consume it again on the next iteration.
+//@ error: is declared outside this loop
+
+struct Res { id: i32 }
+extend Res: Delete {
+    fn delete(*self) {}
+}
+
+fn take_bool(r: Res) -> bool { return r.id > 0 }
+
+@export
+fn main() -> i32 {
+    let r = Res { id: 1 }
+    let i = 0
+    while take_bool(r) {
+        i = i + 1
+    }
+    return i
+}
