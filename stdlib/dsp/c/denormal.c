@@ -26,12 +26,16 @@
 uint64_t rt_denormals_disable(void) {
 #if defined(RT_DENORMAL_MXCSR)
     unsigned int csr = _mm_getcsr();
-    _mm_setcsr(csr | 0x8040u); // (1 << 15) FTZ | (1 << 6) DAZ
+    if ((csr & 0x8040u) != 0x8040u) {
+        _mm_setcsr(csr | 0x8040u); // (1 << 15) FTZ | (1 << 6) DAZ
+    }
     return (uint64_t)csr;
 #elif defined(__aarch64__)
     uint64_t fpcr;
     __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
-    __asm__ __volatile__("msr fpcr, %0" : : "r"(fpcr | (1ull << 24)));
+    if ((fpcr & (1ull << 24)) == 0) {
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(fpcr | (1ull << 24)));
+    }
     return fpcr;
 #else
     return 0;
@@ -40,9 +44,16 @@ uint64_t rt_denormals_disable(void) {
 
 void rt_denormals_restore(uint64_t saved) {
 #if defined(RT_DENORMAL_MXCSR)
-    _mm_setcsr((unsigned int)saved);
+    unsigned int want = (unsigned int)saved;
+    if (_mm_getcsr() != want) {
+        _mm_setcsr(want);
+    }
 #elif defined(__aarch64__)
-    __asm__ __volatile__("msr fpcr, %0" : : "r"(saved));
+    uint64_t fpcr;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    if (fpcr != saved) {
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(saved));
+    }
 #else
     (void)saved;
 #endif

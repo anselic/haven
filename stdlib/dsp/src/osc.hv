@@ -5,7 +5,7 @@
 //! not bandlimited, so they alias at high frequencies. Frequencies and sample
 //! rate are in hertz all sample outputs are single precision.
 
-import std/math { sin, abs, fmodf }
+import std/math { sin, abs, floor }
 
 /// outputs a rising phase in [0, 1) that wraps every cycle. Every oscillator
 /// shape below is derived from it.
@@ -54,12 +54,20 @@ pub struct Osc {
 
     /// Jump to `phase` (wrapped into [0, 1)).
     pub fn set_phase(*self, phase: f32) {
-        self.phase = fmodf(phase, 1.0)
+        self.phase = phase - floor(phase)
     }
 
     /// Advance by one sample without producing output.
     pub fn advance(*self) without Alloc {
-        self.phase = fmodf(self.phase + self.inc, 1.0)
+        let p: f32 = self.phase + self.inc
+        if p >= 1.0 {
+            p = p - 1.0
+            if p >= 1.0 { p = p - floor(p) }
+        } else if p < 0.0 {
+            p = p + 1.0
+            if p < 0.0 { p = p - floor(p) }
+        }
+        self.phase = p
     }
 
     /// Next sine sample, then advance.
@@ -70,6 +78,7 @@ pub struct Osc {
     }
 
     /// Next sawtooth sample (rising ramp), then advance.
+    @fastmath(contract)
     pub fn saw(*self) -> f32 without Alloc {
         // rising ramp mapped from [0,1) to [-1,1)
         let out: f32 = 2.0 * self.phase - 1.0
@@ -87,6 +96,7 @@ pub struct Osc {
     }
 
     /// Next triangle sample, then advance.
+    @fastmath(contract)
     pub fn tri(*self) -> f32 without Alloc {
         // fold the ramp into a triangle: 2*|2p-1| - 1
         let out: f32 = 2.0 * abs(2.0 * self.phase - 1.0) - 1.0

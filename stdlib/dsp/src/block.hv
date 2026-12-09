@@ -60,7 +60,7 @@
 //! chain per channel.
 
 import filters { Biquad, OnePole }
-import wavefront { biquad_series }
+import wavefront { biquad_series, biquad_series_into }
 
 // --- Mono -----------------------------------------------------------------
 
@@ -116,6 +116,28 @@ pub trait Mono {
         }
     }
 
+    /// Run `stages` in series, reading from `src` and writing to `dst`. Stops
+    /// at the shorter of the two. `Cascade::process_into` calls this, so a
+    /// block type can fuse the read and write without an intermediate copy.
+    fn process_series_into<const N: u64>(stages: *[Self; N], dst: *[f32], src: *[f32]) {
+        let n: u64 = slice_len::<f32>(dst)
+        let m: u64 = slice_len::<f32>(src)
+        if (m < n) { n = m }
+        let d: [f32] = *dst
+        let s: [f32] = *src
+        let i: u64 = 0u64
+        while (i < n) {
+            let y: f32 = s[i]
+            let k: u64 = 0u64
+            while (k < N) {
+                y = (*stages)[k].process(y)
+                k = k + 1u64
+            }
+            d[i] = y
+            i = i + 1u64
+        }
+    }
+
     /// Read `src` and write the results to `dst`. Stops at the shorter of the
     /// two. Use this form when the input must stay unchanged, for example a dry
     /// path or a parallel bus.
@@ -141,8 +163,14 @@ extend OnePole: Mono {}
 extend Biquad: Mono {
     /// A cascade of biquads runs as a wavefront, one stage per SIMD lane.
     /// Should be several times faster. See `dsp/wavefront`.
+    @noalias
     fn process_series<const N: u64>(stages: *[Self; N], block: *[f32]) without Alloc =
         biquad_series::<N>(stages, block)
+
+    /// Fused out-of-place wavefront: reads `src` and writes `dst` directly.
+    @noalias
+    fn process_series_into<const N: u64>(stages: *[Self; N], dst: *[f32], src: *[f32]) without Alloc =
+        biquad_series_into::<N>(stages, dst, src)
 }
 
 // --- Leaves ---------------------------------------------------------------
@@ -224,6 +252,7 @@ pub struct Mix<A, B> {
 }
 
 extend Mix<A, B>: Mono where A: Mono, B: Mono {
+    @fastmath(contract)
     fn process(*self, x: f32) -> f32 without Alloc {
         let dry: f32 = self.a.process(x)
         let wet: f32 = self.b.process(x)
@@ -303,21 +332,17 @@ extend Cascade<B, N>: Mono where B: Mono {
     /// The stage type decides how: see `Mono::process_series`. For `Biquad`
     /// that is the SIMD wavefront, bit-identical to calling `process` on every
     /// sample.
+    @noalias
     fn process_block(*self, block: *[f32]) without Alloc {
         B::process_series::<N>(&self.stages, block)
     }
 
-    /// Copy, then the same as `process_block`.
+    /// Fused out-of-place cascade: see `Mono::process_series_into`. For
+    /// `Biquad` this reads `src` and writes `dst` directly in the wavefront
+    /// with no intermediate copy.
+    @noalias
     fn process_into(*self, dst: *[f32], src: *[f32]) without Alloc {
-        let n: u64 = slice_len::<f32>(dst)
-        let m: u64 = slice_len::<f32>(src)
-        if (m < n) { n = m }
-        if (n == 0u64) { return }
-        let d: [f32] = *dst
-        let s: [f32] = *src
-        mem::copy(&d[0], &s[0], n)
-        let part: [f32] = slice_slice(&d, 0u64, n)
-        B::process_series::<N>(&self.stages, &part)
+        B::process_series_into::<N>(&self.stages, dst, src)
     }
 }
 

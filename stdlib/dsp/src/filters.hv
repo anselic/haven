@@ -10,7 +10,7 @@
 //! sample. The state is in the filter struct, so keep the struct between
 //! samples. Single precision only.
 
-import std/math { exp, cos, sin, tanf, sqrt, pow }
+import std/math { exp, exp2, cos, sin, tanf, sqrt }
 
 /// A one-pole lowpass. One multiply-add for each sample, which is the cheapest
 /// smoother that is still usable. Use it to de-zipper control signals and for
@@ -35,6 +35,7 @@ pub struct OnePole {
     }
 
     /// Filter one input sample `x` and return the output.
+    @fastmath(contract)
     pub fn process(*self, x: f32) -> f32 without Alloc {
         self.z1 = self.a0 * x + self.b1 * self.z1
         return self.z1
@@ -55,9 +56,10 @@ pub struct Biquad {
     /// Build a biquad from the raw coefficients `b0..a2`. Normalizes by `a0` and
     /// starts with zero state. The response constructors below all use this.
     pub fn from(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Biquad {
+        let inv_a0: f32 = 1.0 / a0
         return Biquad {
-            b0: b0 / a0, b1: b1 / a0, b2: b2 / a0,
-            a1: a1 / a0, a2: a2 / a0,
+            b0: b0 * inv_a0, b1: b1 * inv_a0, b2: b2 * inv_a0,
+            a1: a1 * inv_a0, a2: a2 * inv_a0,
             s1: 0.0, s2: 0.0,
         }
     }
@@ -107,7 +109,7 @@ pub struct Biquad {
     /// Peaking EQ. Boosts or cuts by `gain_db` at `cutoff` hertz. `q` sets the
     /// bandwidth. For sample rate `sr`.
     pub fn peak(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad {
-        let a: f32 = pow(10.0, gain_db / 40.0)
+        let a: f32 = exp2(gain_db * 0.08304820237218406)
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
         let alpha: f32 = sin(w) / (2.0 * q)
@@ -119,7 +121,7 @@ pub struct Biquad {
     /// Low shelf. Boosts or cuts by `gain_db` below `cutoff` hertz. `q` sets the
     /// slope. For sample rate `sr`.
     pub fn lowshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad {
-        let a: f32 = pow(10.0, gain_db / 40.0)
+        let a: f32 = exp2(gain_db * 0.08304820237218406)
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
         let alpha: f32 = sin(w) / (2.0 * q)
@@ -136,7 +138,7 @@ pub struct Biquad {
     /// High shelf. Boosts or cuts by `gain_db` above `cutoff` hertz. `q` sets
     /// the slope. For sample rate `sr`.
     pub fn highshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad {
-        let a: f32 = pow(10.0, gain_db / 40.0)
+        let a: f32 = exp2(gain_db * 0.08304820237218406)
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
         let alpha: f32 = sin(w) / (2.0 * q)
@@ -163,6 +165,7 @@ pub struct Biquad {
     }
 
     /// Filter one input sample `x` and return the output.
+    @fastmath(contract)
     pub fn process(*self, x: f32) -> f32 without Alloc {
         let y: f32 = self.b0 * x + self.s1
         self.s1 = self.b1 * x - self.a1 * y + self.s2
@@ -212,6 +215,7 @@ pub struct StateVariable {
     }
 
     /// Filter one input sample `x` and return all four responses in an `SvfOut`.
+    @fastmath(contract)
     pub fn process(*self, x: f32) -> SvfOut without Alloc {
         let v3: f32 = x - self.ic2eq
         let v1: f32 = self.a1 * self.ic1eq + self.a2 * v3

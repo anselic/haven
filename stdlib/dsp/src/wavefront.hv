@@ -34,16 +34,19 @@
 //!
 //! ---
 //!
-//! For maintainers: `Cascade::process_block` reaches `biquad_series` through
-//! `Mono::process_series`, which `Biquad` overrides. At step `t`, lane `k`
+//! For maintainers: `Cascade::process_block` and `Cascade::process_into` reach
+//! `biquad_series` and `biquad_series_into` through `Mono::process_series` /
+//! `Mono::process_series_into`, which `Biquad` overrides. At step `t`, lane `k`
 //! processes sample `t - k`, using what lane `k - 1` produced at step `t - 1`.
-//! At the start of each block, the first `N - 1` steps fill the line, and the
-//! last `N - 1` empty it.
+//! At the start of each block, the first `M - 1` steps fill the line, and the
+//! last `M - 1` empty it.
 //! Those steps update only the lanes that have a sample of this block (masked),
-//! so every biquad sees exactly this block's samples, in order. The vector
-//! width `W` is the stage count `N` rounded up to a power of two, because x86
-//! runs 12- or 24-lane vectors several times slower than 16 or 32 lanes.
-//! The extra lanes hold zeros and are never read.
+//! so every biquad sees exactly this block's samples, in order.
+//!
+//! Cascades with `N > 8` are tiled in chunks of 8 stages (`W <= 8`), so the
+//! 7 live coefficient/state vectors stay in registers instead of spilling on
+//! x86-64 SSE2/AVX2. For `biquad_series_into`, the first tile reads `src` and
+//! writes `dst`, and any remaining tiles run in place on `dst`.
 
 import std/simd { simd_splat, select }
 import filters { Biquad }
@@ -55,13 +58,14 @@ struct Lanes<const W: u64> {
     s1: simd<f32, W>, s2: simd<f32, W>,
 }
 
-/// Pack `N <= W` stages into lanes `0 .. N`; the rest stay zero.
-fn pack<const N: u64, const W: u64>(stages: *[Biquad; N]) -> Lanes<W> without Alloc {
+/// Pack `M <= W` stages starting at `base` into lanes `0 .. M`; the rest stay zero.
+@noalias
+fn pack_tile<const N: u64, const M: u64, const W: u64>(stages: *[Biquad; N], base: u64) -> Lanes<W> without Alloc {
     let zero = simd_splat::<f32, W>(0.0)
     let p = Lanes::<W> { b0: zero, b1: zero, b2: zero, a1: zero, a2: zero, s1: zero, s2: zero }
     let k = 0u64
-    while k < N {
-        let s = (*stages)[k]
+    while k < M {
+        let s = (*stages)[base + k]
         p.b0[k] = s.b0
         p.b1[k] = s.b1
         p.b2[k] = s.b2
@@ -75,17 +79,19 @@ fn pack<const N: u64, const W: u64>(stages: *[Biquad; N]) -> Lanes<W> without Al
 }
 
 extend Lanes<W> {
-    /// Write the running state of lanes `0 .. N` back to `stages`.
-    fn unpack<const N: u64>(*self, stages: *[Biquad; N]) without Alloc {
+    /// Write the running state of lanes `0 .. M` back to `stages[base .. base + M]`.
+    @noalias
+    fn unpack_tile<const N: u64, const M: u64>(*self, stages: *[Biquad; N], base: u64) without Alloc {
         let k = 0u64
-        while k < N {
-            (*stages)[k].s1 = self.s1[k]
-            (*stages)[k].s2 = self.s2[k]
+        while k < M {
+            (*stages)[base + k].s1 = self.s1[k]
+            (*stages)[base + k].s2 = self.s2[k]
             k += 1u64
         }
     }
 
     /// One step with every lane active: `Biquad::process` on each lane.
+    @fastmath(contract)
     fn step(*self, x: simd<f32, W>) -> simd<f32, W> with [] {
         let y = self.b0 * x + self.s1
         self.s1 = self.b1 * x - self.a1 * y + self.s2
@@ -95,6 +101,7 @@ extend Lanes<W> {
 
     /// One step where only lanes `lo ..= hi` advance their state. The others
     /// have no sample of this block at this step.
+    @fastmath(contract)
     fn step_masked(*self, x: simd<f32, W>, lane: simd<f32, W>, lo: u64, hi: u64) -> simd<f32, W> with [] {
         let y = self.b0 * x + self.s1
         let s1 = self.b1 * x - self.a1 * y + self.s2
@@ -121,30 +128,16 @@ fn shift_in<const W: u64>(x: f32, y: simd<f32, W>) -> simd<f32, W> with [] {
     return v
 }
 
-/// `stages` in series over `block`, in place: what `Cascade<Biquad, N>`'s
-/// `process_block` does. Bit-identical to sending each sample through
-/// `stages[0].process`, then `stages[1].process`, and so on.
-///
-/// Picks the vector width `W`: `N` rounded up to a power of two. Every branch
-/// is instantiated, but `N` is a constant, so all but one fold away.
-pub fn biquad_series<const N: u64>(stages: *[Biquad; N], block: *[f32]) without Alloc {
-    if N <= 1u64 { run::<N, 1>(stages, block) }
-    else if N <= 2u64 { run::<N, 2>(stages, block) }
-    else if N <= 4u64 { run::<N, 4>(stages, block) }
-    else if N <= 8u64 { run::<N, 8>(stages, block) }
-    else if N <= 16u64 { run::<N, 16>(stages, block) }
-    else if N <= 32u64 { run::<N, 32>(stages, block) }
-    else if N <= 64u64 { run::<N, 64>(stages, block) }
-    else { run::<N, N>(stages, block) }
-}
-
-/// The wavefront over `N` stages in `W >= N` lanes.
-fn run<const N: u64, const W: u64>(stages: *[Biquad; N], block: *[f32]) without Alloc {
-    let n = slice_len::<f32>(block)
-    // `N > W` only in the branches `biquad_series` never takes.
-    if n == 0u64 || N == 0u64 || N > W { return }
+/// One in-place wavefront tile over `M` stages starting at `base` in `W >= M` lanes.
+@noalias
+fn run_tile_inplace<const N: u64, const M: u64, const W: u64>(
+    stages: *[Biquad; N],
+    base: u64,
+    block: *[f32],
+    n: u64,
+) without Alloc {
     let xs: [f32] = *block
-    let p = pack::<N, W>(stages)
+    let p = pack_tile::<N, M, W>(stages, base)
     let lane = simd_splat::<f32, W>(0.0)
     let k = 0u64
     while k < W {
@@ -153,7 +146,7 @@ fn run<const N: u64, const W: u64>(stages: *[Biquad; N], block: *[f32]) without 
     }
 
     // The last stage finishes sample `t - fill` at step `t`.
-    let fill = N - 1u64
+    let fill = M - 1u64
     let y = simd_splat::<f32, W>(0.0)
 
     // Fill: at step t, stages 0 ..= t have a sample (and none past `n - 1`).
@@ -182,5 +175,119 @@ fn run<const N: u64, const W: u64>(stages: *[Biquad; N], block: *[f32]) without 
         t += 1u64
     }
 
-    p.unpack::<N>(stages)
+    p.unpack_tile::<N, M>(stages, base)
+}
+
+/// One out-of-place wavefront tile over `M` stages starting at `base` in `W >= M` lanes,
+/// reading `src[0 .. n]` and writing `dst[0 .. n]` directly with no intermediate copy.
+@noalias
+fn run_tile_into<const N: u64, const M: u64, const W: u64>(
+    stages: *[Biquad; N],
+    base: u64,
+    dst: *[f32],
+    src: *[f32],
+    n: u64,
+) without Alloc {
+    let ds: [f32] = *dst
+    let xs: [f32] = *src
+    let p = pack_tile::<N, M, W>(stages, base)
+    let lane = simd_splat::<f32, W>(0.0)
+    let k = 0u64
+    while k < W {
+        lane[k] = numerical_cast::<f32>(k)
+        k += 1u64
+    }
+
+    let fill = M - 1u64
+    let y = simd_splat::<f32, W>(0.0)
+
+    let t = 0u64
+    while t < fill {
+        let x = 0.0f32
+        let lo = 0u64
+        if t < n { x = xs[t] } else { lo = t - n + 1u64 }
+        y = p.step_masked(shift_in::<W>(x, y), lane, lo, t)
+        t += 1u64
+    }
+
+    while t < n {
+        y = p.step(shift_in::<W>(xs[t], y))
+        ds[t - fill] = y[fill]
+        t += 1u64
+    }
+
+    while t < n + fill {
+        y = p.step_masked(shift_in::<W>(0.0, y), lane, t - n + 1u64, fill)
+        ds[t - fill] = y[fill]
+        t += 1u64
+    }
+
+    p.unpack_tile::<N, M>(stages, base)
+}
+
+@noalias
+fn dispatch_inplace<const N: u64>(stages: *[Biquad; N], base: u64, rem: u64, block: *[f32], n: u64) without Alloc {
+    if rem == 1u64 { run_tile_inplace::<N, 1, 1>(stages, base, block, n) }
+    else if rem == 2u64 { run_tile_inplace::<N, 2, 2>(stages, base, block, n) }
+    else if rem == 3u64 { run_tile_inplace::<N, 3, 4>(stages, base, block, n) }
+    else if rem == 4u64 { run_tile_inplace::<N, 4, 4>(stages, base, block, n) }
+    else if rem == 5u64 { run_tile_inplace::<N, 5, 8>(stages, base, block, n) }
+    else if rem == 6u64 { run_tile_inplace::<N, 6, 8>(stages, base, block, n) }
+    else if rem == 7u64 { run_tile_inplace::<N, 7, 8>(stages, base, block, n) }
+}
+
+@noalias
+fn dispatch_into<const N: u64>(stages: *[Biquad; N], base: u64, rem: u64, dst: *[f32], src: *[f32], n: u64) without Alloc {
+    if rem == 1u64 { run_tile_into::<N, 1, 1>(stages, base, dst, src, n) }
+    else if rem == 2u64 { run_tile_into::<N, 2, 2>(stages, base, dst, src, n) }
+    else if rem == 3u64 { run_tile_into::<N, 3, 4>(stages, base, dst, src, n) }
+    else if rem == 4u64 { run_tile_into::<N, 4, 4>(stages, base, dst, src, n) }
+    else if rem == 5u64 { run_tile_into::<N, 5, 8>(stages, base, dst, src, n) }
+    else if rem == 6u64 { run_tile_into::<N, 6, 8>(stages, base, dst, src, n) }
+    else if rem == 7u64 { run_tile_into::<N, 7, 8>(stages, base, dst, src, n) }
+}
+
+/// `stages` in series over `block`, in place: what `Cascade<Biquad, N>`'s
+/// `process_block` does. Bit-identical to sending each sample through
+/// `stages[0].process`, then `stages[1].process`, and so on.
+///
+/// Runs in tiles of up to 8 stages so the SIMD state stays in registers.
+@noalias
+pub fn biquad_series<const N: u64>(stages: *[Biquad; N], block: *[f32]) without Alloc {
+    let n = slice_len::<f32>(block)
+    if n == 0u64 || N == 0u64 { return }
+    let base = 0u64
+    while base + 8u64 <= N {
+        run_tile_inplace::<N, 8, 8>(stages, base, block, n)
+        base += 8u64
+    }
+    let rem = N - base
+    if rem > 0u64 {
+        dispatch_inplace::<N>(stages, base, rem, block, n)
+    }
+}
+
+/// `stages` in series, reading `src` and writing `dst` directly with no
+/// intermediate copy. Stops at the shorter of `dst` and `src`. `dst` and `src`
+/// must not overlap.
+@noalias
+pub fn biquad_series_into<const N: u64>(stages: *[Biquad; N], dst: *[f32], src: *[f32]) without Alloc {
+    let n = slice_len::<f32>(dst)
+    let m = slice_len::<f32>(src)
+    if m < n { n = m }
+    if n == 0u64 || N == 0u64 { return }
+    if N < 8u64 {
+        dispatch_into::<N>(stages, 0u64, N, dst, src, n)
+        return
+    }
+    run_tile_into::<N, 8, 8>(stages, 0u64, dst, src, n)
+    let base = 8u64
+    while base + 8u64 <= N {
+        run_tile_inplace::<N, 8, 8>(stages, base, dst, n)
+        base += 8u64
+    }
+    let rem = N - base
+    if rem > 0u64 {
+        dispatch_inplace::<N>(stages, base, rem, dst, n)
+    }
 }
