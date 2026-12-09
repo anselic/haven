@@ -1,0 +1,12 @@
+//@ error: type mismatch
+// An open denylist (`without Alloc, IO`) cannot satisfy a closed allowlist (`with []`).
+fn open_denylist(x: i32) -> i32 without Alloc, IO { return x }
+
+fn apply(f: fn(i32) -> i32 with [], x: i32) -> i32 with [] {
+    return f(x)
+}
+
+@export
+fn main() -> i32 {
+    return apply(open_denylist, 1)
+}

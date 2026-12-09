@@ -1,0 +1,12 @@
+//@ error: has effect clause `with []` but calls code with unknown effects
+// Calling an open `without Alloc, IO` fn pointer inside an exhaustive `with []` fn is rejected.
+fn no_alloc_io(x: i32) -> i32 without Alloc, IO { return x }
+
+fn bad(f: fn(i32) -> i32 without Alloc, IO, x: i32) -> i32 with [] {
+    return f(x)
+}
+
+@export
+fn main() -> i32 {
+    return bad(no_alloc_io, 1)
+}

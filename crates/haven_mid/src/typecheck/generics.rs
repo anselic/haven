@@ -186,9 +186,10 @@ pub(crate) fn subst_param_type<'a>(
         Type::Tuple(fields) => Type::Tuple(fields.iter().map(|t| subst_param_type(cx, types, consts, t)).collect()),
         Type::Slice(inner)    => Type::Slice(Box::new(subst_param_type(cx, types, consts, inner))),
         Type::Simd(inner, n)  => Type::Simd(Box::new(subst_param_type(cx, types, consts, inner)), sub_cv(n)),
-        Type::Function { params, return_type } => Type::Function {
+        Type::Function { params, return_type, effects } => Type::Function {
             params: params.iter().map(|p| subst_param_type(cx, types, consts, p)).collect(),
             return_type: Box::new(subst_param_type(cx, types, consts, return_type)),
+            effects: effects.clone(),
         },
         Type::Projection { base, trait_, assoc } => {
             let projected = Type::Projection {
@@ -518,7 +519,7 @@ fn mentions_param<'a>(ty: &Type<'a>, params: &[&'a str]) -> bool {
             GenericArg::Const(ConstVal::Param(p)) => params.contains(p),
             GenericArg::Const(_) => false,
         }),
-        Type::Function { params: ps, return_type } =>
+        Type::Function { params: ps, return_type, .. } =>
             ps.iter().any(|t| mentions_param(t, params)) || mentions_param(return_type, params),
         Type::Tuple(fields) => fields.iter().any(|t| mentions_param(t, params)),
         Type::Projection { base, .. } => mentions_param(base, params),
@@ -701,9 +702,10 @@ pub(crate) fn subst_self<'a>(ty: &Type<'a>, self_ty: &Type<'a>) -> Type<'a> {
         Type::Tuple(fields) => Type::Tuple(fields.iter().map(|t| subst_self(t, self_ty)).collect()),
         Type::Slice(inner)    => Type::Slice(Box::new(subst_self(inner, self_ty))),
         Type::Simd(inner, n)  => Type::Simd(Box::new(subst_self(inner, self_ty)), n.clone()),
-        Type::Function { params, return_type } => Type::Function {
+        Type::Function { params, return_type, effects } => Type::Function {
             params: params.iter().map(|p| subst_self(p, self_ty)).collect(),
             return_type: Box::new(subst_self(return_type, self_ty)),
+            effects: effects.clone(),
         },
         Type::Named { def, args } => Type::Named {
             def: *def,
@@ -748,9 +750,10 @@ pub(crate) fn subst_self_assoc<'a>(
         Type::Tuple(fields) => Type::Tuple(fields.iter().map(|t| subst_self_assoc(t, self_ty, assoc)).collect()),
         Type::Slice(inner)    => Type::Slice(Box::new(subst_self_assoc(inner, self_ty, assoc))),
         Type::Simd(inner, n)  => Type::Simd(Box::new(subst_self_assoc(inner, self_ty, assoc)), n.clone()),
-        Type::Function { params, return_type } => Type::Function {
+        Type::Function { params, return_type, effects } => Type::Function {
             params: params.iter().map(|p| subst_self_assoc(p, self_ty, assoc)).collect(),
             return_type: Box::new(subst_self_assoc(return_type, self_ty, assoc)),
+            effects: effects.clone(),
         },
         Type::Named { def, args } => Type::Named {
             def: *def,
@@ -781,7 +784,7 @@ pub(crate) fn check_const_scope<'a>(in_scope: &[&'a str], ty: &Type<'a>) -> Resu
         }
         Type::Pointer(inner) | Type::Slice(inner) => check_const_scope(in_scope, inner),
         Type::Tuple(fields) => { for t in fields { check_const_scope(in_scope, t)?; } Ok(()) },
-        Type::Function { params, return_type } => {
+        Type::Function { params, return_type, .. } => {
             for p in params { check_const_scope(in_scope, p)?; }
             check_const_scope(in_scope, return_type)
         }
@@ -861,7 +864,7 @@ pub(crate) fn check_type_resolves<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Result
         | Type::Slice(inner)
         | Type::Simd(inner, _) => check_type_resolves(cx, inner),
         Type::Tuple(fields) => { for t in fields { check_type_resolves(cx, t)?; } Ok(()) },
-        Type::Function { params, return_type } => {
+        Type::Function { params, return_type, .. } => {
             for p in params { check_type_resolves(cx, p)?; }
             check_type_resolves(cx, return_type)
         }

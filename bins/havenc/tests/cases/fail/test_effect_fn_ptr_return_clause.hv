@@ -1,0 +1,16 @@
+//@ error: type mismatch
+// Without parentheses, `with []` attaches to `make`, so the returned fn pointer is open.
+fn pure_inc(x: i32) -> i32 with [] { return x + 1 }
+
+fn make() -> fn(i32) -> i32 with [] {
+    return pure_inc
+}
+
+fn call_pure(f: fn(i32) -> i32 with [], x: i32) -> i32 with [] {
+    return f(x)
+}
+
+@export
+fn main() -> i32 {
+    return call_pure(make(), 1)
+}

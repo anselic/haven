@@ -105,7 +105,7 @@ pub fn contains_var(ty: &Type<'_>) -> bool {
         Type::Var(_) => true,
         Type::Pointer(t) | Type::Slice(t) | Type::Array(t, _) | Type::Simd(t, _) => contains_var(t),
         Type::Named { args, .. } => args.iter().any(|a| matches!(a, GenericArg::Type(t) if contains_var(t))),
-        Type::Function { params, return_type } =>
+        Type::Function { params, return_type, .. } =>
             params.iter().any(contains_var) || contains_var(return_type),
         Type::Tuple(fields) => fields.iter().any(contains_var),
         Type::Projection { base, .. } => contains_var(base),
@@ -161,9 +161,10 @@ impl<'a> Context<'a> {
                     other => other.clone(),
                 }).collect(),
             },
-            Type::Function { params, return_type } => Type::Function {
+            Type::Function { params, return_type, effects } => Type::Function {
                 params: params.iter().map(|p| self.resolve(p)).collect(),
                 return_type: Box::new(self.resolve(return_type)),
+                effects: effects.clone(),
             },
             Type::Tuple(fields) => Type::Tuple(fields.iter().map(|t| self.resolve(t)).collect()),
             Type::Projection { base, trait_, assoc } => Type::Projection {
@@ -206,9 +207,11 @@ impl<'a> Context<'a> {
                 self.unify_rec(x, y),
             (Type::Array(x, n), Type::Array(y, m)) | (Type::Simd(x, n), Type::Simd(y, m)) =>
                 n == m && self.unify_rec(x, y),
-            (Type::Function { params: pa, return_type: ra },
-             Type::Function { params: pb, return_type: rb }) =>
+            (Type::Function { params: pa, return_type: ra, effects: ea },
+             Type::Function { params: pb, return_type: rb, effects: eb }) =>
                 pa.len() == pb.len()
+                    && EffectClause::subtypes(ea.as_ref(), eb.as_ref())
+                    && EffectClause::subtypes(eb.as_ref(), ea.as_ref())
                     && pa.iter().zip(pb).all(|(x, y)| self.unify_rec(x, y))
                     && self.unify_rec(ra, rb),
             (Type::Tuple(xs), Type::Tuple(ys)) =>
@@ -415,7 +418,7 @@ fn visit_vars(ty: &Type<'_>, f: &mut impl FnMut(u32)) {
         Type::Named { args, .. } => for a in args {
             if let GenericArg::Type(t) = a { visit_vars(t, f) }
         },
-        Type::Function { params, return_type } => {
+        Type::Function { params, return_type, .. } => {
             for p in params { visit_vars(p, f) }
             visit_vars(return_type, f);
         }

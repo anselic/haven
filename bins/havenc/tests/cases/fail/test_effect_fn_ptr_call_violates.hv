@@ -1,0 +1,12 @@
+//@ error: has effect clause `with []` but may allocate
+// Calling a `with Alloc` function pointer inside a `with []` function is rejected.
+fn pure_fn(x: i32) -> i32 with [] { return x }
+
+fn bad(f: fn(i32) -> i32 with Alloc, x: i32) -> i32 with [] {
+    return f(x)
+}
+
+@export
+fn main() -> i32 {
+    return bad(pure_fn, 1)
+}

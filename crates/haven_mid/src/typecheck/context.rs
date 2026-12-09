@@ -31,6 +31,7 @@ pub struct GenericFnSig<'a> {
     pub generics: Vec<GenericParam<'a>>,
     pub params: Vec<Type<'a>>,
     pub return_type: Type<'a>,
+    pub effects: Option<EffectClause>,
 }
 
 /// How a receiver method call adjusts its base expression to form the `self`
@@ -479,9 +480,10 @@ impl<'a> Context<'a> {
             Type::Tuple(fields) => Ok(Type::Tuple(fields.iter().map(recurse).collect::<Result<_, _>>()?)),
             Type::Slice(inner) => Ok(Type::Slice(Box::new(recurse(inner)?))),
             Type::Simd(inner, n) => Ok(Type::Simd(Box::new(recurse(inner)?), n.clone())),
-            Type::Function { params, return_type } => Ok(Type::Function {
+            Type::Function { params, return_type, effects } => Ok(Type::Function {
                 params: params.iter().map(recurse).collect::<Result<_, _>>()?,
                 return_type: Box::new(recurse(return_type)?),
+                effects: effects.clone(),
             }),
             other => Ok(other.clone()),
         }
@@ -540,9 +542,12 @@ impl<'a> Context<'a> {
             Type::Array(i, n) => format!("[{}; {}]", self.show(i), n),
             Type::Tuple(fields) => format!("({})", fields.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(", ")),
             Type::Simd(i, n) => format!("simd<{}, {}>", self.show(i), n),
-            Type::Function { params, return_type } => {
+            Type::Function { params, return_type, effects } => {
                 let ps = params.iter().map(|p| self.show(p)).collect::<Vec<_>>().join(", ");
-                format!("fn({}) -> {}", ps, self.show(return_type))
+                match effects {
+                    Some(clause) => format!("fn({}) -> {} {}", ps, self.show(return_type), clause),
+                    None => format!("fn({}) -> {}", ps, self.show(return_type)),
+                }
             }
             Type::Var(v) => self.show_var(*v),
             // primitives, type params, and the backend's symbol-named forms all

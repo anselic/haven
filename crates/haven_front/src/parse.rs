@@ -891,11 +891,10 @@ impl<'a> Parser<'a> {
             };
             self.pos += 1;
             effects.push(first);
-            while self.eat(&Token::Comma) {
-                match effect(self.peek()) {
-                    Some(e) => { self.pos += 1; effects.push(e) }
-                    None => break,
-                }
+            while self.at(&Token::Comma) && effect(self.peek_at(1)).is_some() {
+                self.pos += 1;
+                effects.push(effect(self.peek()).unwrap());
+                self.pos += 1;
             }
         }
         let clause = if allow_only { EffectClause::With(effects) } else { EffectClause::Without(effects) };
@@ -903,8 +902,14 @@ impl<'a> Parser<'a> {
     }
 
     /// A signature's optional return type, `-> T`. Absent means `void`.
+    ///
+    /// A bare `fn(...) -> R` in return position does not consume a trailing
+    /// `with`/`without` clause, so `fn make() -> fn(i32) -> i32 without Alloc`
+    /// attaches `without Alloc` to `make`. Parenthesize the return type when
+    /// the returned function pointer itself carries the clause:
+    /// `fn make() -> (fn(i32) -> i32 without Alloc)`.
     fn return_type(&mut self) -> PResult<Type<'a>> {
-        if self.eat(&Token::Arrow) { self.ty() } else { Ok(Type::Void) }
+        if self.eat(&Token::Arrow) { self.ty_inner(false) } else { Ok(Type::Void) }
     }
 
     /// One `name: Type` pair: a parameter, a struct field, a struct-style
@@ -961,30 +966,45 @@ impl<'a> Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn ty(&mut self) -> PResult<Type<'a>> {
+        self.ty_inner(true)
+    }
+
+    fn ty_inner(&mut self, allow_fn_effects: bool) -> PResult<Type<'a>> {
         let start = self.pos;
         match self.peek() {
             // `*T`
             Some(Token::BinaryOp(BinaryOp::Mul)) => {
                 self.pos += 1;
-                Ok(Type::Pointer(Box::new(self.ty()?)))
+                Ok(Type::Pointer(Box::new(self.ty_inner(allow_fn_effects)?)))
             }
             // `!`, the never type
             Some(Token::UnaryOp(UnaryOp::Not)) => { self.pos += 1; Ok(Type::Never) }
-            // `fn(T1, T2) -> R`
+            // `fn(T1, T2) -> R [with ... | without ...]`
             Some(Token::Proc) => {
                 self.pos += 1;
                 self.expect(&Token::LParen, "`(` and the function type's parameter types")?;
                 let params = self.list(&Token::RParen, "parameter type", |p| p.ty())?;
                 let return_type = Box::new(self.return_type()?);
-                Ok(Type::Function { params, return_type })
+                let effects = if allow_fn_effects {
+                    self.effect_clause()?.map(|c| c.value)
+                } else {
+                    None
+                };
+                Ok(Type::Function { params, return_type, effects })
             }
-            // `()` or `(T, U, ...)`
+            // `()`, `(fn(...) -> R with/without ...)`, or `(T, U, ...)`
             Some(Token::LParen) => {
                 self.pos += 1;
                 if self.eat(&Token::RParen) {
                     return Ok(Type::Tuple(Vec::new()));
                 }
                 let first = self.ty()?;
+                // Allow a parenthesized function-pointer type so return types
+                // can carry an effect clause unambiguously:
+                // `fn make() -> (fn(i32) -> i32 without Alloc)`.
+                if matches!(first, Type::Function { .. }) && self.eat(&Token::RParen) {
+                    return Ok(first);
+                }
                 if !self.eat(&Token::Comma) {
                     return Err(self.expected("`,`: a type in parentheses is a tuple, written `(T,)` for one element"));
                 }

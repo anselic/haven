@@ -1,5 +1,5 @@
 //@ error: has effect clause `with Alloc, IO` but calls code with unknown effects
-//@ error: function pointer types carry no effect bound yet
+//@ error: add an exhaustive `with [...]` bound to the function pointer type
 //@ error: <indirect call>
 // Known IO evidence must not erase openness from an indirect call.
 extern abs(x: i32) -> i32 with IO

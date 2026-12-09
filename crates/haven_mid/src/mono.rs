@@ -72,7 +72,7 @@ fn type_depth(ty: &Type) -> usize {
         | Type::Slice(inner)
         | Type::Simd(inner, _)
         | Type::Projection { base: inner, .. } => 1 + type_depth(inner),
-        Type::Function { params, return_type } => {
+        Type::Function { params, return_type, .. } => {
             1 + params.iter().chain(std::iter::once(&**return_type))
                 .map(type_depth).max().unwrap_or(0)
         }
@@ -266,9 +266,28 @@ fn mangle_ty<'a>(defs: &Defs<'a>, arena: &'a Bump, ty: &Type<'a>) -> String {
         // monomorphized signature - encode defensively rather than panic.
         Type::Never => ".never".into(),
         Type::Var(_) => unreachable!("an inference variable survived typecheck into mono"),
-        Type::Function { params, return_type } => {
+        Type::Function { params, return_type, effects } => {
             let ps = params.iter().map(mangle_ty).collect::<Vec<_>>().join(".");
-            format!(".fn{}.{}.ret{}", params.len(), ps, mangle_ty(return_type))
+            let ef = match effects {
+                None => String::new(),
+                Some(EffectClause::With(es)) => {
+                    let mut parts: Vec<&str> = Effect::ALL.into_iter()
+                        .filter(|e| es.contains(e))
+                        .map(|e| match e { Effect::Alloc => "Alloc", Effect::IO => "IO" })
+                        .collect();
+                    if parts.is_empty() { parts.push("none"); }
+                    format!(".with.{}", parts.join("."))
+                }
+                Some(EffectClause::Without(es)) => {
+                    let mut parts: Vec<&str> = Effect::ALL.into_iter()
+                        .filter(|e| es.contains(e))
+                        .map(|e| match e { Effect::Alloc => "Alloc", Effect::IO => "IO" })
+                        .collect();
+                    if parts.is_empty() { parts.push("none"); }
+                    format!(".without.{}", parts.join("."))
+                }
+            };
+            format!(".fn{}.{}.ret{}{}", params.len(), ps, mangle_ty(return_type), ef)
         }
     }
 }
@@ -627,9 +646,10 @@ impl<'p, 'a> Mono<'p, 'a> {
             Type::Tuple(fields) => Type::Tuple(fields.iter().map(|t| self.subst_ty(t, b)).collect()),
             Type::Slice(inner)    => Type::Slice(Box::new(self.subst_ty(inner, b))),
             Type::Simd(inner, n)  => Type::Simd(Box::new(self.subst_ty(inner, b)), subst_cv(n, b)),
-            Type::Function { params, return_type } => Type::Function {
+            Type::Function { params, return_type, effects } => Type::Function {
                 params: params.iter().map(|p| self.subst_ty(p, b)).collect(),
                 return_type: Box::new(self.subst_ty(return_type, b)),
+                effects: effects.clone(),
             },
             Type::Projection { base, trait_, assoc } => {
                 // Resolve inner projections first. The concrete base is restored

@@ -714,7 +714,7 @@ pub fn typecheck_program<'a>(
         match &node.value {
             // generic functions go into a separate table; not callable via the
             // ordinary function-type path, only through turbofish.
-            TopLevelNode::Function { name, generics, params, return_type, .. }
+            TopLevelNode::Function { name, generics, params, return_type, effect_clause, .. }
                 if !generics.is_empty() => {
                 // only type params get reclassified `Struct`->`Param`; const params
                 // already arrive as `ConstVal::Param` from the parser.
@@ -726,6 +726,7 @@ pub fn typecheck_program<'a>(
                     generics: generics.clone(),
                     params: resolved_params,
                     return_type: resolved_return,
+                    effects: effect_clause.as_ref().map(|c| c.value.clone()),
                 });
             }
             // generic externs (`extern printf<T>(...)`) are the same story as
@@ -733,7 +734,7 @@ pub fn typecheck_program<'a>(
             // through turbofish, never via the ordinary function-type path. codegen
             // still emits the single underlying C symbol (mono keeps the name, drops
             // the turbofish), so there's nothing to monomorphize.
-            TopLevelNode::Extern { name, generics, params, return_type, .. }
+            TopLevelNode::Extern { name, generics, params, return_type, effect_clause, .. }
                 if !generics.is_empty() => {
                 let resolved_params = params.iter()
                     .map(|(_, ty)| ty.clone())
@@ -743,16 +744,18 @@ pub fn typecheck_program<'a>(
                     generics: generics.clone(),
                     params: resolved_params,
                     return_type: resolved_return,
+                    effects: effect_clause.as_ref().map(|c| c.value.clone()),
                 });
             }
-            TopLevelNode::Function { name, params, return_type, .. }
-            | TopLevelNode::Extern { name, params, return_type, .. } => {
+            TopLevelNode::Function { name, params, return_type, effect_clause, .. }
+            | TopLevelNode::Extern { name, params, return_type, effect_clause, .. } => {
                 // resolve enum-typed params/return (no generics here) so the stored
                 // signature uses `Type::Enum`, matching how a call's args infer;
                 // otherwise an enum param stays `Struct` and mismatches the arg.
                 cx.insert(name, None, Type::Function {
                     params: params.iter().map(|(_, ty)| ty.clone()).collect(),
                     return_type: Box::new(return_type.clone()),
+                    effects: effect_clause.as_ref().map(|c| c.value.clone()),
                 });
             }
             // globals share the value namespace with functions; register the name
@@ -1008,7 +1011,7 @@ fn check_impl_conformance<'a>(
                     Some((own, sig.params.clone(), sig.return_type.clone()))
                 }
                 None => match cx.lookup(m.name) {
-                    Some((_, Type::Function { params, return_type })) =>
+                    Some((_, Type::Function { params, return_type, .. })) =>
                         Some((Vec::new(), params.clone(), (**return_type).clone())),
                     _ => None,
                 },

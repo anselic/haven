@@ -1,5 +1,5 @@
 //@ error: has effect clause `without Alloc` but may allocate
-//@ error: Alloc cannot be ruled out: function pointer types carry no effect bound yet
+//@ error: Alloc cannot be ruled out: this function pointer type has no effect bound
 //@ error: <indirect call>
 // Known non-allocation evidence must not erase unknown allocation evidence.
 extern abs(x: i32) -> i32 with IO

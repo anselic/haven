@@ -411,6 +411,7 @@ pub enum Type<'a> {
     Function {
         params: Vec<Type<'a>>,
         return_type: Box<Type<'a>>,
+        effects: Option<EffectClause>,
     },
     Tuple(Vec<Type<'a>>),
     Pointer(Box<Self>),
@@ -535,9 +536,12 @@ impl<'a> Display for Type<'a> {
             Uint8 => write!(f, "u8"), Uint16 => write!(f, "u16"), Uint32 => write!(f, "u32"), Uint64 => write!(f, "u64"),
             Int8 => write!(f, "i8"), Int16 => write!(f, "i16"), Int32 => write!(f, "i32"), Int64 => write!(f, "i64"),
             Float32 => write!(f, "f32"), Float64 => write!(f, "f64"),
-            Function { params, return_type } => {
+            Function { params, return_type, effects } => {
                 let params_str = params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
-                write!(f, "fn({}) -> {}", params_str, return_type)
+                match effects {
+                    Some(clause) => write!(f, "fn({}) -> {} {}", params_str, return_type, clause),
+                    None => write!(f, "fn({}) -> {}", params_str, return_type),
+                }
             },
             Tuple(fields) => write!(f, "({})", fields.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
             Pointer(inner) => write!(f, "*{}", inner),
@@ -600,9 +604,10 @@ impl<'a> Unified<'a> {
             Type::Array(inner, n) => Type::Array(Box::new(self.apply(inner)), cv(n)),
             Type::Slice(inner)    => Type::Slice(Box::new(self.apply(inner))),
             Type::Simd(inner, n)  => Type::Simd(Box::new(self.apply(inner)), cv(n)),
-            Type::Function { params, return_type } => Type::Function {
+            Type::Function { params, return_type, effects } => Type::Function {
                 params: params.iter().map(|p| self.apply(p)).collect(),
                 return_type: Box::new(self.apply(return_type)),
+                effects: effects.clone(),
             },
             Type::Tuple(fields) => Type::Tuple(fields.iter().map(|t| self.apply(t)).collect()),
             Type::Projection { base, trait_, assoc } => Type::Projection {
@@ -652,9 +657,10 @@ pub fn unify<'a>(
             unify(p, c, params, out),
         (Type::Array(p, pn), Type::Array(c, cn)) | (Type::Simd(p, pn), Type::Simd(c, cn)) =>
             unify(p, c, params, out) && unify_cv(pn, cn, params, out),
-        (Type::Function { params: pp, return_type: pr },
-         Type::Function { params: cp, return_type: cr }) =>
+        (Type::Function { params: pp, return_type: pr, effects: pe },
+         Type::Function { params: cp, return_type: cr, effects: ce }) =>
             pp.len() == cp.len()
+                && EffectClause::subtypes(ce.as_ref(), pe.as_ref())
                 && pp.iter().zip(cp).all(|(p, c)| unify(p, c, params, out))
                 && unify(pr, cr, params, out),
         (Type::Tuple(pp), Type::Tuple(cp)) => pp.len() == cp.len()
@@ -1213,7 +1219,7 @@ pub type Attribute<'a> = Metadata<AttributeNode<'a>>;
 /// Every effect is only ever introduced by an extern, since the compiler
 /// inserts no hidden runtime calls. That is what keeps inference from bodies
 /// sound: an effect can only reach a function through a call edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Effect {
     /// Calls the heap allocator.
     Alloc,
@@ -1238,7 +1244,7 @@ impl Display for Effect {
 /// A source-level effect bound. No clause means infer effects from the body.
 /// `With` is an allowlist; `Without` is a denylist. Both describe bounds, not
 /// effects that must occur.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EffectClause {
     With(Vec<Effect>),
     Without(Vec<Effect>),
@@ -1250,6 +1256,22 @@ impl EffectClause {
             Self::With(allowed) => !allowed.contains(&effect),
             Self::Without(forbidden) => forbidden.contains(&effect),
         }
+    }
+
+    /// Whether a callable with effect bound `actual` satisfies a position
+    /// requiring `expected` (`actual <: expected`).
+    ///
+    /// `None` is open (no bound). `Without` is open and excludes its listed
+    /// effects. `With` is closed (exhaustive) and allows only its listed
+    /// effects. Every effect `expected` forbids must also be forbidden by
+    /// `actual`, and a closed `expected` (`with [...]`) requires a closed
+    /// `actual`.
+    pub fn subtypes(actual: Option<&Self>, expected: Option<&Self>) -> bool {
+        let Some(exp) = expected else { return true };
+        if matches!(exp, Self::With(_)) && !matches!(actual, Some(Self::With(_))) {
+            return false;
+        }
+        Effect::ALL.into_iter().all(|e| !exp.forbids(e) || actual.is_some_and(|a| a.forbids(e)))
     }
 }
 

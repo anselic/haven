@@ -748,11 +748,15 @@ impl<'c, 'a> Builder<'c, 'a> {
             Type::Tuple(fields) =>
                 format!("({})", fields.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(", ")),
             Type::Simd(i, n) => format!("simd<{}, {}>", self.show(i), n),
-            Type::Function { params, return_type } => {
+            Type::Function { params, return_type, effects } => {
                 let ps = params.iter().map(|p| self.show(p)).collect::<Vec<_>>().join(", ");
-                match **return_type {
+                let base = match **return_type {
                     Type::Void => format!("fn({ps})"),
                     _ => format!("fn({ps}) -> {}", self.show(return_type)),
+                };
+                match effects {
+                    Some(clause) => format!("{base} {clause}"),
+                    None => base,
                 }
             }
             Type::Projection { base, assoc, .. } => format!("{}::{}", self.show(base), assoc),
@@ -1025,7 +1029,7 @@ fn named_defs(ty: &Type<'_>, out: &mut Vec<DefId>) {
         }
         Type::Pointer(i) | Type::Slice(i) | Type::Array(i, _) | Type::Simd(i, _) => named_defs(i, out),
         Type::Tuple(items) => items.iter().for_each(|t| named_defs(t, out)),
-        Type::Function { params, return_type } => {
+        Type::Function { params, return_type, .. } => {
             params.iter().for_each(|t| named_defs(t, out));
             named_defs(return_type, out);
         }
@@ -1043,7 +1047,7 @@ fn mentions_param(ty: &Type<'_>) -> bool {
         }),
         Type::Pointer(i) | Type::Slice(i) | Type::Array(i, _) | Type::Simd(i, _) => mentions_param(i),
         Type::Tuple(items) => items.iter().any(mentions_param),
-        Type::Function { params, return_type } =>
+        Type::Function { params, return_type, .. } =>
             params.iter().any(mentions_param) || mentions_param(return_type),
         _ => false,
     }

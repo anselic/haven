@@ -8,7 +8,7 @@ use std::fmt::{self, Display, Formatter};
 ///
 /// Storage is private so no bits outside that universe can be introduced.
 /// Display follows `Effect::ALL` order, regardless of construction order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EffectSet(u8);
 
 impl EffectSet {

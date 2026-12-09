@@ -13,17 +13,84 @@ pub use summary::{EffectSet, EffectSummary, initial_summaries};
 // Bounds and blame chains both inspect the inferred summaries directly.
 
 /// Keyed by each callable's final, post-mono name.
-type CleanMap<'a> = HashMap<&'a str, bool>;
 type SummaryMap<'a> = HashMap<&'a str, EffectSummary>;
 
 #[cfg(test)]
 mod tests;
 
-/// A call through a function pointer has no known target, so we cannot prove
-/// it clean. This stands in for one. Any function that makes such a call turns
-/// dirty. The name is not a valid identifier on purpose: it cannot collide
-/// with a real callable.
+/// Display name for an unbounded indirect call in blame chains.
 const INDIRECT_CALLEE: &str = "<indirect call>";
+
+/// Effect contract carried by an indirect call's function-pointer type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum IndirectBound {
+    /// Unbounded function pointer (`fn(...)`): effects are unknown and open.
+    Open,
+    /// Exhaustive allowlist (`fn(...) with [...]`).
+    With(EffectSet),
+    /// Open denylist (`fn(...) without ...`).
+    Without(EffectSet),
+}
+
+impl IndirectBound {
+    fn from_clause(clause: Option<&EffectClause>) -> Self {
+        match clause {
+            None => Self::Open,
+            Some(EffectClause::With(es)) => Self::With(es.iter().copied().collect()),
+            Some(EffectClause::Without(es)) => Self::Without(es.iter().copied().collect()),
+        }
+    }
+
+    fn summary(self) -> EffectSummary {
+        match self {
+            Self::Open => EffectSummary::unknown_call(),
+            Self::With(allowed) => EffectSummary {
+                may_have: allowed,
+                unknown: EffectSet::empty(),
+                open: false,
+            },
+            Self::Without(forbidden) => EffectSummary {
+                may_have: EffectSet::empty(),
+                unknown: EffectSet::all().difference(forbidden),
+                open: true,
+            },
+        }
+    }
+
+    fn clause_text(self) -> Option<String> {
+        let format_set = |word: &str, set: EffectSet| {
+            let parts: Vec<String> = Effect::ALL.into_iter()
+                .filter(|&e| set.contains(e))
+                .map(|e| e.to_string())
+                .collect();
+            if parts.is_empty() {
+                format!("{word} []")
+            } else {
+                format!("{word} {}", parts.join(", "))
+            }
+        };
+        match self {
+            Self::Open => None,
+            Self::With(set) => Some(format_set("with", set)),
+            Self::Without(set) => Some(format_set("without", set)),
+        }
+    }
+
+    fn display(self) -> String {
+        match self.clause_text() {
+            None => INDIRECT_CALLEE.to_string(),
+            Some(text) => format!("<indirect call: {text}>"),
+        }
+    }
+}
+
+/// A call-graph edge target: either a concrete symbol (function or extern)
+/// or an indirect call through a function pointer carrying its effect bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum CallTarget<'a> {
+    Named(&'a str),
+    Indirect(IndirectBound),
+}
 
 /// Everything needed to resolve a `recv.m()` to the function it calls.
 struct Resolve<'p, 'a> {
@@ -38,9 +105,15 @@ struct Resolve<'p, 'a> {
 enum Callee<'a> {
     /// An intrinsic or enum constructor: not a call edge at all.
     None,
-    Named(&'a str),
-    /// A fn-pointer or unresolved method. Forced dirty: we cannot see its body.
-    Indirect,
+    Target(CallTarget<'a>),
+}
+
+fn indirect_callee<'a>(func: &Expr<'a>, r: &Resolve<'_, 'a>) -> Callee<'a> {
+    let clause = match r.node_types.get(&func.id) {
+        Some(Type::Function { effects, .. }) => effects.as_ref(),
+        _ => None,
+    };
+    Callee::Target(CallTarget::Indirect(IndirectBound::from_clause(clause)))
 }
 
 /// A bare name is not always a direct call: a local can shadow the
@@ -51,18 +124,22 @@ enum Callee<'a> {
 fn classify_callee<'a>(func: &Expr<'a>, locals: &[&'a str], r: &Resolve<'_, 'a>) -> Callee<'a> {
     match &func.value {
         ExprNode::Var(name) if !locals.contains(name) => {
-            if Intrinsic::lookup(name).is_some() { Callee::None } else { Callee::Named(name) }
+            if Intrinsic::lookup(name).is_some() {
+                Callee::None
+            } else {
+                Callee::Target(CallTarget::Named(name))
+            }
         }
         ExprNode::Path(_) => Callee::None,
         ExprNode::Access { base, field } => {
             match r.node_types.get(&base.id)
                 .and_then(|ty| concrete_method_name(r.members, r.instances, ty, field))
             {
-                Some(callee) => Callee::Named(callee),
-                None => Callee::Indirect,
+                Some(callee) => Callee::Target(CallTarget::Named(callee)),
+                None => indirect_callee(func, r),
             }
         }
-        _ => Callee::Indirect,
+        _ => indirect_callee(func, r),
     }
 }
 
@@ -80,115 +157,119 @@ fn bind_pattern<'a>(pattern: &Pattern<'a>, locals: &mut Vec<&'a str>) {
 }
 
 // `locals`: param and `let` names in scope, so a shadowed name routes to
-// INDIRECT_CALLEE instead of a clean-map lookup.
-fn dirty_calls_expr<'a>(clean: &CleanMap<'a>, locals: &[&'a str], r: &Resolve<'_, 'a>, e: &Expr<'a>) -> Vec<(&'a str, Span)> {
+// `CallTarget::Indirect` instead of a named callee lookup.
+fn dirty_calls_expr<'a>(
+    conforming: &impl Fn(CallTarget<'a>) -> bool,
+    locals: &[&'a str],
+    r: &Resolve<'_, 'a>,
+    e: &Expr<'a>,
+) -> Vec<(CallTarget<'a>, Span)> {
     match &e.value {
         ExprNode::Call { func, args, .. } => {
-            let mut dirty: Vec<(&'a str, Span)> = args.iter()
-                .flat_map(|a| dirty_calls_expr(clean, locals, r, a))
+            let mut dirty: Vec<(CallTarget<'a>, Span)> = args.iter()
+                .flat_map(|a| dirty_calls_expr(conforming, locals, r, a))
                 .collect();
             // The callee expression is evaluated too. This includes a method
             // receiver, as well as calls nested in a computed function value.
-            dirty.extend(dirty_calls_expr(clean, locals, r, func));
+            dirty.extend(dirty_calls_expr(conforming, locals, r, func));
 
-            match classify_callee(func, locals, r) {
-                Callee::None => {}
-                Callee::Named(name) => {
-                    if !clean.get(name).copied().unwrap_or(false) {
-                        dirty.push((name, func.span));
-                    }
-                }
-                Callee::Indirect => dirty.push((INDIRECT_CALLEE, func.span)),
+            if let Callee::Target(target) = classify_callee(func, locals, r)
+                && !conforming(target)
+            {
+                dirty.push((target, func.span));
             }
             dirty
         }
         ExprNode::Binary { left, right, .. } => {
-            let mut dirty = dirty_calls_expr(clean, locals, r, left);
-            dirty.extend(dirty_calls_expr(clean, locals, r, right));
+            let mut dirty = dirty_calls_expr(conforming, locals, r, left);
+            dirty.extend(dirty_calls_expr(conforming, locals, r, right));
             dirty
         }
-        ExprNode::Unary { operand, .. } => dirty_calls_expr(clean, locals, r, operand),
+        ExprNode::Unary { operand, .. } => dirty_calls_expr(conforming, locals, r, operand),
         ExprNode::Index { slice, index } => {
-            let mut dirty = dirty_calls_expr(clean, locals, r, slice);
-            dirty.extend(dirty_calls_expr(clean, locals, r, index));
+            let mut dirty = dirty_calls_expr(conforming, locals, r, slice);
+            dirty.extend(dirty_calls_expr(conforming, locals, r, index));
             dirty
         }
         ExprNode::Slice(items) | ExprNode::Tuple(items) => items.iter()
-            .flat_map(|item| dirty_calls_expr(clean, locals, r, item)).collect(),
-        ExprNode::Repeat { value, .. } => dirty_calls_expr(clean, locals, r, value),
+            .flat_map(|item| dirty_calls_expr(conforming, locals, r, item)).collect(),
+        ExprNode::Repeat { value, .. } => dirty_calls_expr(conforming, locals, r, value),
         ExprNode::Struct { fields, .. } => fields.iter()
-            .flat_map(|(_, value)| dirty_calls_expr(clean, locals, r, value)).collect(),
-        ExprNode::Access { base, .. } => dirty_calls_expr(clean, locals, r, base),
+            .flat_map(|(_, value)| dirty_calls_expr(conforming, locals, r, value)).collect(),
+        ExprNode::Access { base, .. } => dirty_calls_expr(conforming, locals, r, base),
         // no other expression kind contains a call
         _ => vec![],
     }
 }
 
-fn dirty_calls_stmt<'a>(clean: &CleanMap<'a>, locals: &mut Vec<&'a str>, r: &Resolve<'_, 'a>, s: &Stmt<'a>) -> Vec<(&'a str, Span)> {
+fn dirty_calls_stmt<'a>(
+    conforming: &impl Fn(CallTarget<'a>) -> bool,
+    locals: &mut Vec<&'a str>,
+    r: &Resolve<'_, 'a>,
+    s: &Stmt<'a>,
+) -> Vec<(CallTarget<'a>, Span)> {
     match &s.value {
-        StmtNode::Expr(e) => dirty_calls_expr(clean, locals, r, e),
+        StmtNode::Expr(e) => dirty_calls_expr(conforming, locals, r, e),
         StmtNode::Block(block) => {
             let mark = locals.len();
             let mut dirty = Vec::new();
-            for s in block { dirty.extend(dirty_calls_stmt(clean, locals, r, s)); }
+            for s in block { dirty.extend(dirty_calls_stmt(conforming, locals, r, s)); }
             locals.truncate(mark);
             dirty
         }
 
         StmtNode::Declare { name, value, .. } => {
-            let dirty = dirty_calls_expr(clean, locals, r, value); // before binding
+            let dirty = dirty_calls_expr(conforming, locals, r, value); // before binding
             locals.push(name);
             dirty
         }
         StmtNode::Assign { left, value } => {
-            let mut dirty = dirty_calls_expr(clean, locals, r, left);
-            dirty.extend(dirty_calls_expr(clean, locals, r, value));
+            let mut dirty = dirty_calls_expr(conforming, locals, r, left);
+            dirty.extend(dirty_calls_expr(conforming, locals, r, value));
             dirty
         }
 
         StmtNode::If { condition, then_branch, else_branch, .. } => {
-            let mut dirty = dirty_calls_expr(clean, locals, r, condition);
+            let mut dirty = dirty_calls_expr(conforming, locals, r, condition);
             let mark = locals.len();
-            dirty.extend(dirty_calls_stmt(clean, locals, r, then_branch));
+            dirty.extend(dirty_calls_stmt(conforming, locals, r, then_branch));
             locals.truncate(mark);
             if let Some(b) = else_branch {
-                dirty.extend(dirty_calls_stmt(clean, locals, r, b));
+                dirty.extend(dirty_calls_stmt(conforming, locals, r, b));
                 locals.truncate(mark);
             }
             dirty
         }
 
         StmtNode::While { condition, body } => {
-            let mut dirty = dirty_calls_expr(clean, locals, r, condition);
+            let mut dirty = dirty_calls_expr(conforming, locals, r, condition);
             let mark = locals.len();
-            dirty.extend(dirty_calls_stmt(clean, locals, r, body));
+            dirty.extend(dirty_calls_stmt(conforming, locals, r, body));
             locals.truncate(mark);
             dirty
         }
 
         StmtNode::Match { scrutinee, arms } => {
-            let mut dirty = dirty_calls_expr(clean, locals, r, scrutinee);
+            let mut dirty = dirty_calls_expr(conforming, locals, r, scrutinee);
             for (pat, body) in arms {
                 let mark = locals.len();
                 bind_pattern(pat, locals);
-                dirty.extend(dirty_calls_stmt(clean, locals, r, body));
+                dirty.extend(dirty_calls_stmt(conforming, locals, r, body));
                 locals.truncate(mark);
             }
             dirty
         }
 
         StmtNode::Break | StmtNode::Continue | StmtNode::Return(None) => vec![],
-        StmtNode::Return(Some(e)) => dirty_calls_expr(clean, locals, r, e),
+        StmtNode::Return(Some(e)) => dirty_calls_expr(conforming, locals, r, e),
     }
 }
 
-fn collect_calls_expr<'a>(calls: &mut HashSet<&'a str>, locals: &[&'a str], r: &Resolve<'_, 'a>, e: &Expr<'a>) {
+fn collect_calls_expr<'a>(calls: &mut HashSet<CallTarget<'a>>, locals: &[&'a str], r: &Resolve<'_, 'a>, e: &Expr<'a>) {
     match &e.value {
         ExprNode::Call { func, args, .. } => {
-            match classify_callee(func, locals, r) {
-                Callee::None => {}
-                Callee::Named(name) => { calls.insert(name); }
-                Callee::Indirect => { calls.insert(INDIRECT_CALLEE); }
+            if let Callee::Target(target) = classify_callee(func, locals, r) {
+                calls.insert(target);
             }
             collect_calls_expr(calls, locals, r, func);
             for arg in args {
@@ -216,7 +297,7 @@ fn collect_calls_expr<'a>(calls: &mut HashSet<&'a str>, locals: &[&'a str], r: &
     }
 }
 
-fn collect_calls_stmt<'a>(calls: &mut HashSet<&'a str>, locals: &mut Vec<&'a str>, r: &Resolve<'_, 'a>, s: &Stmt<'a>) {
+fn collect_calls_stmt<'a>(calls: &mut HashSet<CallTarget<'a>>, locals: &mut Vec<&'a str>, r: &Resolve<'_, 'a>, s: &Stmt<'a>) {
     match &s.value {
         StmtNode::Expr(e) => collect_calls_expr(calls, locals, r, e),
         StmtNode::Block(stmts) => {
@@ -262,9 +343,9 @@ fn collect_calls_stmt<'a>(calls: &mut HashSet<&'a str>, locals: &mut Vec<&'a str
     }
 }
 
-/// Keyed by caller. An absent name has no body here - an extern, or an
-/// unresolved callee - which is what makes it a leaf in a blame chain.
-type CallGraph<'a> = HashMap<&'a str, HashSet<&'a str>>;
+/// Keyed by caller. An absent name or an indirect target has no body here,
+/// which is what makes it a leaf in a blame chain.
+type CallGraph<'a> = HashMap<&'a str, HashSet<CallTarget<'a>>>;
 
 /// Who calls whom. Kept around after inference, so a violation can be traced
 /// down to the leaf that really has the effect.
@@ -303,9 +384,8 @@ fn propagate_summaries<'a>(summaries: &mut SummaryMap<'a>, calls: &CallGraph<'a>
         let mut changed = false;
         for (&fname, callees) in calls {
             let previous = summaries.get(fname).copied().unwrap_or_default();
-            let joined = callees.iter().fold(previous, |summary, callee| {
-                summary.join(summaries.get(callee).copied()
-                    .unwrap_or_else(EffectSummary::unknown_call))
+            let joined = callees.iter().fold(previous, |summary, &callee| {
+                summary.join(target_summary(summaries, callee))
             });
             if joined != previous {
                 summaries.insert(fname, joined);
@@ -347,6 +427,13 @@ fn summary_of(summaries: &SummaryMap<'_>, name: &str) -> EffectSummary {
     summaries.get(name).copied().unwrap_or_else(EffectSummary::unknown_call)
 }
 
+fn target_summary(summaries: &SummaryMap<'_>, target: CallTarget<'_>) -> EffectSummary {
+    match target {
+        CallTarget::Named(name) => summary_of(summaries, name),
+        CallTarget::Indirect(bound) => bound.summary(),
+    }
+}
+
 /// The shortest chain from `start` to the leaf with the selected evidence, e.g.
 /// `Serial$tick -> Bad$tick -> Vec$with_capacity -> malloc`.
 ///
@@ -354,15 +441,24 @@ fn summary_of(summaries: &SummaryMap<'_>, name: &str) -> EffectSummary {
 /// allocates nothing itself - it is a generic wrapper. Pointing only at it
 /// blames the one innocent function. This walks down to the real culprit.
 ///
-/// Breadth-first for the shortest chain; callees visited in name order, so the
-/// same program always reports the same one.
-fn blame_chain<'a>(calls: &CallGraph<'a>, summaries: &SummaryMap<'a>, reason: BlameReason, start: &'a str) -> Vec<&'a str> {
-    fn path_to<'a>(prev: &HashMap<&'a str, &'a str>, start: &'a str, end: &'a str) -> Vec<&'a str> {
+/// Breadth-first for the shortest chain; callees visited in deterministic
+/// order, so the same program always reports the same one.
+fn blame_chain<'a>(
+    calls: &CallGraph<'a>,
+    summaries: &SummaryMap<'a>,
+    reason: BlameReason,
+    start: CallTarget<'a>,
+) -> Vec<CallTarget<'a>> {
+    fn path_to<'a>(
+        prev: &HashMap<CallTarget<'a>, CallTarget<'a>>,
+        start: CallTarget<'a>,
+        end: CallTarget<'a>,
+    ) -> Vec<CallTarget<'a>> {
         let mut out = vec![end];
         let mut cur = end;
         while cur != start {
-            match prev.get(cur) {
-                Some(p) => { out.push(p); cur = p; }
+            match prev.get(&cur) {
+                Some(&p) => { out.push(p); cur = p; }
                 None => break,
             }
         }
@@ -370,18 +466,19 @@ fn blame_chain<'a>(calls: &CallGraph<'a>, summaries: &SummaryMap<'a>, reason: Bl
         out
     }
 
-    let mut prev: HashMap<&'a str, &'a str> = HashMap::new();
-    let mut seen: HashSet<&'a str> = HashSet::new();
-    let mut queue: VecDeque<&'a str> = VecDeque::new();
+    let mut prev: HashMap<CallTarget<'a>, CallTarget<'a>> = HashMap::new();
+    let mut seen: HashSet<CallTarget<'a>> = HashSet::new();
+    let mut queue: VecDeque<CallTarget<'a>> = VecDeque::new();
     seen.insert(start);
     queue.push_back(start);
 
     while let Some(cur) = queue.pop_front() {
         // No body here: a trusted extern, an indirect call, or an unresolved
         // symbol. Its summary supplies the selected evidence.
-        let Some(callees) = calls.get(cur) else { return path_to(&prev, start, cur) };
-        let mut dirty: Vec<&'a str> = callees.iter().copied()
-            .filter(|c| reason.matches(summary_of(summaries, c)))
+        let CallTarget::Named(cur_name) = cur else { return path_to(&prev, start, cur) };
+        let Some(callees) = calls.get(cur_name) else { return path_to(&prev, start, cur) };
+        let mut dirty: Vec<CallTarget<'a>> = callees.iter().copied()
+            .filter(|&c| reason.matches(target_summary(summaries, c)))
             .collect();
         // the fixpoint cannot make a dirty function with no dirty callee. treat
         // it as a leaf anyway, so this stays total instead of looping.
@@ -414,16 +511,15 @@ pub fn check_program<'a>(
     for node in program {
         let TopLevelNode::Function { name, effect_clause, params, body, .. } = &node.value else { continue };
         let Some(clause) = effect_clause else { continue };
-        let conforming = |n: &str| summary_of(&summaries, n).satisfies(&clause.value);
-        if conforming(name) { continue; }
+        let conforming = |t: CallTarget<'a>| target_summary(&summaries, t).satisfies(&clause.value);
+        if conforming(CallTarget::Named(name)) { continue; }
 
-        let conforms: CleanMap<'a> = summaries.keys().map(|&callee| (callee, conforming(callee))).collect();
         let mut locals: Vec<&'a str> = params.iter().map(|(p, _)| *p).collect();
-        let mut blamed: Vec<(&'a str, Span)> = Vec::new();
-        for s in body { blamed.extend(dirty_calls_stmt(&conforms, &mut locals, &r, s)); }
+        let mut blamed: Vec<(CallTarget<'a>, Span)> = Vec::new();
+        for s in body { blamed.extend(dirty_calls_stmt(&conforming, &mut locals, &r, s)); }
         for (callee, span) in blamed {
             let contract = format!("has effect clause `{}`", clause.value);
-            let blame = BlameReason::for_clause(summary_of(&summaries, callee), &clause.value)
+            let blame = BlameReason::for_clause(target_summary(&summaries, callee), &clause.value)
                 .expect("a nonconforming callee has an open contract or forbidden possible effect");
             let (reason, detail) = match blame {
                 BlameReason::OpenContract => ("", ""),
@@ -437,24 +533,31 @@ pub fn check_program<'a>(
             let chain = blame_chain(&calls, &summaries, blame, callee);
             let rendered = chain.iter()
                 .enumerate()
-                .map(|(i, n)| match *n {
-                    INDIRECT_CALLEE => INDIRECT_CALLEE.to_string(),
-                    other => if i == 0 {
-                        format!("{}", show(other))
+                .map(|(i, target)| {
+                    let label = match target {
+                        CallTarget::Named(n) => show(n),
+                        CallTarget::Indirect(bound) => bound.display(),
+                    };
+                    if i == 0 {
+                        label
                     } else if i == chain.len() - 1 {
-                        format!("╰ {}", show(other))
+                        format!("╰ {label}")
                     } else {
-                        format!("├ {}", show(other))
+                        format!("├ {label}")
                     }
                 }).collect::<Vec<_>>()
                 .join("\n");
 
             if let BlameReason::Possible(effect) = blame {
                 let leaf = *chain.last().expect("a blame chain is never empty");
-                let label = if callee == INDIRECT_CALLEE {
-                    format!("calls through a function pointer, which {}", reason)
-                } else {
-                    format!("calls '{}', which {}", show(callee), reason)
+                let label = match callee {
+                    CallTarget::Indirect(IndirectBound::Open) =>
+                        format!("calls through a function pointer, which {}", reason),
+                    CallTarget::Indirect(bound) =>
+                        format!("calls through a `{}` function pointer, which {}",
+                            bound.clause_text().unwrap(), reason),
+                    CallTarget::Named(c) =>
+                        format!("calls '{}', which {}", show(c), reason),
                 };
                 let err = Error::new(span, format!(
                     "'{}' {} but {}", show(name), contract, reason))
@@ -463,11 +566,15 @@ pub fn check_program<'a>(
                 if chain.len() > 1 {
                     notes.push(format!("{} reaches it through:\n{}", detail, rendered));
                 }
-                if summary_of(&summaries, leaf).unknown.contains(effect) {
-                    notes.push(if leaf == INDIRECT_CALLEE {
-                        format!("{} cannot be ruled out: function pointer types carry no effect bound yet", effect)
-                    } else {
-                        format!("{} cannot be ruled out by the effect contract of '{}'", effect, show(leaf))
+                if target_summary(&summaries, leaf).unknown.contains(effect) {
+                    notes.push(match leaf {
+                        CallTarget::Indirect(IndirectBound::Open) =>
+                            format!("{} cannot be ruled out: this function pointer type has no effect bound", effect),
+                        CallTarget::Indirect(bound) =>
+                            format!("{} cannot be ruled out by the `{}` function pointer bound",
+                                effect, bound.clause_text().unwrap()),
+                        CallTarget::Named(l) =>
+                            format!("{} cannot be ruled out by the effect contract of '{}'", effect, show(l)),
                     });
                 }
                 errors.push(if notes.is_empty() { err } else { err.with_note(notes.join("\n")) });
@@ -478,19 +585,30 @@ pub fn check_program<'a>(
             // A denylist can rule out Alloc and IO while remaining open.
             let leaf = *chain.last().expect("a blame chain is never empty");
             let label = match (callee, leaf) {
-                (INDIRECT_CALLEE, _) =>
+                (CallTarget::Indirect(IndirectBound::Open), _) =>
                     "calls through a function pointer, whose effects are unknown".to_string(),
-                (_, INDIRECT_CALLEE) =>
-                    format!("calls '{}', which makes a call through a function pointer", show(callee)),
-                _ if chain.len() == 1 =>
-                    format!("calls '{}', which has no `with Alloc, IO` clause", show(callee)),
-                _ => format!("calls '{}', which reaches '{}' (no `with Alloc, IO` clause)",
-                    show(callee), show(leaf)),
+                (CallTarget::Indirect(bound), _) =>
+                    format!("calls through a `{}` function pointer, whose effect contract is open",
+                        bound.clause_text().unwrap()),
+                (CallTarget::Named(c), CallTarget::Indirect(IndirectBound::Open)) =>
+                    format!("calls '{}', which makes a call through a function pointer", show(c)),
+                (CallTarget::Named(c), CallTarget::Indirect(bound)) =>
+                    format!("calls '{}', which calls through a `{}` function pointer",
+                        show(c), bound.clause_text().unwrap()),
+                (CallTarget::Named(c), _) if chain.len() == 1 =>
+                    format!("calls '{}', which has no `with Alloc, IO` clause", show(c)),
+                (CallTarget::Named(c), CallTarget::Named(l)) =>
+                    format!("calls '{}', which reaches '{}' (no `with Alloc, IO` clause)",
+                        show(c), show(l)),
             };
-            let fix = if leaf == INDIRECT_CALLEE {
-                "function pointer types carry no effect bound yet".to_string()
-            } else {
-                format!("declare the effects of '{}' with a `with Alloc, IO` clause", show(leaf))
+            let fix = match leaf {
+                CallTarget::Indirect(IndirectBound::Open) =>
+                    "add an exhaustive `with [...]` bound to the function pointer type".to_string(),
+                CallTarget::Indirect(bound) =>
+                    format!("`{}` is an open contract; use a `with [...]` bound on the function pointer type",
+                        bound.clause_text().unwrap()),
+                CallTarget::Named(l) =>
+                    format!("declare the effects of '{}' with a `with Alloc, IO` clause", show(l)),
             };
             let mut note = format!(
                 "`with Alloc, IO` lists every effect allowed, so every callee must have an exhaustive effect contract; an open contract does not list every possible effect; {}",

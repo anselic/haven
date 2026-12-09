@@ -1184,6 +1184,7 @@ impl<'a, 'c> Checker<'a, 'c> {
         let func = self.expr(ExprNode::Var(target), Type::Function {
             params: vec![ptr_ty],
             return_type: Box::new(Type::Void),
+            effects: None,
         }, span);
         let call = self.expr(ExprNode::Call {
             type_prefix: 0,

@@ -1,0 +1,91 @@
+//@ exit: 42
+// Effect-bounded function pointers, subtyping (`with [] <: with Alloc <: open`,
+// `with [] <: without Alloc`, `without Alloc, IO <: without Alloc`), void-return
+// syntax `fn(*f32, u64) with []`, dispatch tables, and generic fn-pointers.
+
+fn pure_inc(x: i32) -> i32 with [] { return x + 1 }
+fn pure_dbl(x: i32) -> i32 with [] { return x * 2 }
+fn no_alloc_io(x: i32) -> i32 without Alloc, IO { return x + 3 }
+fn generic_id<T>(x: T) -> T with [] { return x }
+
+fn gain_buf(buf: *f32, n: u64) with [] {
+    let i: u64 = 0u64
+    while i < n {
+        buf[i] = buf[i] * 2.0f32
+        i += 1u64
+    }
+}
+
+fn call_pure(f: fn(i32) -> i32 with [], x: i32) -> i32 with [] {
+    return f(x)
+}
+
+fn call_alloc(f: fn(i32) -> i32 with Alloc, x: i32) -> i32 with Alloc {
+    return f(x)
+}
+
+fn call_open(f: fn(i32) -> i32, x: i32) -> i32 {
+    return f(x)
+}
+
+// Comma-separated effects in a fn-pointer param followed by another parameter.
+fn call_no_alloc(f: fn(i32) -> i32 without Alloc, IO, x: i32) -> i32 without Alloc {
+    return f(x)
+}
+
+fn run_callback(cb: fn(*f32, u64) with [], buf: *f32, n: u64) without Alloc {
+    cb(buf, n)
+}
+
+fn dispatch(table: *[fn(i32) -> i32 with []; 2], idx: u64, x: i32) -> i32 with [] {
+    let f = (*table)[idx]
+    return f(x)
+}
+
+// Trailing clause on a bare fn return type belongs to `make_open`, not the returned fn ptr.
+fn make_open() -> fn(i32) -> i32 without Alloc {
+    return pure_inc
+}
+
+// Parentheses attach the clause to the returned fn pointer type.
+fn make_pure() -> (fn(i32) -> i32 with []) without Alloc {
+    return pure_inc
+}
+
+fn call_from_factory() -> i32 with [] {
+    let f = make_pure()
+    return f(0)
+}
+
+@export
+fn main() -> i32 {
+    // with [] <: with [] / with Alloc / open
+    let a = call_pure(pure_inc, 5)          // 6
+    let b = call_alloc(pure_dbl, 5)         // 10
+    let c = call_open(pure_inc, 5)          // 6
+
+    // without Alloc, IO <: without Alloc, and with [] <: without Alloc, IO
+    let d = call_no_alloc(no_alloc_io, 1)   // 4
+    let e = call_no_alloc(pure_inc, 1)      // 2
+
+    // generic fn as bounded fn pointer (inferred and turbofish)
+    let g1: fn(i32) -> i32 with [] = generic_id
+    let g2: fn(i32) -> i32 without Alloc = generic_id::<i32>
+    let g = call_pure(g1, 3) + g2(2)        // 5
+
+    // voice dispatch table
+    let table: [fn(i32) -> i32 with []; 2] = [pure_inc, pure_dbl]
+    let t = dispatch(&table, 0u64, 2) + dispatch(&table, 1u64, 2) // 3 + 4 = 7
+
+    // void-return bounded callback
+    let sample: f32 = 1.0f32
+    run_callback(gain_buf, &sample, 1u64)   // sample becomes 2.0
+    let s: i32 = numerical_cast::<i32>(sample) // 2
+
+    // return-type disambiguation: bare `-> fn(...) without Alloc` vs `-> (fn(...) with []) without Alloc`
+    let f_open = make_open()
+    let r = f_open(0) + call_from_factory() // 1 + 1 = 2
+
+    // 6 + 10 + 6 + 4 + 2 + 5 + 7 + 2 + 2 - 2 = 42
+    return a + b + c + d + e + g + t + s + r - 2
+}

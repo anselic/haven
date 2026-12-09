@@ -611,9 +611,10 @@ fn subst_alias<'a>(
         Type::Array(inner, n) => Type::Array(Box::new(go(inner)), cv(n)),
         Type::Tuple(fields) => Type::Tuple(fields.iter().map(go).collect()),
         Type::Simd(inner, n) => Type::Simd(Box::new(go(inner)), cv(n)),
-        Type::Function { params, return_type } => Type::Function {
+        Type::Function { params, return_type, effects } => Type::Function {
             params: params.iter().map(go).collect(),
             return_type: Box::new(go(return_type)),
+            effects: effects.clone(),
         },
         Type::Projection { base, trait_, assoc } => Type::Projection {
             base: Box::new(go(base)), trait_: *trait_, assoc,
@@ -646,7 +647,7 @@ fn alias_deps_ready<'a>(
         Type::Pointer(inner) | Type::Slice(inner)
         | Type::Array(inner, _) | Type::Simd(inner, _) => ready(inner),
         Type::Tuple(fields) => fields.iter().all(ready),
-        Type::Function { params, return_type } =>
+        Type::Function { params, return_type, .. } =>
             params.iter().all(&ready) && ready(return_type),
         _ => true,
     }
@@ -733,7 +734,7 @@ fn impl_generics<'a, 'd>(
                 // an array length has no declaration to consult, so `u32` again.
                 if let ConstVal::Param(n) = n { push_const(n, Type::Uint32, out); }
             }
-            Type::Function { params, return_type } => {
+            Type::Function { params, return_type, .. } => {
                 for p in params { walk(p, known, decl, out); }
                 walk(return_type, known, decl, out);
             }
@@ -848,7 +849,7 @@ fn self_subst_type<'a>(ty: &mut Type<'a>, target: &Type<'a>, assoc: &[(&'a str, 
         }
         Type::Pointer(inner) | Type::Slice(inner) => self_subst_type(inner, target, assoc),
         Type::Array(inner, _) | Type::Simd(inner, _) => self_subst_type(inner, target, assoc),
-        Type::Function { params, return_type } => {
+        Type::Function { params, return_type, .. } => {
             for p in params { self_subst_type(p, target, assoc); }
             self_subst_type(return_type, target, assoc);
         }
@@ -987,7 +988,7 @@ fn type_idents<'a>(ty: &Type<'a>, out: &mut HashSet<&'a str>) {
         Type::Param(n) => { out.insert(*n); }
         Type::Pointer(inner) | Type::Slice(inner) => type_idents(inner, out),
         Type::Array(inner, n) | Type::Simd(inner, n) => { type_idents(inner, out); cv(n, out); }
-        Type::Function { params, return_type } => {
+        Type::Function { params, return_type, .. } => {
             for p in params { type_idents(p, out); }
             type_idents(return_type, out);
         }
@@ -1031,7 +1032,7 @@ impl<'a> GenericRename<'a> {
             Type::Param(n) => self.name(n),
             Type::Pointer(inner) | Type::Slice(inner) => self.ty(inner),
             Type::Array(inner, n) | Type::Simd(inner, n) => { self.ty(inner); self.cv(n); }
-            Type::Function { params, return_type } => {
+            Type::Function { params, return_type, .. } => {
                 for p in params { self.ty(p); }
                 self.ty(return_type);
             }
@@ -1877,7 +1878,7 @@ impl<'x, 'a> Rewriter<'x, 'a> {
             | Type::Array(inner, _)
             | Type::Slice(inner)
             | Type::Simd(inner, _) => self.ty(inner, gparams),
-            Type::Function { params, return_type } => {
+            Type::Function { params, return_type, .. } => {
                 for p in params { self.ty(p, gparams); }
                 self.ty(return_type, gparams);
             }
@@ -2028,7 +2029,7 @@ impl<'x, 'a> Rewriter<'x, 'a> {
             | Type::Array(inner, _)
             | Type::Slice(inner)
             | Type::Simd(inner, _) => self.self_assoc(inner, trait_, assoc),
-            Type::Function { params, return_type } => {
+            Type::Function { params, return_type, .. } => {
                 for p in params { self.self_assoc(p, trait_, assoc); }
                 self.self_assoc(return_type, trait_, assoc);
             }

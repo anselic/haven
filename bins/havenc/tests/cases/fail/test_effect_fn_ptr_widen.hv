@@ -1,0 +1,12 @@
+//@ error: type mismatch
+// An unbounded (open) function cannot satisfy a `without Alloc` fn-pointer bound.
+fn open_fn(x: i32) -> i32 { return x }
+
+fn apply(f: fn(i32) -> i32 without Alloc, x: i32) -> i32 without Alloc {
+    return f(x)
+}
+
+@export
+fn main() -> i32 {
+    return apply(open_fn, 1)
+}

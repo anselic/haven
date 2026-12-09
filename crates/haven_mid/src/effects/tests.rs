@@ -53,17 +53,25 @@ fn blame_follows_selected_evidence_through_recursion() {
     );
     propagate_summaries(&mut summaries, &calls);
     assert_eq!(
-        blame_chain(&calls, &summaries, BlameReason::OpenContract, "wrapper"),
-        vec!["wrapper", "b_partial", "native_partial"]
+        blame_chain(&calls, &summaries, BlameReason::OpenContract, CallTarget::Named("wrapper")),
+        vec![
+            CallTarget::Named("wrapper"),
+            CallTarget::Named("b_partial"),
+            CallTarget::Named("native_partial"),
+        ]
     );
     assert_eq!(
         blame_chain(
             &calls,
             &summaries,
             BlameReason::Possible(Effect::IO),
-            "wrapper"
+            CallTarget::Named("wrapper")
         ),
-        vec!["wrapper", "a_known_io", "native_io"]
+        vec![
+            CallTarget::Named("wrapper"),
+            CallTarget::Named("a_known_io"),
+            CallTarget::Named("native_io"),
+        ]
     );
 }
 
@@ -90,12 +98,15 @@ fn blame_uses_shortest_paths_and_lexical_ties_with_unknown_leaves() {
             BlameReason::Possible(Effect::Alloc),
         ] {
             assert_eq!(
-                blame_chain(&calls, &summaries, reason, "entry"),
-                vec!["entry", "a_missing"]
+                blame_chain(&calls, &summaries, reason, CallTarget::Named("entry")),
+                vec![CallTarget::Named("entry"), CallTarget::Named("a_missing")]
             );
             assert_eq!(
-                blame_chain(&calls, &summaries, reason, "inner"),
-                vec!["inner", INDIRECT_CALLEE]
+                blame_chain(&calls, &summaries, reason, CallTarget::Named("inner")),
+                vec![
+                    CallTarget::Named("inner"),
+                    CallTarget::Indirect(IndirectBound::Open),
+                ]
             );
         }
     }
@@ -152,7 +163,20 @@ fn bounds_check_possible_effects_and_exhaustiveness_independently() {
 fn graph<'a>(edges: &[(&'a str, &[&'a str])]) -> CallGraph<'a> {
     edges
         .iter()
-        .map(|&(caller, callees)| (caller, callees.iter().copied().collect()))
+        .map(|&(caller, callees)| {
+            let targets = callees
+                .iter()
+                .copied()
+                .map(|c| {
+                    if c == INDIRECT_CALLEE {
+                        CallTarget::Indirect(IndirectBound::Open)
+                    } else {
+                        CallTarget::Named(c)
+                    }
+                })
+                .collect();
+            (caller, targets)
+        })
         .collect()
 }
 

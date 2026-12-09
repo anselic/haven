@@ -73,7 +73,7 @@ fn method_signature<'a>(
             return Err(Error::new(*span, format!("method '{}' takes no generic arguments", field)));
         }
         return Ok(match cx.lookup(m.name) {
-            Some((_, Type::Function { params, return_type })) =>
+            Some((_, Type::Function { params, return_type, .. })) =>
                 Some(((m.name, params.clone(), (**return_type).clone()), None)),
             _ => None,
         });
@@ -301,6 +301,7 @@ fn check_bounded_trait_call<'a>(
         generics,
         params: params.iter().map(|p| subst_self(p, self_ty)).collect(),
         return_type: subst_self(&return_type, self_ty),
+        effects: None,
     };
     let (ty, inferred) = check_generic_call(cx, name, &sig, type_args, 0, args, span, None)?;
     if let Some(targs) = inferred {
@@ -1329,18 +1330,32 @@ fn check_generic_fn_value<'a>(
     let shape = Type::Function {
         params: sig.params.clone(),
         return_type: Box::new(sig.return_type.clone()),
+        effects: None,
+    };
+    let expected_shape = match expected {
+        Type::Function { params, return_type, .. } => Type::Function {
+            params: params.clone(),
+            return_type: return_type.clone(),
+            effects: None,
+        },
+        other => other.clone(),
     };
     let params: Vec<&'a str> = sig.generics.iter().map(|g| match g {
         GenericParam::Type { name, .. } => *name,
         GenericParam::Const(name, _) => *name,
     }).collect();
     let mut u = Unified::default();
-    if !unify(&shape, expected, &params, &mut u) {
+    if !unify(&shape, &expected_shape, &params, &mut u) {
         let shown = cx.show_sym(name);
+        let full_shape = Type::Function {
+            params: sig.params.clone(),
+            return_type: Box::new(sig.return_type.clone()),
+            effects: sig.effects.clone(),
+        };
         return Err(Error::new(expr.span, "type mismatch")
             .with_label(expr.span, format!("expected `{}`, but no instance of `{}` has that type",
                 cx.show(expected), shown))
-            .with_note(format!("`{}` has the generic type `{}`", shown, cx.show(&shape))));
+            .with_note(format!("`{}` has the generic type `{}`", shown, cx.show(&full_shape))));
     }
     let shown = cx.show_sym(name);
     let targs = sig.generics.iter().map(|g| {
@@ -1360,6 +1375,7 @@ fn check_generic_fn_value<'a>(
     let ty = Type::Function {
         params: sig.params.iter().map(|p| subst_param_type(cx, &tb, &cb, p)).collect(),
         return_type: Box::new(subst_param_type(cx, &tb, &cb, &sig.return_type)),
+        effects: sig.effects.clone(),
     };
     cx.inferred_type_args.insert(expr.id, targs);
     cx.node_types.insert(expr.id, ty.clone());
@@ -1403,6 +1419,7 @@ fn generic_fn_value_open<'a>(
     let ty = Type::Function {
         params: sig.params.iter().map(|p| subst_param_type(cx, &tb, &cb, p)).collect(),
         return_type: Box::new(subst_param_type(cx, &tb, &cb, &sig.return_type)),
+        effects: sig.effects.clone(),
     };
     cx.inferred_type_args.insert(expr.id, targs);
     cx.node_types.insert(expr.id, ty.clone());
@@ -1577,6 +1594,12 @@ pub(crate) fn check_expr<'a>(
             (Type::Array(inner_actual, _), Type::Slice(inner_expected)) =>
                 inner_actual == inner_expected
                     || (undecided && cx.unify_vars(inner_actual, inner_expected)),
+            (Type::Function { params: pa, return_type: ra, effects: ea },
+             Type::Function { params: pb, return_type: rb, effects: eb }) =>
+                pa.len() == pb.len()
+                    && EffectClause::subtypes(ea.as_ref(), eb.as_ref())
+                    && pa.iter().zip(pb).all(|(x, y)| x == y || (undecided && cx.unify_vars(x, y)))
+                    && (ra == rb || (undecided && cx.unify_vars(ra, rb))),
             _ => false,
         };
 
@@ -1734,7 +1757,7 @@ fn infer_node<'a>(
             let params: Vec<Type<'a>> = sig.params.iter()
                 .map(|p| subst_param_type(cx, &type_bindings, &const_bindings, p)).collect();
             let ret = subst_param_type(cx, &type_bindings, &const_bindings, &sig.return_type);
-            let fn_ty = Type::Function { params, return_type: Box::new(ret) };
+            let fn_ty = Type::Function { params, return_type: Box::new(ret), effects: sig.effects.clone() };
             cx.node_types.insert(metadata.id, fn_ty.clone());
             fn_ty
         },
@@ -2205,7 +2228,7 @@ fn infer_node<'a>(
             cx.intrinsic_callee = None;
             let callee_ty = callee_ty?;
             match callee_ty {
-                Type::Function { params, return_type } => {
+                Type::Function { params, return_type, .. } => {
                     if params.len() != args.len() {
                         // name the callee the way a generic call's arity error
                         // does; a call through a fn-pointer expression has no name.
