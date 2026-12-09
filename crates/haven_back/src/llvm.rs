@@ -1,5 +1,6 @@
 
 use haven_common::ast::*;
+use haven_common::target::TargetSpec;
 use haven_mid::mil::*;
 use crate::abi::{self, Abi, Reg, UnionTable};
 use std::borrow::Cow;
@@ -171,8 +172,9 @@ impl FastMathFlags {
 
 struct EmitCtx<'a> {
     buf: String,
+    target: TargetSpec,
     current_fast_math_flags: FastMathFlags,
-    /// Named-type layouts, for on-the-fly SysV ABI classification of by-value
+    /// Named-type layouts, for on-the-fly C ABI classification of by-value
     /// aggregates.
     types: TypeTable<'a>,
     /// Emitted symbol per definition. This is the only thing codegen needs from
@@ -185,14 +187,21 @@ struct EmitCtx<'a> {
     /// Fresh-name counter for ABI coercion temporaries (`%abi.N`), kept separate
     /// from MIL's `%tN` registers so the two never collide.
     abi_ctr: usize,
+    /// Scratch allocas hoisted to the current function's entry block (used for
+    /// AAPCS64 `Indirect` caller copies and padded register pack/unpack slots so
+    /// loops never grow the stack dynamically).
+    entry_allocas: Vec<String>,
     /// Intrinsics used on the fly that `PREPEND` does not declare (the vector
-    /// saturating casts), declared once at the end of the module.
+    /// saturating casts and `llvm.memcpy`), declared once at the end of the module.
     extra_decls: std::collections::BTreeSet<String>,
+    /// Symbols already declared or defined in this module (from `module.externs`
+    /// and `module.functions`), so `extra_decls` never emits a duplicate `declare`.
+    declared_syms: std::collections::HashSet<String>,
     /// When the function currently being emitted returns a struct in registers
-    /// (SysV Direct class), this holds the local slot the body writes the result
-    /// into, plus its coerced register pieces - so `ret void` becomes a
-    /// load-and-return of the coerced value. `None` for void/scalar/sret returns.
-    sret_direct: Option<(Register, Vec<Reg>)>,
+    /// (Direct class), this holds the local slot the body writes the result
+    /// into, its coerced register pieces, and the struct's exact byte size - so
+    /// `ret void` becomes a load-and-return of the coerced value.
+    sret_direct: Option<(Register, Vec<Reg>, usize)>,
 }
 
 impl<'a> EmitCtx<'a> {
@@ -207,15 +216,40 @@ impl<'a> EmitCtx<'a> {
         name
     }
 
+    /// Reserve a scratch `alloca` in the current function's entry block.
+    fn add_entry_alloca(&mut self, ty_str: &str, align: Option<usize>) -> String {
+        let slot = self.abi_tmp();
+        self.entry_allocas.push(format!("    {slot} = alloca {ty_str}{}", align_suffix(align)));
+        slot
+    }
+
+    /// Ensure `@llvm.memcpy.p0.p0.i64` is declared in this module.
+    fn require_memcpy(&mut self) {
+        self.extra_decls.insert(
+            "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)".to_string(),
+        );
+    }
+
     /// ABI classification of a by-value aggregate: a struct, a data enum's
     /// tag+payload aggregate, or a fixed-size array.
     fn abi_of(&self, ty: &Type<'a>) -> Abi {
-        abi::classify(ty, &self.types, &self.unions)
+        abi::classify_for(self.target, ty, &self.types, &self.unions)
     }
 
-    /// Byte alignment of an aggregate, for `byval`/`sret` attributes.
+    /// Byte size of an aggregate.
+    fn abi_size(&self, ty: &Type<'a>) -> usize {
+        layout::size_of(ty, &self.types)
+    }
+
+    /// Byte alignment of an aggregate, for `byval`/`sret`/indirect attributes.
     fn abi_align(&self, ty: &Type<'a>) -> usize {
         layout::align_of(ty, &self.types)
+    }
+
+    /// Required LLVM `zeroext`/`signext` attribute for a narrow scalar under
+    /// `self.target`'s C ABI, if any.
+    fn scalar_ext(&self, ty: &Type<'a>) -> Option<&'static str> {
+        abi::scalar_ext(self.target, ty, &self.types)
     }
 
     /// Whether a value of `ty` crosses a call boundary as an aggregate - held in
@@ -257,7 +291,7 @@ impl<'a> EmitCtx<'a> {
 /// type for one eightbyte, or an anonymous `{ .. }` aggregate for two.
 fn coerced_aggregate_ty(regs: &[Reg]) -> String {
     if regs.len() == 1 {
-        regs[0].to_llvm().to_string()
+        regs[0].to_llvm().into_owned()
     } else {
         let body = regs.iter().map(|r| r.to_llvm()).collect::<Vec<_>>().join(", ");
         format!("{{ {body} }}")
@@ -401,30 +435,48 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
         Call { dst, callee, args, return_type, sret } => {
             // %result = call <return_type> <callee>(<arg_type> <arg_val>, ...)
             // where <callee> is either a function symbol @name or a fn-pointer %reg
+            let is_llvm_intrinsic = matches!(&callee, Callee::Direct(name) if name.starts_with("llvm."));
             let callee_str = match &callee {
                 Callee::Direct(name) => format!("@{}", ir_symbol(name)),
                 Callee::Indirect(val) => emit_value(val.clone()),
             };
             // Expand arguments, coercing Direct-class by-value structs into their
-            // eightbyte registers (the loads land before the call, above).
+            // registers (the loads land before the call, above).
             let mut arg_frags: Vec<String> = Vec::new();
             for (val, ty) in args {
                 match &ty {
                     _ if cx.is_aggregate_ty(&ty) => match cx.abi_of(&ty) {
                         Abi::Direct(regs) => {
                             let ptr = emit_value(val);
-                            for (t, v) in emit_struct_to_regs(cx, &ptr, &regs) {
+                            let size = cx.abi_size(&ty);
+                            for (t, v) in emit_struct_to_regs(cx, &ptr, &regs, size) {
                                 arg_frags.push(format!("{t} {v}"));
                             }
                         }
                         // Memory aggregate: pass a `byval` pointer. The backend
                         // copies our storage into the callee's frame, so the
-                        // callee owns its copy (matches the C ABI).
+                        // callee owns its copy (matches the x86-64 C ABI).
                         Abi::Memory => arg_frags.push(format!(
                             "ptr byval({}) align {} {}",
                             cx.abi_storage_ty(&ty), cx.abi_align(&ty), emit_value(val))),
+                        // AAPCS64 indirect aggregate: caller allocates a copy
+                        // and passes a plain `ptr` (no `byval`).
+                        Abi::Indirect => {
+                            let storage = cx.abi_storage_ty(&ty);
+                            let align = cx.abi_align(&ty);
+                            let size = cx.abi_size(&ty);
+                            let copy = cx.add_entry_alloca(&storage, Some(align));
+                            cx.require_memcpy();
+                            emitln!(cx, "    call void @llvm.memcpy.p0.p0.i64(ptr align {align} {copy}, ptr align {align} {}, i64 {size}, i1 false)",
+                                emit_value(val));
+                            arg_frags.push(format!("ptr align {align} {copy}"));
+                        }
                     },
-                    _ => arg_frags.push(format!("{} {}", emit_type(&ty, &cx.types, &cx.symbols), emit_value(val))),
+                    _ => {
+                        let ext = if is_llvm_intrinsic { None } else { cx.scalar_ext(&ty) };
+                        let ext_s = ext_suffix(ext);
+                        arg_frags.push(format!("{}{ext_s} {}", emit_type(&ty, &cx.types, &cx.symbols), emit_value(val)));
+                    }
                 }
             }
             let args_str = arg_frags.join(", ");
@@ -445,10 +497,11 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                                 v
                             }).collect()
                         };
-                        emit_regs_to_struct(cx, &slot.to_string(), &regs, &vals);
+                        let size = cx.abi_size(&ret_ty);
+                        emit_regs_to_struct(cx, &slot.to_string(), &regs, &vals, size);
                     }
-                    // Memory struct return: void call with a leading sret slot arg.
-                    Abi::Memory => {
+                    // Memory / Indirect struct return: void call with a leading sret slot arg.
+                    Abi::Memory | Abi::Indirect => {
                         let sret_arg = format!("ptr sret({}) align {} {slot}",
                             cx.abi_storage_ty(&ret_ty), cx.abi_align(&ret_ty));
                         let all_args = if args_str.is_empty() {
@@ -462,6 +515,7 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                 None => {
                     let dst_prefix = dst.map(|dst| format!("{dst} = ")).unwrap_or_default();
                     let call_ty = emit_type(&return_type, &cx.types, &cx.symbols);
+                    let ret_ext = if is_llvm_intrinsic { "" } else { ext_prefix(cx.scalar_ext(&return_type)) };
                     // a call to a float-valued intrinsic (`llvm.sqrt`,
                     // `llvm.vector.reduce.fadd`, ...) takes the function's
                     // fast-math flags like any float instruction: `afn` and
@@ -472,7 +526,7 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                             cx.current_fast_math_flags.to_ir(),
                         _ => String::new(),
                     };
-                    emitln!(cx, "    {dst_prefix}call{flags} {call_ty} {callee_str}({args_str})");
+                    emitln!(cx, "    {dst_prefix}call{flags} {ret_ext}{call_ty} {callee_str}({args_str})");
                 }
             }
         }
@@ -715,9 +769,9 @@ fn emit_terminator<'a>(cx: &mut EmitCtx<'a>, term: Terminator<'a>) {
     match term {
         Return(None) => match cx.sret_direct.clone() {
             // Direct struct return: the body wrote the result into the slot; pull
-            // the coerced eightbytes back out and return them by value.
-            Some((slot, regs)) => {
-                let pairs = emit_struct_to_regs(cx, &slot.to_string(), &regs);
+            // the coerced registers back out and return them by value.
+            Some((slot, regs, struct_size)) => {
+                let pairs = emit_struct_to_regs(cx, &slot.to_string(), &regs, struct_size);
                 if pairs.len() == 1 {
                     let (ty, v) = &pairs[0];
                     emitln!(cx, "    ret {ty} {v}");
@@ -782,36 +836,94 @@ fn align_suffix(align: Option<usize>) -> String {
     align.map(|n| format!(", align {n}")).unwrap_or_default()
 }
 
-/// Emit loads pulling each eightbyte of a Direct-class struct out of the storage
-/// at `struct_ptr`, returning the `(llvm_type, value)` pairs to pass or return.
-fn emit_struct_to_regs<'a>(cx: &mut EmitCtx<'a>, struct_ptr: &str, regs: &[Reg]) -> Vec<(String, String)> {
+/// Format an optional extension attribute for a parameter (`" zeroext"` / `""`).
+fn ext_suffix(ext: Option<&'static str>) -> &'static str {
+    match ext {
+        Some("zeroext") => " zeroext",
+        Some("signext") => " signext",
+        _ => "",
+    }
+}
+
+/// Format an optional extension attribute for a return type (`"zeroext "` / `""`).
+fn ext_prefix(ext: Option<&'static str>) -> &'static str {
+    match ext {
+        Some("zeroext") => "zeroext ",
+        Some("signext") => "signext ",
+        _ => "",
+    }
+}
+
+/// Emit loads pulling each coerced piece of a Direct-class struct out of the
+/// storage at `struct_ptr`, returning the `(llvm_type, value)` pairs to pass or
+/// return. When a coerced piece is wider than the remaining bytes of
+/// `struct_size` (e.g. AAPCS64 `i64` / `[2 x i64]` on smaller composites), we
+/// copy only the in-bounds bytes into a scratch entry-block `alloca` first.
+fn emit_struct_to_regs<'a>(
+    cx: &mut EmitCtx<'a>,
+    struct_ptr: &str,
+    regs: &[Reg],
+    struct_size: usize,
+) -> Vec<(String, String)> {
     regs.iter().enumerate().map(|(i, r)| {
         let ty = r.to_llvm();
-        let ptr = gep_eightbyte(cx, struct_ptr, i);
+        let piece_size = r.byte_size();
+        let offset = i * 8;
+        let ptr = gep_byte_offset(cx, struct_ptr, offset);
         let val = cx.abi_tmp();
-        emitln!(cx, "    {val} = load {ty}, ptr {ptr}, align 1");
-        (ty.to_string(), val)
+        if offset + piece_size > struct_size {
+            let copy_bytes = struct_size.saturating_sub(offset);
+            let scratch = cx.add_entry_alloca(&ty, Some(8));
+            if copy_bytes > 0 {
+                cx.require_memcpy();
+                emitln!(cx, "    call void @llvm.memcpy.p0.p0.i64(ptr align 1 {scratch}, ptr align 1 {ptr}, i64 {copy_bytes}, i1 false)");
+            }
+            emitln!(cx, "    {val} = load {ty}, ptr {scratch}, align 8");
+        } else {
+            emitln!(cx, "    {val} = load {ty}, ptr {ptr}, align 1");
+        }
+        (ty.into_owned(), val)
     }).collect()
 }
 
 /// Emit stores writing each coerced `value` into the struct storage at
-/// `struct_ptr`, at its eightbyte offset - the inverse of `emit_struct_to_regs`.
-fn emit_regs_to_struct<'a>(cx: &mut EmitCtx<'a>, struct_ptr: &str, regs: &[Reg], values: &[String]) {
+/// `struct_ptr` - the inverse of `emit_struct_to_regs`. Uses a scratch
+/// entry-block `alloca` + exact-size `memcpy` when a coerced piece is wider
+/// than the remaining bytes of `struct_size`.
+fn emit_regs_to_struct<'a>(
+    cx: &mut EmitCtx<'a>,
+    struct_ptr: &str,
+    regs: &[Reg],
+    values: &[String],
+    struct_size: usize,
+) {
     for (i, (r, v)) in regs.iter().zip(values).enumerate() {
         let ty = r.to_llvm();
-        let ptr = gep_eightbyte(cx, struct_ptr, i);
-        emitln!(cx, "    store {ty} {v}, ptr {ptr}, align 1");
+        let piece_size = r.byte_size();
+        let offset = i * 8;
+        let ptr = gep_byte_offset(cx, struct_ptr, offset);
+        if offset + piece_size > struct_size {
+            let copy_bytes = struct_size.saturating_sub(offset);
+            let scratch = cx.add_entry_alloca(&ty, Some(8));
+            emitln!(cx, "    store {ty} {v}, ptr {scratch}, align 8");
+            if copy_bytes > 0 {
+                cx.require_memcpy();
+                emitln!(cx, "    call void @llvm.memcpy.p0.p0.i64(ptr align 1 {ptr}, ptr align 1 {scratch}, i64 {copy_bytes}, i1 false)");
+            }
+        } else {
+            emitln!(cx, "    store {ty} {v}, ptr {ptr}, align 1");
+        }
     }
 }
 
-/// A pointer to eightbyte `i` (byte offset `i*8`) within `struct_ptr`. Offset 0
-/// reuses the base pointer directly.
-fn gep_eightbyte<'a>(cx: &mut EmitCtx<'a>, struct_ptr: &str, i: usize) -> String {
-    if i == 0 {
+/// A pointer at byte `offset` within `struct_ptr`. Offset 0 reuses the base
+/// pointer directly.
+fn gep_byte_offset<'a>(cx: &mut EmitCtx<'a>, struct_ptr: &str, offset: usize) -> String {
+    if offset == 0 {
         return struct_ptr.to_string();
     }
     let ptr = cx.abi_tmp();
-    emitln!(cx, "    {ptr} = getelementptr i8, ptr {struct_ptr}, i64 {}", i * 8);
+    emitln!(cx, "    {ptr} = getelementptr i8, ptr {struct_ptr}, i64 {offset}");
     ptr
 }
 
@@ -869,22 +981,30 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
                 // a local on entry; harmless, just a second copy.)
                 Abi::Memory => sig_params.push(format!(
                     "ptr byval({}) align {} {reg}", cx.abi_storage_ty(ty), cx.abi_align(ty))),
+                // AAPCS64 indirect aggregate: received as a plain `ptr` to the
+                // caller-allocated copy (no `byval`).
+                Abi::Indirect => sig_params.push(format!(
+                    "ptr align {} {reg}", cx.abi_align(ty))),
             },
-            _ => sig_params.push(format!("{}{noalias} {reg}", emit_type(ty, &cx.types, &cx.symbols))),
+            _ => {
+                let ext = ext_suffix(cx.scalar_ext(ty));
+                sig_params.push(format!("{}{noalias}{ext} {reg}", emit_type(ty, &cx.types, &cx.symbols)));
+            }
         }
     }
 
     // Return type: a Direct struct returns its coerced aggregate (no sret param);
-    // a Memory struct keeps the sret out-pointer; anything else is itself.
+    // a Memory/Indirect struct keeps the sret out-pointer; anything else is itself.
     let ret_ty_str = match &func.sret {
         Some((reg, ret_ty)) => match cx.abi_of(ret_ty) {
             Abi::Direct(regs) => {
                 // The slot the body writes into is now a local, not a parameter;
                 // record it so each `ret` loads and returns the coerced value.
-                cx.sret_direct = Some((*reg, regs.clone()));
+                let size = cx.abi_size(ret_ty);
+                cx.sret_direct = Some((*reg, regs.clone(), size));
                 coerced_aggregate_ty(&regs)
             }
-            Abi::Memory => {
+            Abi::Memory | Abi::Indirect => {
                 cx.sret_direct = None;
                 sig_params.insert(0, format!("ptr sret({}) align {} {reg}",
                     cx.abi_storage_ty(ret_ty), cx.abi_align(ret_ty)));
@@ -897,7 +1017,11 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
             // signature return type is `void` (the body ends in `unreachable`).
             match func.return_type {
                 Type::Never => "void".to_string(),
-                ref ty => emit_type(ty, &cx.types, &cx.symbols),
+                ref ty => format!(
+                    "{}{}",
+                    ext_prefix(cx.scalar_ext(ty)),
+                    emit_type(ty, &cx.types, &cx.symbols),
+                ),
             }
         }
     };
@@ -905,31 +1029,47 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
     let params_str = sig_params.join(", ");
     emitln!(cx, "define {linkage} {ret_ty_str} @{}({params_str}){attrs_str} {{", ir_symbol(func.name));
 
-    // Entry preamble: rebuild Direct struct params into their `ptr` registers,
-    // and allocate the local slot for a Direct struct return. These allocas live
-    // in an unnamed entry block that falls through to the MIL entry.
-    let has_preamble = !param_rebuilds.is_empty() || cx.sret_direct.is_some();
+    // Buffer the preamble and block bodies so any ABI scratch allocas requested
+    // during lowering (`Indirect` caller copies, padded register unpack/pack)
+    // can be hoisted to the very start of the entry block.
+    cx.entry_allocas.clear();
     let first_block = func.blocks.first().map(|b| b.id);
+
+    let saved_buf = std::mem::take(&mut cx.buf);
     for (reg, ty, regs, names) in param_rebuilds {
+        let size = cx.abi_size(&ty);
         emitln!(cx, "    {reg} = alloca {}", cx.abi_storage_ty(&ty));
-        emit_regs_to_struct(cx, &reg.to_string(), &regs, &names);
+        emit_regs_to_struct(cx, &reg.to_string(), &regs, &names, size);
     }
-    if let Some((reg, _)) = &cx.sret_direct {
+    if let Some((reg, _, _)) = &cx.sret_direct {
         // the slot's type for the alloca comes from func.sret
         let (_, ret_ty) = func.sret.as_ref().unwrap();
         emitln!(cx, "    {reg} = alloca {}", cx.abi_storage_ty(ret_ty));
     }
-    if has_preamble
-        && let Some(id) = first_block {
-            emitln!(cx, "    br label %{id}");
-        }
+    let preamble_buf = std::mem::take(&mut cx.buf);
 
     func.blocks.into_iter().for_each(|block| emit_block(cx, block));
+    let body_buf = std::mem::replace(&mut cx.buf, saved_buf);
+
+    let entry_allocas = std::mem::take(&mut cx.entry_allocas);
+    let has_preamble = !entry_allocas.is_empty() || !preamble_buf.is_empty();
+    for line in entry_allocas {
+        cx.buf.push_str(&line);
+        cx.buf.push('\n');
+    }
+    cx.buf.push_str(&preamble_buf);
+    if has_preamble
+        && let Some(id) = first_block
+    {
+        emitln!(cx, "    br label %{id}");
+    }
+    cx.buf.push_str(&body_buf);
     emitln!(cx, "}}");
     cx.sret_direct = None;
 }
 
 fn emit_extern<'a>(cx: &mut EmitCtx<'a>, ext: ExternDecl<'a>) {
+    let is_llvm_intrinsic = ext.name.starts_with("llvm.");
     let attrs = ext.attributes.iter()
         .filter_map(|a| match (a.value.name, a.value.scalar()) {
             ("inline", Some("always")) => Some("alwaysinline"),
@@ -940,36 +1080,45 @@ fn emit_extern<'a>(cx: &mut EmitCtx<'a>, ext: ExternDecl<'a>) {
     let attrs_str = if attrs.is_empty() { String::new() } else { format!(" {attrs}") };
 
     let mut params: Vec<String> = ext.params.iter()
-        .flat_map(|ty| abi_param_types(cx, ty))
+        .flat_map(|ty| abi_param_types(cx, ty, is_llvm_intrinsic))
         .collect();
-    // A Memory-class struct return uses a hidden leading sret pointer and returns
-    // void - the same shape MIL lowers the matching call to.
+    // A Memory/Indirect-class struct return uses a hidden leading sret pointer
+    // and returns void - the same shape MIL lowers the matching call to.
     let ret_str = match &ext.return_type {
         _ if cx.is_aggregate_ty(&ext.return_type) => match cx.abi_of(&ext.return_type) {
             Abi::Direct(regs) => coerced_aggregate_ty(&regs),
-            Abi::Memory => {
+            Abi::Memory | Abi::Indirect => {
                 params.insert(0, format!("ptr sret({}) align {}",
                     cx.abi_storage_ty(&ext.return_type), cx.abi_align(&ext.return_type)));
                 "void".to_string()
             }
         },
         Type::Never => "void".to_string(),
-        _ => emit_type(&ext.return_type, &cx.types, &cx.symbols),
+        ty => format!(
+            "{}{}",
+            if is_llvm_intrinsic { "" } else { ext_prefix(cx.scalar_ext(ty)) },
+            emit_type(ty, &cx.types, &cx.symbols),
+        ),
     };
     emitln!(cx, "declare {ret_str} @{}({}){attrs_str}", ir_symbol(ext.name), params.join(", "));
 }
 
 /// The LLVM parameter type(s) for a single source-level parameter of type `ty`.
-/// A by-value Direct struct expands into its coerced eightbyte registers; a
-/// Memory struct is one `byval` pointer; anything else is one type as usual.
-fn abi_param_types<'a>(cx: &EmitCtx<'a>, ty: &Type<'a>) -> Vec<String> {
+/// A by-value Direct struct expands into its coerced registers; a Memory struct
+/// is one `byval` pointer; an Indirect struct is one plain `ptr`; anything else
+/// is one type with its target-required extension attribute.
+fn abi_param_types<'a>(cx: &EmitCtx<'a>, ty: &Type<'a>, is_llvm_intrinsic: bool) -> Vec<String> {
     match ty {
         _ if cx.is_aggregate_ty(ty) => match cx.abi_of(ty) {
             Abi::Direct(regs) => regs.iter().map(|r| r.to_llvm().to_string()).collect(),
             Abi::Memory => vec![format!("ptr byval({}) align {}",
                 cx.abi_storage_ty(ty), cx.abi_align(ty))],
+            Abi::Indirect => vec![format!("ptr align {}", cx.abi_align(ty))],
         },
-        _ => vec![emit_type(ty, &cx.types, &cx.symbols)],
+        _ => {
+            let ext = if is_llvm_intrinsic { "" } else { ext_suffix(cx.scalar_ext(ty)) };
+            vec![format!("{}{ext}", emit_type(ty, &cx.types, &cx.symbols))]
+        }
     }
 }
 
@@ -1057,10 +1206,14 @@ fn emit_module<'a>(cx: &mut EmitCtx<'a>, module: Module<'a>) {
     // core-only program's `rt_abort`): the definition stands in for it.
     let defined: std::collections::HashSet<&str> =
         module.functions.iter().map(|f| f.name).collect();
+    cx.declared_syms.extend(defined.iter().map(|s| (*s).to_string()));
     module.externs.into_iter()
         .filter(|ext| !PREPEND.contains(&format!("@{}(", ext.name)))
         .filter(|ext| !defined.contains(ext.name))
-        .for_each(|ext| emit_extern(cx, ext));
+        .for_each(|ext| {
+            cx.declared_syms.insert(ext.name.to_string());
+            emit_extern(cx, ext);
+        });
     module.functions.into_iter().for_each(|func| emit_function(cx, func));
 }
 
@@ -1120,6 +1273,10 @@ declare i32 @llvm.fptosi.sat.i32.f64(double)
 declare i32 @llvm.fptoui.sat.i32.f64(double)
 declare i64 @llvm.fptosi.sat.i64.f64(double)
 declare i64 @llvm.fptoui.sat.i64.f64(double)
+declare i16 @llvm.fptosi.sat.i16.f32(float)
+declare i16 @llvm.fptoui.sat.i16.f32(float)
+declare i16 @llvm.fptosi.sat.i16.f64(double)
+declare i16 @llvm.fptoui.sat.i16.f64(double)
 declare i8 @llvm.fptosi.sat.i8.f32(float)
 declare i8 @llvm.fptoui.sat.i8.f32(float)
 declare i8 @llvm.fptosi.sat.i8.f64(double)
@@ -1127,7 +1284,17 @@ declare i8 @llvm.fptoui.sat.i8.f64(double)
 
 "#;
 
+/// Extract the bare symbol name from a `declare ... @name(...)` line.
+fn decl_symbol(decl: &str) -> Option<&str> {
+    let after_at = decl.split_once('@')?.1;
+    Some(after_at.split_once('(')?.0)
+}
+
 pub fn emit<'a>(module: Module<'a>) -> String {
+    emit_for_target(module, abi::host_target())
+}
+
+pub fn emit_for_target<'a>(module: Module<'a>, target: TargetSpec) -> String {
     let mut header = "; ModuleID = 'compiled_module'\n".to_string();
     header.push_str(PREPEND.trim_start());
 
@@ -1138,20 +1305,161 @@ pub fn emit<'a>(module: Module<'a>) -> String {
 
     let mut cx = EmitCtx {
         buf: header,
+        target,
         current_fast_math_flags: FastMathFlags::default(),
         types,
         symbols,
         unions,
         abi_ctr: 0,
+        entry_allocas: Vec::new(),
         sret_direct: None,
         extra_decls: std::collections::BTreeSet::new(),
+        declared_syms: std::collections::HashSet::new(),
     };
     emit_module(&mut cx, module);
     for decl in std::mem::take(&mut cx.extra_decls) {
-        if !PREPEND.contains(&decl) {
+        let already_declared = decl_symbol(&decl)
+            .is_some_and(|sym| cx.declared_syms.contains(sym) || PREPEND.contains(&format!("@{sym}(")));
+        if !already_declared && !PREPEND.contains(&decl) {
             cx.buf.push_str(&decl);
             cx.buf.push('\n');
         }
     }
     cx.buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn ext<'a>(name: &'a str, params: Vec<Type<'a>>, return_type: Type<'a>) -> ExternDecl<'a> {
+        ExternDecl { name, attributes: vec![], params, return_type }
+    }
+
+    fn forward_agg<'a>(name: &'a str, callee: &'a str, ty: Type<'a>) -> Function<'a> {
+        Function {
+            name, attributes: vec![],
+            params: vec![(Register(0), ty.clone())],
+            noalias_params: HashSet::new(),
+            return_type: Type::Void,
+            sret: Some((Register(1), ty.clone())),
+            blocks: vec![BasicBlock {
+                id: BlockId(0),
+                instructions: vec![Inst::Call {
+                    dst: None,
+                    callee: Callee::Direct(callee),
+                    args: vec![(Value::Reg(Register(0)), ty.clone())],
+                    return_type: Type::Void,
+                    sret: Some((Register(1), ty)),
+                }],
+                terminator: Some(Terminator::Return(None)),
+            }],
+        }
+    }
+
+    fn sample_module<'a>() -> Module<'a> {
+        let (stereo_id, big_id, vec4i_id, int3_id) = (DefId(1), DefId(2), DefId(3), DefId(4));
+        let types: TypeTable<'a> = HashMap::from([
+            (stereo_id, TypeInfo::struct_(vec![("l", Type::Float32), ("r", Type::Float32)])),
+            (big_id, TypeInfo::struct_(vec![("a", Type::Int64), ("b", Type::Int64), ("c", Type::Int64)])),
+            (vec4i_id, TypeInfo::struct_(vec![("v", Type::Simd(Box::new(Type::Int32), ConstVal::Lit(4)))])),
+            (int3_id, TypeInfo::struct_(vec![("a", Type::Int32), ("b", Type::Int32), ("c", Type::Int32)])),
+        ]);
+        let symbols: HashMap<DefId, &'a str> = HashMap::from([
+            (stereo_id, "Stereo"), (big_id, "Big"), (vec4i_id, "Vec4i"), (int3_id, "Int3"),
+        ]);
+        let (stereo_ty, big_ty, vec4i_ty, int3_ty) =
+            (Type::named(stereo_id), Type::named(big_id), Type::named(vec4i_id), Type::named(int3_id));
+        let narrow = vec![Type::Bool, Type::Int8, Type::Uint8, Type::Int16, Type::Uint16];
+
+        Module {
+            externs: vec![
+                ext("c_bool_i8", narrow.clone(), Type::Bool),
+                ext("c_stereo", vec![stereo_ty.clone()], stereo_ty),
+                ext("c_big", vec![big_ty.clone()], big_ty.clone()),
+                ext("c_vec4i", vec![vec4i_ty.clone()], vec4i_ty),
+                ext("c_int3", vec![int3_ty.clone()], int3_ty.clone()),
+            ],
+            functions: vec![
+                Function {
+                    name: "call_narrow", attributes: vec![],
+                    params: narrow.iter().enumerate().map(|(i, t)| (Register(i), t.clone())).collect(),
+                    noalias_params: HashSet::new(),
+                    return_type: Type::Bool, sret: None,
+                    blocks: vec![BasicBlock {
+                        id: BlockId(0),
+                        instructions: vec![Inst::Call {
+                            dst: Some(Register(5)), callee: Callee::Direct("c_bool_i8"),
+                            args: narrow.iter().enumerate().map(|(i, t)| (Value::Reg(Register(i)), t.clone())).collect(),
+                            return_type: Type::Bool, sret: None,
+                        }],
+                        terminator: Some(Terminator::Return(Some((Value::Reg(Register(5)), Type::Bool)))),
+                    }],
+                },
+                forward_agg("call_big", "c_big", big_ty),
+                forward_agg("call_int3", "c_int3", int3_ty),
+            ],
+            structs: vec![stereo_id, big_id, vec4i_id, int3_id],
+            types, symbols, globals: vec![], strings: vec![], enum_unions: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn emit_darwin_arm64_abi() {
+        let ir = emit_for_target(sample_module(), TargetSpec::from_triple("aarch64-apple-macos").unwrap());
+        assert!(ir.contains("declare zeroext i1 @c_bool_i8(i1 zeroext, i8 signext, i8 zeroext, i16 signext, i16 zeroext)"));
+        assert!(ir.contains("define internal zeroext i1 @call_narrow(i1 zeroext %t0, i8 signext %t1, i8 zeroext %t2, i16 signext %t3, i16 zeroext %t4)"));
+        assert!(ir.contains("call zeroext i1 @c_bool_i8(i1 zeroext %t0, i8 signext %t1, i8 zeroext %t2, i16 signext %t3, i16 zeroext %t4)"));
+        assert!(ir.contains("declare [2 x float] @c_stereo([2 x float])"));
+        assert!(ir.contains("declare [1 x <2 x i64>] @c_vec4i([1 x <2 x i64>])"));
+        assert!(ir.contains("declare void @c_big(ptr sret(%Big) align 8, ptr align 8)"));
+        assert!(ir.contains("define internal void @call_big(ptr sret(%Big) align 8 %t1, ptr align 8 %t0)"));
+        assert!(!ir.contains("byval(%Big)"));
+        assert!(ir.contains("call void @llvm.memcpy.p0.p0.i64(ptr align 8 %abi.0, ptr align 8 %t0, i64 24, i1 false)"));
+        assert!(ir.contains("declare [2 x i64] @c_int3([2 x i64])"));
+        assert!(ir.contains("i64 12, i1 false"));
+    }
+
+    #[test]
+    fn emit_linux_arm64_abi_omits_scalar_ext() {
+        let ir = emit_for_target(sample_module(), TargetSpec::from_triple("aarch64-unknown-linux-gnu").unwrap());
+        assert!(ir.contains("declare i1 @c_bool_i8(i1, i8, i8, i16, i16)"));
+        assert!(ir.contains("define internal i1 @call_narrow(i1 %t0, i8 %t1, i8 %t2, i16 %t3, i16 %t4)"));
+        assert!(ir.contains("declare [2 x float] @c_stereo([2 x float])"));
+        assert!(ir.contains("declare void @c_big(ptr sret(%Big) align 8, ptr align 8)"));
+        assert!(!ir.contains("byval(%Big)"));
+    }
+
+    #[test]
+    fn emit_linux_x64_and_win64_abi() {
+        let x64 = emit_for_target(sample_module(), TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap());
+        assert!(x64.contains("declare zeroext i1 @c_bool_i8(i1 zeroext, i8 signext, i8 zeroext, i16 signext, i16 zeroext)"));
+        assert!(x64.contains("declare <2 x float> @c_stereo(<2 x float>)"));
+        assert!(x64.contains("declare <2 x i64> @c_vec4i(<2 x i64>)"));
+        assert!(x64.contains("declare void @c_big(ptr sret(%Big) align 8, ptr byval(%Big) align 8)"));
+
+        let win = emit_for_target(sample_module(), TargetSpec::from_triple("x86_64-pc-windows-msvc").unwrap());
+        assert!(win.contains("declare zeroext i1 @c_bool_i8(i1 zeroext, i8, i8, i16, i16)"));
+        assert!(win.contains("declare i64 @c_stereo(i64)"));
+        assert!(win.contains("declare void @c_big(ptr sret(%Big) align 8, ptr byval(%Big) align 8)"));
+    }
+
+    #[test]
+    fn prepend_declares_i16_sat_casts_and_extra_decls_deduplicate_externs() {
+        let mut m = sample_module();
+        // User extern declaring llvm.memcpy must not be duplicated by extra_decls.
+        m.externs.push(ext(
+            "llvm.memcpy.p0.p0.i64",
+            vec![Type::Pointer(Box::new(Type::Void)), Type::Pointer(Box::new(Type::Void)), Type::Uint64, Type::Bool],
+            Type::Void,
+        ));
+        let ir = emit_for_target(m, TargetSpec::from_triple("aarch64-apple-macos").unwrap());
+        assert!(ir.contains("declare i16 @llvm.fptosi.sat.i16.f32(float)"));
+        assert!(ir.contains("declare i16 @llvm.fptoui.sat.i16.f32(float)"));
+        assert!(ir.contains("declare i16 @llvm.fptosi.sat.i16.f64(double)"));
+        assert!(ir.contains("declare i16 @llvm.fptoui.sat.i16.f64(double)"));
+        assert_eq!(ir.matches("@llvm.memcpy.p0.p0.i64(").filter(|_| true).count()
+            - ir.matches("call void @llvm.memcpy.p0.p0.i64(").count(), 1);
+    }
 }

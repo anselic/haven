@@ -158,7 +158,7 @@ fn main() {
             let mut mil = mil::lower(&mono_ast, &cx, &program.defs, &arena);
             opt::optimize_mil(&mut mil);
 
-            let llvm_ir = llvm::emit(mil);
+            let llvm_ir = llvm::emit_for_target(mil, target);
 
             let llvm_ir_output_path = args.output.with_extension("ll");
 
