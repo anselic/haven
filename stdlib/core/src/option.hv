@@ -17,7 +17,7 @@ pub enum Option<T> {
     Some(T),
 
     /// Whether the `Option` holds a value. Borrows, so the `Option` is untouched.
-    pub fn is_some(*self) -> bool {
+    pub fn is_some(*self) -> bool without Alloc {
         match *self {
             .Some(_) -> { return true }
             .None    -> { return false }
@@ -25,7 +25,7 @@ pub enum Option<T> {
     }
 
     /// Whether the `Option` is empty. Borrows, so the `Option` is untouched.
-    pub fn is_none(*self) -> bool = !self.is_some()
+    pub fn is_none(*self) -> bool without Alloc = !self.is_some()
 
     /// The contained value, consuming the `Option`. Aborts if it is `None`, so
     /// only call it where `None` is impossible (or guard with `is_some` first).

@@ -7,7 +7,7 @@ pub enum Result<T, E> {
     Err(E),
 
     /// Whether the `Result` is `Ok`. Borrows, so the `Result` is untouched.
-    pub fn is_ok(*self) -> bool {
+    pub fn is_ok(*self) -> bool without Alloc {
         match *self {
             .Ok(_)  -> { return true }
             .Err(_) -> { return false }
@@ -15,7 +15,7 @@ pub enum Result<T, E> {
     }
 
     /// Whether the `Result` is `Err`. Borrows, so the `Result` is untouched.
-    pub fn is_err(*self) -> bool = !self.is_ok()
+    pub fn is_err(*self) -> bool without Alloc = !self.is_ok()
 
     /// The success value, consuming the `Result`. Aborts if it is `Err`, so only
     /// call it where `Err` is impossible (or guard with `is_ok` first).

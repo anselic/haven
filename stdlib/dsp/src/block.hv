@@ -74,13 +74,13 @@ import wavefront { biquad_series, biquad_series_into }
 /// ```
 pub trait Mono {
     /// Process one sample and advance the state of the block.
-    fn process(*self, x: f32) -> f32
+    fn process(*self, x: f32) -> f32 without Alloc
 
     /// Process a full block of samples in place, in order.
     ///
     /// This has a default body over `process`, so no implementer writes it. The
     /// loop over an inlined `process` gives the vectorizer a straight-line body.
-    fn process_block(*self, block: *[f32]) {
+    fn process_block(*self, block: *[f32]) without Alloc {
         let n: u64 = slice_len::<f32>(block)
         let xs: [f32] = *block
         let i: u64 = 0u64
@@ -100,7 +100,7 @@ pub trait Mono {
     ///
     /// `N` is the stage count known at compile time, so an override can shape
     /// the loop for the compiler to unroll and optimize further.
-    fn process_series<const N: u64>(stages: *[Self; N], block: *[f32]) {
+    fn process_series<const N: u64>(stages: *[Self; N], block: *[f32]) without Alloc {
         let n: u64 = slice_len::<f32>(block)
         let xs: [f32] = *block
         let i: u64 = 0u64
@@ -119,7 +119,7 @@ pub trait Mono {
     /// Run `stages` in series, reading from `src` and writing to `dst`. Stops
     /// at the shorter of the two. `Cascade::process_into` calls this, so a
     /// block type can fuse the read and write without an intermediate copy.
-    fn process_series_into<const N: u64>(stages: *[Self; N], dst: *[f32], src: *[f32]) {
+    fn process_series_into<const N: u64>(stages: *[Self; N], dst: *[f32], src: *[f32]) without Alloc {
         let n: u64 = slice_len::<f32>(dst)
         let m: u64 = slice_len::<f32>(src)
         if (m < n) { n = m }
@@ -141,7 +141,7 @@ pub trait Mono {
     /// Read `src` and write the results to `dst`. Stops at the shorter of the
     /// two. Use this form when the input must stay unchanged, for example a dry
     /// path or a parallel bus.
-    fn process_into(*self, dst: *[f32], src: *[f32]) {
+    fn process_into(*self, dst: *[f32], src: *[f32]) without Alloc {
         let n: u64 = slice_len::<f32>(dst)
         let m: u64 = slice_len::<f32>(src)
         if (m < n) { n = m }
@@ -354,37 +354,37 @@ extend Cascade<B, N>: Mono where B: Mono {
 // also read like the operators they stand for.
 
 /// The identity block. Faust's `_`.
-pub fn ident() -> Ident { return Ident {} }
+pub fn ident() -> Ident without Alloc { return Ident {} }
 
 /// A constant gain of `k`, linear and not decibels. Faust's `*(k)`.
-pub fn gain(k: f32) -> Gain { return Gain { k: k } }
+pub fn gain(k: f32) -> Gain without Alloc { return Gain { k: k } }
 
 /// `a`, then `b`. Faust's `a : b`.
-pub fn serial<A: Mono, B: Mono>(a: A, b: B) -> Serial<A, B> {
+pub fn serial<A: Mono, B: Mono>(a: A, b: B) -> Serial<A, B> without Alloc {
     return Serial { a: a, b: b }
 }
 
-pub fn serial3<A: Mono, B: Mono, C: Mono>(a: A, b: B, c: C) -> Serial<Serial<A, B>, C> {
+pub fn serial3<A: Mono, B: Mono, C: Mono>(a: A, b: B, c: C) -> Serial<Serial<A, B>, C> without Alloc {
     return Serial { a: Serial { a: a, b: b }, b: c }
 }
-pub fn serial4<A: Mono, B: Mono, C: Mono, D: Mono>(a: A, b: B, c: C, d: D) -> Serial<Serial<Serial<A, B>, C>, D> {
+pub fn serial4<A: Mono, B: Mono, C: Mono, D: Mono>(a: A, b: B, c: C, d: D) -> Serial<Serial<Serial<A, B>, C>, D> without Alloc {
     return Serial { a: Serial { a: Serial { a: a, b: b }, b: c }, b: d }
 }
 
 /// Both get the same input, outputs added. Faust's `_ <: (a, b) :> _`.
-pub fn sum<A: Mono, B: Mono>(a: A, b: B) -> Sum<A, B> {
+pub fn sum<A: Mono, B: Mono>(a: A, b: B) -> Sum<A, B> without Alloc {
     return Sum { a: a, b: b }
 }
 
 /// Crossfade from `a` (at `wet == 0`) to `b` (at `wet == 1`). Both get the same
 /// input.
-pub fn mix<A: Mono, B: Mono>(a: A, b: B, wet: f32) -> Mix<A, B> {
+pub fn mix<A: Mono, B: Mono>(a: A, b: B, wet: f32) -> Mix<A, B> without Alloc {
     return Mix { a: a, b: b, wet: wet }
 }
 
 /// `a` with its output fed back through `b` into its input, one sample later.
 /// Faust's `a ~ b`.
-pub fn feedback<A: Mono, B: Mono>(a: A, b: B) -> Feedback<A, B> {
+pub fn feedback<A: Mono, B: Mono>(a: A, b: B) -> Feedback<A, B> without Alloc {
     return Feedback { a: a, b: b, z1: 0.0 }
 }
 
@@ -393,6 +393,6 @@ pub fn feedback<A: Mono, B: Mono>(a: A, b: B) -> Feedback<A, B> {
 /// Both parameters come from the array, so you write neither twice. The array is
 /// passed by value and copied into the `Cascade`. That cost occurs at
 /// construction and not in the per-sample path.
-pub fn cascade<B: Mono, const N: u64>(stages: [B; N]) -> Cascade<B, N> {
+pub fn cascade<B: Mono, const N: u64>(stages: [B; N]) -> Cascade<B, N> without Alloc {
     return Cascade { stages: stages }
 }

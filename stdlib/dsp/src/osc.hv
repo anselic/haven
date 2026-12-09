@@ -14,13 +14,13 @@ pub struct Phasor {
     inc: f32,   // per-sample increment = freq / sample_rate
 
     /// A `Phasor` running at `freq` hertz for sample rate `sr`, starting at phase 0.
-    pub fn new(freq: f32, sr: f32) -> Phasor {
+    pub fn new(freq: f32, sr: f32) -> Phasor without Alloc {
         return Phasor { phase: 0.0, inc: freq / sr }
     }
 
     /// Set the frequency to `freq` hertz at sample rate `sr` while keeping its
     /// phase.
-    pub fn set_freq(*self, freq: f32, sr: f32) {
+    pub fn set_freq(*self, freq: f32, sr: f32) without Alloc {
         self.inc = freq / sr
     }
 
@@ -42,18 +42,18 @@ pub struct Osc {
     inc: f32,   // per-sample increment = freq / sample_rate
 
     /// An `Osc` running at `freq` hertz for sample rate `sr`, starting at phase 0.
-    pub fn new(freq: f32, sr: f32) -> Osc {
+    pub fn new(freq: f32, sr: f32) -> Osc without Alloc {
         return Osc { phase: 0.0, inc: freq / sr }
     }
 
     /// Set the frequency to `freq` hertz at sample rate `sr` while keeping its
     /// phase.
-    pub fn set_freq(*self, freq: f32, sr: f32) {
+    pub fn set_freq(*self, freq: f32, sr: f32) without Alloc {
         self.inc = freq / sr
     }
 
     /// Jump to `phase` (wrapped into [0, 1)).
-    pub fn set_phase(*self, phase: f32) {
+    pub fn set_phase(*self, phase: f32) without Alloc {
         self.phase = phase - floor(phase)
     }
 

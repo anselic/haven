@@ -19,7 +19,7 @@ pub struct Vec<T> {
     cap: u64,  /// number of elements the buffer can hold
 
     /// An empty Vec that owns no allocation yet.
-    pub fn new() -> Vec<T> = Vec::<T> { data: null::<*T>(), len: 0u64, cap: 0u64 }
+    pub fn new() -> Vec<T> without Alloc = Vec::<T> { data: null::<*T>(), len: 0u64, cap: 0u64 }
 
     /// An empty Vec with room for `cap` elements already reserved.
     pub fn with_capacity(cap: u64) -> Vec<T> {
@@ -33,14 +33,14 @@ pub struct Vec<T> {
     /// libc `malloc`, which is what backs runtime buffers like `fs::read`'s),
     /// hold `len` initialized elements, and have room for `cap` of them. The Vec
     /// frees `data` via `dealloc` on drop, so it must not be freed elsewhere.
-    pub fn from_raw_parts(data: *T, len: u64, cap: u64) -> Vec<T> = Vec::<T> { data, len, cap }
+    pub fn from_raw_parts(data: *T, len: u64, cap: u64) -> Vec<T> without Alloc = Vec::<T> { data, len, cap }
 
     @noalias
-    pub fn len(*self) -> u64 = self.len
+    pub fn len(*self) -> u64 without Alloc = self.len
     @noalias
-    pub fn cap(*self) -> u64 = self.cap
+    pub fn cap(*self) -> u64 without Alloc = self.cap
     @noalias
-    pub fn is_empty(*self) -> bool = self.len == 0u64
+    pub fn is_empty(*self) -> bool without Alloc = self.len == 0u64
 
     /// Ensure the buffer can hold at least `needed` elements, reallocating (and
     /// doubling) if it currently cannot. Does nothing when there is already room.
@@ -125,7 +125,7 @@ pub struct Vec<T> {
     /// instantiating it is a move error - reach the element by pointer with
     /// `get_ptr` instead.
     @noalias
-    pub fn get(*self, i: u64) -> Option<T> {
+    pub fn get(*self, i: u64) -> Option<T> without Alloc {
         if i >= self.len {
             return Option::None
         }
@@ -135,7 +135,7 @@ pub struct Vec<T> {
     /// A pointer to the element at `i`, for in-place mutation of the slot, or
     /// `none` when `i` is out of bounds.
     @noalias
-    pub fn get_ptr(*self, i: u64) -> Option<*T> {
+    pub fn get_ptr(*self, i: u64) -> Option<*T> without Alloc {
         if i >= self.len {
             return Option::None
         }
@@ -146,7 +146,7 @@ pub struct Vec<T> {
     /// The pointer is not bounds-checked and is invalidated by reallocation or
     /// destruction.
     @noalias
-    pub fn as_ptr(*self) -> *T = self.data
+    pub fn as_ptr(*self) -> *T without Alloc = self.data
 
     /// View the initialized elements as a slice, without copying. The slice
     /// borrows the Vec's buffer: it is invalidated by anything that reallocates
@@ -160,7 +160,7 @@ pub struct Vec<T> {
     /// previous occupant, this is for a `Copy` `T` or a slot known to be
     /// uninitialized; overwriting a live owning value with it would leak that value.
     @noalias
-    pub fn set(*self, i: u64, value: T) {
+    pub fn set(*self, i: u64, value: T) without Alloc {
         ptr_write::<T>(&self.data[i], value)
     }
 
@@ -168,7 +168,7 @@ pub struct Vec<T> {
     /// at the (now logically dead but still resident) slot, or `none` when empty.
     /// The pointer is valid until the next push or free.
     @noalias
-    pub fn pop(*self) -> Option<*T> {
+    pub fn pop(*self) -> Option<*T> without Alloc {
         if self.len == 0u64 {
             return Option::None
         }
@@ -210,7 +210,7 @@ pub struct Vec<T> {
     /// Iterate front to back by pointer. The iterator borrows this Vec, reads its
     /// length on every step, and must not outlive it.
     @noalias
-    pub fn iter(*self) -> VecIter<T> = VecIter::<T> { vec: self, pos: 0u64 }
+    pub fn iter(*self) -> VecIter<T> without Alloc = VecIter::<T> { vec: self, pos: 0u64 }
 }
 
 /// Walk a Vec from front to back by pointer, without taking its elements.
@@ -224,7 +224,7 @@ pub struct VecIter<T> {
 extend VecIter<T>: Iterator {
     type Item = *T
     @noalias
-    fn next(*self) -> Option<*T> {
+    fn next(*self) -> Option<*T> without Alloc {
         if self.pos >= self.vec.len() {
             return Option::None
         }

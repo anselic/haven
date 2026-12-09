@@ -4,10 +4,10 @@ import std/math { exp2, log10, log2 }
 
 /// Convert a gain in decibels to a linear amplitude multiplier (0 dB -> 1.0).
 // 10^(db / 20) = 2^(db * log2(10) / 20)
-pub fn db_to_lin(db: f32) -> f32 = exp2(db * 0.16609640474436812)
+pub fn db_to_lin(db: f32) -> f32 without Alloc = exp2(db * 0.16609640474436812)
 /// Convert a linear amplitude multiplier to decibels (1.0 -> 0 dB).
-pub fn lin_to_db(lin: f32) -> f32 = 20.0 * log10(lin)
+pub fn lin_to_db(lin: f32) -> f32 without Alloc = 20.0 * log10(lin)
 /// Convert a MIDI note number to frequency in hertz (A4 = note 69 = 440 Hz).
-pub fn midi_to_hz(note: f32) -> f32 = 440.0 * exp2((note - 69.0) * 0.083333336)
+pub fn midi_to_hz(note: f32) -> f32 without Alloc = 440.0 * exp2((note - 69.0) * 0.083333336)
 /// Convert a frequency in hertz to a (fractional) MIDI note number.
-pub fn hz_to_midi(hz: f32) -> f32 = 69.0 + 12.0 * log2(hz / 440.0)
+pub fn hz_to_midi(hz: f32) -> f32 without Alloc = 69.0 + 12.0 * log2(hz / 440.0)

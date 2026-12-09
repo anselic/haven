@@ -32,7 +32,7 @@ pub struct String {
     buf: Vec<u8>,  /// the raw bytes, without a trailing NUL
 
     /// An empty String that owns no allocation yet.
-    pub fn new() -> String = String { buf: Vec::<u8>::new() }
+    pub fn new() -> String without Alloc = String { buf: Vec::<u8>::new() }
 
     /// An empty String with room for `cap` bytes already reserved.
     pub fn with_capacity(cap: u64) -> String = String { buf: Vec::<u8>::with_capacity(cap) }
@@ -47,17 +47,17 @@ pub struct String {
     /// A String that takes ownership of an existing `Vec<u8>` of bytes, with no
     /// copy. No UTF-8 validation is done: the bytes are adopted as-is. Used to
     /// wrap a buffer read from the outside world (e.g. `fs::read`).
-    pub fn from_bytes(bytes: Vec<u8>) -> String = String { buf: bytes }
+    pub fn from_bytes(bytes: Vec<u8>) -> String without Alloc = String { buf: bytes }
 
     /// The number of bytes in the String (not counting any scratch NUL).
     @noalias
-    pub fn len(*self) -> u64 = self.buf.len()
+    pub fn len(*self) -> u64 without Alloc = self.buf.len()
     /// The number of bytes the buffer can hold before it must grow.
     @noalias
-    pub fn cap(*self) -> u64 = self.buf.cap()
+    pub fn cap(*self) -> u64 without Alloc = self.buf.cap()
     /// Whether the String holds no bytes.
     @noalias
-    pub fn is_empty(*self) -> bool = self.buf.is_empty()
+    pub fn is_empty(*self) -> bool without Alloc = self.buf.is_empty()
 
     /// Append a single raw byte, growing the buffer if it is full. No UTF-8
     /// checking is done.
@@ -115,7 +115,7 @@ pub struct String {
     /// Logically empty the String without shrinking its buffer. The bytes own
     /// nothing, so this just resets the length.
     @noalias
-    pub fn clear(*self) { self.buf.clear() }
+    pub fn clear(*self) without Alloc { self.buf.clear() }
 
     /// Split into segments on every occurrence of the byte `sep`, returning them
     /// as owned `String`s. Like Rust's `str::split`, the separators are consumed
@@ -154,7 +154,7 @@ pub struct String {
     /// by the next mutation or free; for an empty String it is null. Pair it with
     /// `len` to hand the bytes to a byte-oriented sink like `fs::write`.
     @noalias
-    pub fn as_bytes(*self) -> *u8 = self.buf.as_ptr()
+    pub fn as_bytes(*self) -> *u8 without Alloc = self.buf.as_ptr()
 
     /// A borrowable, NUL-terminated `str` view of the bytes, valid until the next
     /// mutation or free. Writes a scratch NUL one past the last byte (growing the

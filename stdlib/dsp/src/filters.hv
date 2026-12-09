@@ -23,13 +23,13 @@ pub struct OnePole {
     z1: f32, // previous output
 
     /// A one-pole lowpass with corner frequency `cutoff` hertz at sample rate `sr`.
-    pub fn lowpass(cutoff: f32, sr: f32) -> OnePole {
+    pub fn lowpass(cutoff: f32, sr: f32) -> OnePole without Alloc {
         let b1: f32 = exp(-f32::TAU * cutoff / sr)
         return OnePole { a0: 1.0 - b1, b1: b1, z1: 0.0 }
     }
 
     /// Tune to corner frequency `cutoff` at sample rate `sr`.
-    pub fn set_cutoff(*self, cutoff: f32, sr: f32) {
+    pub fn set_cutoff(*self, cutoff: f32, sr: f32) without Alloc {
         self.b1 = exp(-f32::TAU * cutoff / sr)
         self.a0 = 1.0 - self.b1
     }
@@ -55,7 +55,7 @@ pub struct Biquad {
 
     /// Build a biquad from the raw coefficients `b0..a2`. Normalizes by `a0` and
     /// starts with zero state. The response constructors below all use this.
-    pub fn from(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Biquad {
+    pub fn from(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Biquad without Alloc {
         let inv_a0: f32 = 1.0 / a0
         return Biquad {
             b0: b0 * inv_a0, b1: b1 * inv_a0, b2: b2 * inv_a0,
@@ -65,7 +65,7 @@ pub struct Biquad {
     }
 
     /// Lowpass at `cutoff` hertz with resonance `q`, for sample rate `sr`.
-    pub fn lowpass(cutoff: f32, q: f32, sr: f32) -> Biquad {
+    pub fn lowpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
         let alpha: f32 = sin(w) / (2.0 * q)
@@ -75,7 +75,7 @@ pub struct Biquad {
     }
 
     /// Highpass at `cutoff` hertz with resonance `q`, for sample rate `sr`.
-    pub fn highpass(cutoff: f32, q: f32, sr: f32) -> Biquad {
+    pub fn highpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
         let alpha: f32 = sin(w) / (2.0 * q)
@@ -86,7 +86,7 @@ pub struct Biquad {
 
     /// Bandpass with center at `cutoff` hertz. `q` sets the width. The peak gain
     /// is normalized to 0 dB. For sample rate `sr`.
-    pub fn bandpass(cutoff: f32, q: f32, sr: f32) -> Biquad {
+    pub fn bandpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
         let alpha: f32 = sin(w) / (2.0 * q)
@@ -97,7 +97,7 @@ pub struct Biquad {
 
     /// Notch (band-reject) at `cutoff` hertz. `q` sets the width. For sample
     /// rate `sr`.
-    pub fn notch(cutoff: f32, q: f32, sr: f32) -> Biquad {
+    pub fn notch(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
         let alpha: f32 = sin(w) / (2.0 * q)
@@ -108,7 +108,7 @@ pub struct Biquad {
 
     /// Peaking EQ. Boosts or cuts by `gain_db` at `cutoff` hertz. `q` sets the
     /// bandwidth. For sample rate `sr`.
-    pub fn peak(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad {
+    pub fn peak(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
         let a: f32 = exp2(gain_db * 0.08304820237218406)
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
@@ -120,7 +120,7 @@ pub struct Biquad {
 
     /// Low shelf. Boosts or cuts by `gain_db` below `cutoff` hertz. `q` sets the
     /// slope. For sample rate `sr`.
-    pub fn lowshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad {
+    pub fn lowshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
         let a: f32 = exp2(gain_db * 0.08304820237218406)
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
@@ -137,7 +137,7 @@ pub struct Biquad {
 
     /// High shelf. Boosts or cuts by `gain_db` above `cutoff` hertz. `q` sets
     /// the slope. For sample rate `sr`.
-    pub fn highshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad {
+    pub fn highshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
         let a: f32 = exp2(gain_db * 0.08304820237218406)
         let w: f32 = f32::TAU * cutoff / sr
         let cs: f32 = cos(w)
@@ -156,7 +156,7 @@ pub struct Biquad {
     /// move a filter while it runs. A new filter would give a discontinuity.
     ///
     ///     f.set(Biquad::lowpass(cutoff, q, sr))
-    pub fn set(*self, other: Biquad) {
+    pub fn set(*self, other: Biquad) without Alloc {
         self.b0 = other.b0
         self.b1 = other.b1
         self.b2 = other.b2
@@ -195,7 +195,7 @@ pub struct StateVariable {
 
     /// A state-variable filter at `cutoff` hertz with resonance `q`, for sample
     /// rate `sr`.
-    pub fn new(cutoff: f32, q: f32, sr: f32) -> StateVariable {
+    pub fn new(cutoff: f32, q: f32, sr: f32) -> StateVariable without Alloc {
         let g: f32 = tanf(f32::PI * cutoff / sr)
         let k: f32 = 1.0 / q
         let a1: f32 = 1.0 / (1.0 + g * (g + k))
@@ -206,7 +206,7 @@ pub struct StateVariable {
 
     /// Tune to `cutoff` hertz and resonance `q`, for sample rate `sr`. Keeps the
     /// running state.
-    pub fn set(*self, cutoff: f32, q: f32, sr: f32) {
+    pub fn set(*self, cutoff: f32, q: f32, sr: f32) without Alloc {
         self.g = tanf(f32::PI * cutoff / sr)
         self.k = 1.0 / q
         self.a1 = 1.0 / (1.0 + self.g * (self.g + self.k))
