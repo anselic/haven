@@ -527,6 +527,32 @@ fn dep_link_lib_reaches_the_linker() {
         "linker should report the missing dep lib; got: {err}");
 }
 
+/// A direct dependency is reachable by its package name (`foo::...`) with no
+/// explicit `import foo`, matching Rust's extern prelude.
+#[test]
+fn extern_prelude_dep_path_without_import() {
+    let dir = tempfile::tempdir().unwrap();
+    scaffold(dir.path(), &[
+        ("mylib/lib.hv", "pub import math\npub fn base() -> i32 { return 10 }\n"),
+        ("mylib/math.hv", "pub fn triple(x: i32) -> i32 { return x * 3 }\n"),
+    ]);
+    let built = build_lib(dir.path(), "mylib/lib.hv", "mylib", &dir.path().join("mylib"));
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+
+    // Note: no `import mylib` anywhere in main.hv!
+    std::fs::write(dir.path().join("main.hv"),
+        "fn main() -> i32 { println(mylib::base() + mylib::math::triple(4)); return 0 }\n"
+    ).unwrap();
+
+    let app = dir.path().join("app");
+    let res = build_app(dir.path(), "main.hv", "app", &["mylib=mylib.hvmeta"], &app);
+    assert!(res.status.success(), "{}", String::from_utf8_lossy(&res.stderr));
+
+    let run = Command::new(exe(&app)).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(stdout_of(&run), "22\n");
+}
+
 /// Windows appends `.exe`; elsewhere the executable is the bare output path.
 fn exe(base: &Path) -> std::path::PathBuf {
     if cfg!(target_os = "windows") { base.with_extension("exe") } else { base.to_path_buf() }

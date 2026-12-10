@@ -2801,6 +2801,199 @@ struct DepCtx {
 /// `import <name>/...` first names the dep, and eagerly for the package supplying
 /// the prelude - which nothing has to import, and which would therefore never be
 /// loaded at all.
+/// Collect the leading segment of every multi-segment path (`a::b...`)
+/// written anywhere in a parsed module's items and impls. Used by the loader
+/// worklist to enqueue a direct dependency on demand when a module references
+/// `dep::...` without an explicit `import dep`.
+fn collect_path_heads<'a>(
+    items: &[TopLevel<'a>],
+    impls: &[RawImpl<'a>],
+    out: &mut HashSet<&'a str>,
+) {
+    fn record<'a>(path: &Path<'a>, out: &mut HashSet<&'a str>) {
+        if path.segments.len() >= 2 {
+            out.insert(path.segments[0]);
+        }
+    }
+    fn walk_generic_arg<'a>(arg: &GenericArg<'a>, out: &mut HashSet<&'a str>) {
+        if let GenericArg::Type(ty) = arg {
+            walk_type(ty, out);
+        }
+    }
+    fn walk_generics<'a>(generics: &[GenericParam<'a>], out: &mut HashSet<&'a str>) {
+        for g in generics {
+            if let GenericParam::Type { bounds, .. } = g {
+                for b in bounds { record(&b.path, out); }
+            }
+        }
+    }
+    fn walk_type<'a>(ty: &Type<'a>, out: &mut HashSet<&'a str>) {
+        match ty {
+            Type::Path { path, args, .. } => {
+                record(path, out);
+                for a in args { walk_generic_arg(a, out); }
+            }
+            Type::Named { args, .. } => {
+                for a in args { walk_generic_arg(a, out); }
+            }
+            Type::Function { params, return_type, .. } => {
+                for p in params { walk_type(p, out); }
+                walk_type(return_type, out);
+            }
+            Type::Tuple(tys) => {
+                for t in tys { walk_type(t, out); }
+            }
+            Type::Pointer(inner) | Type::Array(inner, _)
+            | Type::Slice(inner) | Type::Simd(inner, _) => walk_type(inner, out),
+            Type::Projection { base, .. } => walk_type(base, out),
+            _ => {}
+        }
+    }
+    fn walk_pat<'a>(pat: &Pattern<'a>, out: &mut HashSet<&'a str>) {
+        match &pat.value {
+            PatternNode::Path(n) => record(&n.path, out),
+            PatternNode::Variant { path, fields } => {
+                record(&path.path, out);
+                for f in fields { walk_pat(f, out); }
+            }
+            PatternNode::StructVariant { path, fields } => {
+                record(&path.path, out);
+                for (_, f) in fields { walk_pat(f, out); }
+            }
+            PatternNode::Tuple(fields) => {
+                for f in fields { walk_pat(f, out); }
+            }
+            PatternNode::Bind(_) | PatternNode::Wildcard | PatternNode::Int(_) => {}
+        }
+    }
+    fn walk_expr<'a>(expr: &Expr<'a>, out: &mut HashSet<&'a str>) {
+        match &expr.value {
+            ExprNode::Path(n) => record(&n.path, out),
+            ExprNode::FnRef { name, type_args } => {
+                record(&name.path, out);
+                for a in type_args { walk_generic_arg(a, out); }
+            }
+            ExprNode::Struct { name, type_args, fields } => {
+                record(&name.path, out);
+                for a in type_args { walk_generic_arg(a, out); }
+                for (_, v) in fields { walk_expr(v, out); }
+            }
+            ExprNode::Call { func, type_args, args, .. } => {
+                walk_expr(func, out);
+                for a in type_args { walk_generic_arg(a, out); }
+                for a in args { walk_expr(a, out); }
+            }
+            ExprNode::Binary { left, right, .. } => {
+                walk_expr(left, out);
+                walk_expr(right, out);
+            }
+            ExprNode::Unary { operand, .. } => walk_expr(operand, out),
+            ExprNode::Index { slice, index } => {
+                walk_expr(slice, out);
+                walk_expr(index, out);
+            }
+            ExprNode::Slice(items) | ExprNode::Tuple(items) => {
+                for item in items { walk_expr(item, out); }
+            }
+            ExprNode::Repeat { value, .. } => walk_expr(value, out),
+            ExprNode::Access { base, .. } => walk_expr(base, out),
+            _ => {}
+        }
+    }
+    fn walk_stmt<'a>(stmt: &Stmt<'a>, out: &mut HashSet<&'a str>) {
+        match &stmt.value {
+            StmtNode::Expr(e) => walk_expr(e, out),
+            StmtNode::Block(stmts) => {
+                for s in stmts { walk_stmt(s, out); }
+            }
+            StmtNode::Declare { ty, value, .. } => {
+                if let Some(t) = ty { walk_type(t, out); }
+                walk_expr(value, out);
+            }
+            StmtNode::Assign { left, value } => {
+                walk_expr(left, out);
+                walk_expr(value, out);
+            }
+            StmtNode::If { condition, then_branch, else_branch, .. } => {
+                walk_expr(condition, out);
+                walk_stmt(then_branch, out);
+                if let Some(b) = else_branch { walk_stmt(b, out); }
+            }
+            StmtNode::While { condition, body } => {
+                walk_expr(condition, out);
+                walk_stmt(body, out);
+            }
+            StmtNode::Match { scrutinee, arms } => {
+                walk_expr(scrutinee, out);
+                for (pat, body) in arms {
+                    walk_pat(pat, out);
+                    walk_stmt(body, out);
+                }
+            }
+            StmtNode::Return(Some(e)) => walk_expr(e, out),
+            StmtNode::Return(None) | StmtNode::Break | StmtNode::Continue => {}
+        }
+    }
+
+    for item in items {
+        match &item.value {
+            TopLevelNode::Function { generics, where_bounds, params, return_type, body, .. } => {
+                walk_generics(generics, out);
+                walk_generics(where_bounds, out);
+                for (_, ty) in params { walk_type(ty, out); }
+                walk_type(return_type, out);
+                for s in body { walk_stmt(s, out); }
+            }
+            TopLevelNode::Extern { generics, params, return_type, .. } => {
+                walk_generics(generics, out);
+                for (_, ty) in params { walk_type(ty, out); }
+                walk_type(return_type, out);
+            }
+            TopLevelNode::Struct { generics, fields, .. } => {
+                walk_generics(generics, out);
+                for (_, ty) in fields { walk_type(ty, out); }
+            }
+            TopLevelNode::Enum { generics, variants, .. } => {
+                walk_generics(generics, out);
+                for (_, _, fields) in variants {
+                    for (_, ty) in fields { walk_type(ty, out); }
+                }
+            }
+            TopLevelNode::Global { ty, value, .. } => {
+                walk_type(ty, out);
+                walk_expr(value, out);
+            }
+            TopLevelNode::Alias { generics, ty, .. } => {
+                walk_generics(generics, out);
+                walk_type(ty, out);
+            }
+            TopLevelNode::Trait { assoc_types, methods, .. } => {
+                for a in assoc_types {
+                    for b in &a.bounds { record(&b.path, out); }
+                }
+                for m in methods {
+                    walk_generics(&m.generics, out);
+                    for (_, ty) in &m.params { walk_type(ty, out); }
+                    walk_type(&m.return_type, out);
+                    if let Some(body) = &m.body {
+                        for s in body { walk_stmt(s, out); }
+                    }
+                }
+            }
+            TopLevelNode::Extend { .. } => {}
+        }
+    }
+    for imp in impls {
+        walk_generics(&imp.generics, out);
+        walk_generics(&imp.where_bounds, out);
+        walk_type(&imp.target, out);
+        if let Some((head, _)) = imp.trait_.split_once("::") {
+            out.insert(head);
+        }
+        for (_, ty) in &imp.assoc_bindings { walk_type(ty, out); }
+    }
+}
+
 fn enqueue_dep<'a>(name: &str, meta: &HavenMeta, arena: &'a Bump,
                    worklist: &mut VecDeque<Pending<'a>>,
                    seen: &HashMap<String, usize>,
@@ -3248,6 +3441,23 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                 continue;
             }
         };
+
+        // Extern prelude: enqueue any visible direct dependency referenced via
+        // a qualified path (`dep::...`, e.g. `std::env::args()` or `mylib::f()`)
+        // even when no explicit `import dep` was written.
+        let mut path_heads: HashSet<&'a str> = HashSet::new();
+        collect_path_heads(&items, &impls, &mut path_heads);
+        for name in path_heads {
+            if name == SELF_SEG || !deps.contains_key(name) { continue; }
+            let visible = prelude_provider == Some(name)
+                || match &p.dep {
+                    Some(dc) => deps[&dc.package].direct_deps.iter().any(|n| n == name),
+                    None => direct_deps.contains(name),
+                };
+            if visible {
+                enqueue_dep(name, &deps[name], arena, &mut worklist, &seen, &mut dep_enqueued);
+            }
+        }
 
         // resolve + enqueue each import. errors point at the import statement in
         // this module. Resolution order is deliberate: a named external dependency
@@ -3708,6 +3918,33 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                     prelude_quals.insert(name);
                 }
             }
+
+        // 1b. extern prelude: every visible direct dependency (and the active
+        //     prelude package, e.g. `std`) whose root was loaded is available
+        //     as a root qualifier (`std::env::args()`, `mylib::foo()`) without
+        //     an explicit `import <dep>`. Recorded in `prelude_quals` so an
+        //     explicit import of the same name replaces it cleanly.
+        for (dep_name, meta) in deps {
+            if dep_name == SELF_SEG || dep_name == &m.package_name { continue; }
+            let visible = prelude_provider == Some(dep_name.as_str())
+                || match m.origin {
+                    Origin::Own => direct_deps.contains(dep_name.as_str()),
+                    Origin::Dep => deps.get(&m.package_name)
+                        .is_some_and(|owner| owner.direct_deps.iter().any(|n| n == dep_name)),
+                    Origin::Std => false,
+                };
+            if !visible { continue; }
+            let Some(root) = meta.modules.iter().find(|dm| dm.is_root) else { continue };
+            let Some(&target_id) = seen.get(&dep_key(dep_name, &root.key)) else { continue };
+            let qualifier: &'a str = arena.alloc_str(dep_name);
+            if scopes.quals.contains_key(qualifier) { continue; }
+            let qual = scopes.quals.entry(qualifier).or_default();
+            qual.fill_from(&symtabs[target_id]);
+            for (&child_name, scope) in &exported_quals[target_id] {
+                qual.children.entry(child_name).or_default().merge(scope);
+            }
+            prelude_quals.insert(qualifier);
+        }
 
         // 2. explicit imports
         let mut from_import_calls: HashSet<&str> = HashSet::new();
