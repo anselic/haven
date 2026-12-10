@@ -1,13 +1,14 @@
 // A built-in type has no variants, so a type-qualified path that finds no
 // member is an outright error - unlike a `Type::sym` on a struct or enum, which
 // is left for typecheck's enum-constructor path when the member table misses.
-//@ error: no associated function 'from' on built-in type 'i32'
+//@ error: no associated function 'from' on built-in type 'bool'
 
-extend i32 {
-    fn zero() -> i32 { return 0 }
+extend bool {
+    fn no() -> bool { return false }
 }
 
 @export
 fn main() -> i32 {
-    return i32::from(1)
+    if bool::from(1) { return 1 }
+    return 0
 }

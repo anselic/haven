@@ -7,20 +7,20 @@
 //!
 //! ```hv
 //! import std/env { args }
-//! 
+//!
 //! fn main() -> i32 with Alloc, IO {
 //!     let args: Vec<str> = args()
 //!     for arg in args {
 //!         println(arg)
 //!     }
-//! 
+//!
 //!     return 0
 //! }
 //! ```
 
-@!prelude
+pub import prelude
 
-// what every module in every program using this package sees without an import.
+// re-exported at the `std` root alongside `std::prelude`.
 pub import core/clone { Clone }
 pub import fmt { Display, print, println }
 pub import string { String }
@@ -28,8 +28,8 @@ pub import vec { Vec }
 pub import core { Delete, abort, slice_len, slice_slice }
 pub import core/result { Result, Unit }
 pub import core/option { Option }
-pub import core/iter { IntoIterator, Iterator } // needed for `for` loops
-pub import core/cmp { Eq, Ord, Ordering } // what `==` and `<` dispatch through
+pub import core/iter { IntoIterator, Iterator }
+pub import core/cmp { Eq, Ord, Ordering }
 
 pub import core/option
 pub import core/clone
@@ -56,16 +56,19 @@ import fmt { display_print, display_println }
 
 // everything else std provides, reachable through `import std/<module>`, or
 // `import std` and then `std::<module>::<name>`.
-import numeric
+pub import fmt
+pub import string
+pub import vec
+pub import numeric
 
-import alloc
-import atomic
-import env
-import fs
-import parse
-import bool
-import str
-import process
-import rand
-import ring
-import spsc
+pub import alloc
+pub import atomic
+pub import env
+pub import fs
+pub import parse
+pub import bool
+pub import str
+pub import process
+pub import rand
+pub import ring
+pub import spsc

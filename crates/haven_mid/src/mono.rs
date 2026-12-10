@@ -392,10 +392,32 @@ pub(crate) fn concrete_method_name<'a>(
     ty: &Type<'a>,
     field: &'a str,
 ) -> Option<&'a str> {
+    method_name(members, instances, ty, field, false)
+}
+
+/// Like [`concrete_method_name`], but also resolves calls to generic methods
+/// on pre-mono ASTs (where `self.push(...)` has not yet been lowered to a
+/// mangled direct call).
+pub(crate) fn template_method_name<'a>(
+    members: &MemberTable<'a>,
+    instances: &Instances<'a>,
+    ty: &Type<'a>,
+    field: &'a str,
+) -> Option<&'a str> {
+    method_name(members, instances, ty, field, true)
+}
+
+fn method_name<'a>(
+    members: &MemberTable<'a>,
+    instances: &Instances<'a>,
+    ty: &Type<'a>,
+    field: &'a str,
+    allow_generic: bool,
+) -> Option<&'a str> {
     let (m, _, _) = member_of(members, instances, ty, field)?;
-    // an associated fn has no receiver to dispatch on, and a template's name is
-    // a base that has no clean-status of its own; neither is a concrete edge.
-    if m.receiver == Receiver::Associated || !m.generics.is_empty() {
+    // an associated fn has no receiver to dispatch on; post-mono a generic
+    // template's name is a base that has no clean-status of its own.
+    if m.receiver == Receiver::Associated || (!allow_generic && !m.generics.is_empty()) {
         return None;
     }
     Some(m.name)

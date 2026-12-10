@@ -1,7 +1,8 @@
 use haven_common::ast::*;
-use haven_common::defs::{Defs, Instances, MemberTable};
+use haven_common::defs::{DefId, Defs, Instances, MemberTable};
 use crate::intrinsics::Intrinsic;
-use crate::mono::concrete_method_name;
+use crate::mono::{concrete_method_name, template_method_name};
+use crate::typecheck::{Context as TypecheckContext, TraitDef};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod summary;
@@ -84,21 +85,31 @@ impl IndirectBound {
     }
 }
 
-/// A call-graph edge target: either a concrete symbol (function or extern)
-/// or an indirect call through a function pointer carrying its effect bound.
+/// A call-graph edge target: a concrete/template symbol (function or extern),
+/// an indirect call through a function pointer carrying its effect bound, or
+/// (pre-mono) a trait method called through a bounded type parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum CallTarget<'a> {
     Named(&'a str),
     Indirect(IndirectBound),
+    TraitMethod {
+        trait_def: DefId,
+        method: &'a str,
+        bound: IndirectBound,
+    },
 }
 
-/// Everything needed to resolve a `recv.m()` to the function it calls.
+/// Everything needed to resolve a `recv.m()` or `T::m()` to the target it calls.
 struct Resolve<'p, 'a> {
     node_types: &'p HashMap<usize, Type<'a>>,
     members: &'p MemberTable<'a>,
-    /// This pass runs after mono, but the member table is keyed on templates.
-    /// Without this, a monomorphized receiver would not find its impl.
+    /// Post-mono, the member table is keyed on templates. Without this, a
+    /// monomorphized receiver would not find its impl.
     instances: &'p Instances<'a>,
+    /// Present pre-mono so calls through bounded type params (`x.m()`,
+    /// `T::assoc()`) resolve against the trait method's effect contract, and
+    /// generic method calls resolve to their template symbols.
+    traits: Option<&'p HashMap<DefId, TraitDef<'a>>>,
 }
 
 /// What the callee position of a `Call` resolves to for the call graph.
@@ -106,6 +117,35 @@ enum Callee<'a> {
     /// An intrinsic or enum constructor: not a call edge at all.
     None,
     Target(CallTarget<'a>),
+}
+
+fn generic_bounds<'a>(generics: &[GenericParam<'a>]) -> HashMap<&'a str, Vec<DefId>> {
+    let mut out = HashMap::new();
+    for g in generics {
+        if let GenericParam::Type { name, bounds } = g {
+            out.insert(*name, bounds.iter().map(|b| b.def).collect());
+        }
+    }
+    out
+}
+
+fn trait_method_target<'a>(
+    traits: &HashMap<DefId, TraitDef<'a>>,
+    trait_ids: &[DefId],
+    method: &'a str,
+) -> Option<CallTarget<'a>> {
+    for &trait_def in trait_ids {
+        if let Some(def) = traits.get(&trait_def)
+            && let Some(sig) = def.methods.get(method)
+        {
+            return Some(CallTarget::TraitMethod {
+                trait_def,
+                method,
+                bound: IndirectBound::from_clause(sig.effect_clause.as_ref()),
+            });
+        }
+    }
+    None
 }
 
 fn indirect_callee<'a>(func: &Expr<'a>, r: &Resolve<'_, 'a>) -> Callee<'a> {
@@ -118,10 +158,14 @@ fn indirect_callee<'a>(func: &Expr<'a>, r: &Resolve<'_, 'a>) -> Callee<'a> {
 
 /// A bare name is not always a direct call: a local can shadow the
 /// function, which makes the callee a value.
-/// Method calls go through the member table so they land on a concrete
-/// function. Without that we would emit a dynamic edge and lose the
-/// call graph.
-fn classify_callee<'a>(func: &Expr<'a>, locals: &[&'a str], r: &Resolve<'_, 'a>) -> Callee<'a> {
+/// Method calls go through the member table (or trait bounds pre-mono) so they
+/// land on a real edge instead of an opaque indirect call.
+fn classify_callee<'a>(
+    func: &Expr<'a>,
+    locals: &[&'a str],
+    bounds: &HashMap<&'a str, Vec<DefId>>,
+    r: &Resolve<'_, 'a>,
+) -> Callee<'a> {
     match &func.value {
         ExprNode::Var(name) if !locals.contains(name) => {
             if Intrinsic::lookup(name).is_some() {
@@ -130,14 +174,49 @@ fn classify_callee<'a>(func: &Expr<'a>, locals: &[&'a str], r: &Resolve<'_, 'a>)
                 Callee::Target(CallTarget::Named(name))
             }
         }
-        ExprNode::Path(_) => Callee::None,
-        ExprNode::Access { base, field } => {
-            match r.node_types.get(&base.id)
-                .and_then(|ty| concrete_method_name(r.members, r.instances, ty, field))
+        ExprNode::Path(cname) => {
+            if let Some(traits) = r.traits
+                && cname.path.segments.len() == 2
+                && let Some(trait_ids) = bounds.get(cname.path.segments[0])
+                && let Some(target) = trait_method_target(traits, trait_ids, cname.path.segments[1])
             {
-                Some(callee) => Callee::Target(CallTarget::Named(callee)),
-                None => indirect_callee(func, r),
+                Callee::Target(target)
+            } else {
+                Callee::None
             }
+        }
+        ExprNode::Access { base, field } => {
+            if let Some(ty) = r.node_types.get(&base.id) {
+                if let Some(traits) = r.traits {
+                    let subject = match ty {
+                        Type::Pointer(inner) => inner.as_ref(),
+                        other => other,
+                    };
+                    let bounded = match subject {
+                        Type::Param(param) => bounds.get(param)
+                            .and_then(|ids| trait_method_target(traits, ids, field)),
+                        Type::Projection { trait_: Some(owner), assoc, .. } => traits.get(owner)
+                            .and_then(|def| def.assoc_type(assoc))
+                            .and_then(|decl| {
+                                let ids: Vec<DefId> = decl.bounds.iter().map(|b| b.def).collect();
+                                trait_method_target(traits, &ids, field)
+                            }),
+                        _ => None,
+                    };
+                    if let Some(target) = bounded {
+                        return Callee::Target(target);
+                    }
+                }
+                let resolved = if r.traits.is_some() {
+                    template_method_name(r.members, r.instances, ty, field)
+                } else {
+                    concrete_method_name(r.members, r.instances, ty, field)
+                };
+                if let Some(callee) = resolved {
+                    return Callee::Target(CallTarget::Named(callee));
+                }
+            }
+            indirect_callee(func, r)
         }
         _ => indirect_callee(func, r),
     }
@@ -161,19 +240,20 @@ fn bind_pattern<'a>(pattern: &Pattern<'a>, locals: &mut Vec<&'a str>) {
 fn dirty_calls_expr<'a>(
     conforming: &impl Fn(CallTarget<'a>) -> bool,
     locals: &[&'a str],
+    bounds: &HashMap<&'a str, Vec<DefId>>,
     r: &Resolve<'_, 'a>,
     e: &Expr<'a>,
 ) -> Vec<(CallTarget<'a>, Span)> {
     match &e.value {
         ExprNode::Call { func, args, .. } => {
             let mut dirty: Vec<(CallTarget<'a>, Span)> = args.iter()
-                .flat_map(|a| dirty_calls_expr(conforming, locals, r, a))
+                .flat_map(|a| dirty_calls_expr(conforming, locals, bounds, r, a))
                 .collect();
             // The callee expression is evaluated too. This includes a method
             // receiver, as well as calls nested in a computed function value.
-            dirty.extend(dirty_calls_expr(conforming, locals, r, func));
+            dirty.extend(dirty_calls_expr(conforming, locals, bounds, r, func));
 
-            if let Callee::Target(target) = classify_callee(func, locals, r)
+            if let Callee::Target(target) = classify_callee(func, locals, bounds, r)
                 && !conforming(target)
             {
                 dirty.push((target, func.span));
@@ -181,22 +261,22 @@ fn dirty_calls_expr<'a>(
             dirty
         }
         ExprNode::Binary { left, right, .. } => {
-            let mut dirty = dirty_calls_expr(conforming, locals, r, left);
-            dirty.extend(dirty_calls_expr(conforming, locals, r, right));
+            let mut dirty = dirty_calls_expr(conforming, locals, bounds, r, left);
+            dirty.extend(dirty_calls_expr(conforming, locals, bounds, r, right));
             dirty
         }
-        ExprNode::Unary { operand, .. } => dirty_calls_expr(conforming, locals, r, operand),
+        ExprNode::Unary { operand, .. } => dirty_calls_expr(conforming, locals, bounds, r, operand),
         ExprNode::Index { slice, index } => {
-            let mut dirty = dirty_calls_expr(conforming, locals, r, slice);
-            dirty.extend(dirty_calls_expr(conforming, locals, r, index));
+            let mut dirty = dirty_calls_expr(conforming, locals, bounds, r, slice);
+            dirty.extend(dirty_calls_expr(conforming, locals, bounds, r, index));
             dirty
         }
         ExprNode::Slice(items) | ExprNode::Tuple(items) => items.iter()
-            .flat_map(|item| dirty_calls_expr(conforming, locals, r, item)).collect(),
-        ExprNode::Repeat { value, .. } => dirty_calls_expr(conforming, locals, r, value),
+            .flat_map(|item| dirty_calls_expr(conforming, locals, bounds, r, item)).collect(),
+        ExprNode::Repeat { value, .. } => dirty_calls_expr(conforming, locals, bounds, r, value),
         ExprNode::Struct { fields, .. } => fields.iter()
-            .flat_map(|(_, value)| dirty_calls_expr(conforming, locals, r, value)).collect(),
-        ExprNode::Access { base, .. } => dirty_calls_expr(conforming, locals, r, base),
+            .flat_map(|(_, value)| dirty_calls_expr(conforming, locals, bounds, r, value)).collect(),
+        ExprNode::Access { base, .. } => dirty_calls_expr(conforming, locals, bounds, r, base),
         // no other expression kind contains a call
         _ => vec![],
     }
@@ -205,140 +285,153 @@ fn dirty_calls_expr<'a>(
 fn dirty_calls_stmt<'a>(
     conforming: &impl Fn(CallTarget<'a>) -> bool,
     locals: &mut Vec<&'a str>,
+    bounds: &HashMap<&'a str, Vec<DefId>>,
     r: &Resolve<'_, 'a>,
     s: &Stmt<'a>,
 ) -> Vec<(CallTarget<'a>, Span)> {
     match &s.value {
-        StmtNode::Expr(e) => dirty_calls_expr(conforming, locals, r, e),
+        StmtNode::Expr(e) => dirty_calls_expr(conforming, locals, bounds, r, e),
         StmtNode::Block(block) => {
             let mark = locals.len();
             let mut dirty = Vec::new();
-            for s in block { dirty.extend(dirty_calls_stmt(conforming, locals, r, s)); }
+            for s in block { dirty.extend(dirty_calls_stmt(conforming, locals, bounds, r, s)); }
             locals.truncate(mark);
             dirty
         }
 
         StmtNode::Declare { name, value, .. } => {
-            let dirty = dirty_calls_expr(conforming, locals, r, value); // before binding
+            let dirty = dirty_calls_expr(conforming, locals, bounds, r, value); // before binding
             locals.push(name);
             dirty
         }
         StmtNode::Assign { left, value } => {
-            let mut dirty = dirty_calls_expr(conforming, locals, r, left);
-            dirty.extend(dirty_calls_expr(conforming, locals, r, value));
+            let mut dirty = dirty_calls_expr(conforming, locals, bounds, r, left);
+            dirty.extend(dirty_calls_expr(conforming, locals, bounds, r, value));
             dirty
         }
 
         StmtNode::If { condition, then_branch, else_branch, .. } => {
-            let mut dirty = dirty_calls_expr(conforming, locals, r, condition);
+            let mut dirty = dirty_calls_expr(conforming, locals, bounds, r, condition);
             let mark = locals.len();
-            dirty.extend(dirty_calls_stmt(conforming, locals, r, then_branch));
+            dirty.extend(dirty_calls_stmt(conforming, locals, bounds, r, then_branch));
             locals.truncate(mark);
             if let Some(b) = else_branch {
-                dirty.extend(dirty_calls_stmt(conforming, locals, r, b));
+                dirty.extend(dirty_calls_stmt(conforming, locals, bounds, r, b));
                 locals.truncate(mark);
             }
             dirty
         }
 
         StmtNode::While { condition, body } => {
-            let mut dirty = dirty_calls_expr(conforming, locals, r, condition);
+            let mut dirty = dirty_calls_expr(conforming, locals, bounds, r, condition);
             let mark = locals.len();
-            dirty.extend(dirty_calls_stmt(conforming, locals, r, body));
+            dirty.extend(dirty_calls_stmt(conforming, locals, bounds, r, body));
             locals.truncate(mark);
             dirty
         }
 
         StmtNode::Match { scrutinee, arms } => {
-            let mut dirty = dirty_calls_expr(conforming, locals, r, scrutinee);
+            let mut dirty = dirty_calls_expr(conforming, locals, bounds, r, scrutinee);
             for (pat, body) in arms {
                 let mark = locals.len();
                 bind_pattern(pat, locals);
-                dirty.extend(dirty_calls_stmt(conforming, locals, r, body));
+                dirty.extend(dirty_calls_stmt(conforming, locals, bounds, r, body));
                 locals.truncate(mark);
             }
             dirty
         }
 
         StmtNode::Break | StmtNode::Continue | StmtNode::Return(None) => vec![],
-        StmtNode::Return(Some(e)) => dirty_calls_expr(conforming, locals, r, e),
+        StmtNode::Return(Some(e)) => dirty_calls_expr(conforming, locals, bounds, r, e),
     }
 }
 
-fn collect_calls_expr<'a>(calls: &mut HashSet<CallTarget<'a>>, locals: &[&'a str], r: &Resolve<'_, 'a>, e: &Expr<'a>) {
+fn collect_calls_expr<'a>(
+    calls: &mut HashSet<CallTarget<'a>>,
+    locals: &[&'a str],
+    bounds: &HashMap<&'a str, Vec<DefId>>,
+    r: &Resolve<'_, 'a>,
+    e: &Expr<'a>,
+) {
     match &e.value {
         ExprNode::Call { func, args, .. } => {
-            if let Callee::Target(target) = classify_callee(func, locals, r) {
+            if let Callee::Target(target) = classify_callee(func, locals, bounds, r) {
                 calls.insert(target);
             }
-            collect_calls_expr(calls, locals, r, func);
+            collect_calls_expr(calls, locals, bounds, r, func);
             for arg in args {
-                collect_calls_expr(calls, locals, r, arg);
+                collect_calls_expr(calls, locals, bounds, r, arg);
             }
         }
         ExprNode::Binary { left, right, .. } => {
-            collect_calls_expr(calls, locals, r, left);
-            collect_calls_expr(calls, locals, r, right);
+            collect_calls_expr(calls, locals, bounds, r, left);
+            collect_calls_expr(calls, locals, bounds, r, right);
         }
-        ExprNode::Unary { operand, .. } => collect_calls_expr(calls, locals, r, operand),
+        ExprNode::Unary { operand, .. } => collect_calls_expr(calls, locals, bounds, r, operand),
         ExprNode::Index { slice, index } => {
-            collect_calls_expr(calls, locals, r, slice);
-            collect_calls_expr(calls, locals, r, index);
+            collect_calls_expr(calls, locals, bounds, r, slice);
+            collect_calls_expr(calls, locals, bounds, r, index);
         }
         ExprNode::Slice(items) | ExprNode::Tuple(items) => {
-            for item in items { collect_calls_expr(calls, locals, r, item); }
+            for item in items { collect_calls_expr(calls, locals, bounds, r, item); }
         }
-        ExprNode::Repeat { value, .. } => collect_calls_expr(calls, locals, r, value),
+        ExprNode::Repeat { value, .. } => collect_calls_expr(calls, locals, bounds, r, value),
         ExprNode::Struct { fields, .. } => {
-            for (_, value) in fields { collect_calls_expr(calls, locals, r, value); }
+            for (_, value) in fields { collect_calls_expr(calls, locals, bounds, r, value); }
         }
-        ExprNode::Access { base, .. } => collect_calls_expr(calls, locals, r, base),
+        ExprNode::Access { base, .. } => collect_calls_expr(calls, locals, bounds, r, base),
         _ => {}
     }
 }
 
-fn collect_calls_stmt<'a>(calls: &mut HashSet<CallTarget<'a>>, locals: &mut Vec<&'a str>, r: &Resolve<'_, 'a>, s: &Stmt<'a>) {
+fn collect_calls_stmt<'a>(
+    calls: &mut HashSet<CallTarget<'a>>,
+    locals: &mut Vec<&'a str>,
+    bounds: &HashMap<&'a str, Vec<DefId>>,
+    r: &Resolve<'_, 'a>,
+    s: &Stmt<'a>,
+) {
     match &s.value {
-        StmtNode::Expr(e) => collect_calls_expr(calls, locals, r, e),
+        StmtNode::Expr(e) => collect_calls_expr(calls, locals, bounds, r, e),
         StmtNode::Block(stmts) => {
             let mark = locals.len();
-            for s in stmts { collect_calls_stmt(calls, locals, r, s); }
+            for s in stmts { collect_calls_stmt(calls, locals, bounds, r, s); }
             locals.truncate(mark);
         }
         StmtNode::Declare { name, value, .. } => {
-            collect_calls_expr(calls, locals, r, value); // before binding
+            collect_calls_expr(calls, locals, bounds, r, value); // before binding
             locals.push(name);
         }
         StmtNode::Assign { left, value } => {
-            collect_calls_expr(calls, locals, r, left);
-            collect_calls_expr(calls, locals, r, value);
+            collect_calls_expr(calls, locals, bounds, r, left);
+            collect_calls_expr(calls, locals, bounds, r, value);
         }
         StmtNode::If { condition, then_branch, else_branch, .. } => {
-            collect_calls_expr(calls, locals, r, condition);
+            collect_calls_expr(calls, locals, bounds, r, condition);
             let mark = locals.len();
-            collect_calls_stmt(calls, locals, r, then_branch);
+            collect_calls_stmt(calls, locals, bounds, r, then_branch);
             locals.truncate(mark);
             if let Some(b) = else_branch {
-                collect_calls_stmt(calls, locals, r, b);
+                collect_calls_stmt(calls, locals, bounds, r, b);
                 locals.truncate(mark);
             }
         }
         StmtNode::While { condition, body } => {
-            collect_calls_expr(calls, locals, r, condition);
+            collect_calls_expr(calls, locals, bounds, r, condition);
             let mark = locals.len();
-            collect_calls_stmt(calls, locals, r, body);
+            collect_calls_stmt(calls, locals, bounds, r, body);
             locals.truncate(mark);
         }
         StmtNode::Match { scrutinee, arms } => {
-            collect_calls_expr(calls, locals, r, scrutinee);
+            collect_calls_expr(calls, locals, bounds, r, scrutinee);
             for (pat, body) in arms {
                 let mark = locals.len();
                 bind_pattern(pat, locals);
-                collect_calls_stmt(calls, locals, r, body);
+                collect_calls_stmt(calls, locals, bounds, r, body);
                 locals.truncate(mark);
             }
         }
-        StmtNode::Return(Some(e)) => collect_calls_expr(calls, locals, r, e),
+        StmtNode::Return(Some(e)) => collect_calls_expr(calls, locals, bounds, r, e),
         StmtNode::Return(None) | StmtNode::Break | StmtNode::Continue => {}
     }
 }
@@ -353,15 +446,16 @@ fn call_graph<'a>(program: &[TopLevel<'a>], r: &Resolve<'_, 'a>) -> CallGraph<'a
     let mut calls: CallGraph<'a> = HashMap::new();
     for node in program {
         match &node.value {
-            TopLevelNode::Function { name, params, body, .. } => {
+            TopLevelNode::Function { name, generics, params, body, .. } => {
                 let mut callees = HashSet::new();
                 let mut locals: Vec<&'a str> = params.iter().map(|(p, _)| *p).collect();
-                for s in body { collect_calls_stmt(&mut callees, &mut locals, r, s); }
+                let bounds = generic_bounds(generics);
+                for s in body { collect_calls_stmt(&mut callees, &mut locals, &bounds, r, s); }
                 calls.insert(name, callees);
             }
             TopLevelNode::Extern { .. } | TopLevelNode::Struct { .. }
-            | TopLevelNode::Global { .. } | TopLevelNode::Enum { .. } => {}
-            TopLevelNode::Trait { .. } => unreachable!("traits dropped in monomorphization"),
+            | TopLevelNode::Global { .. } | TopLevelNode::Enum { .. }
+            | TopLevelNode::Trait { .. } => {}
             TopLevelNode::Alias { .. } => unreachable!("aliases expanded before effect checking"),
             TopLevelNode::Extend { .. } => unreachable!("extend desugared before effect checking"),
         }
@@ -430,7 +524,7 @@ fn summary_of(summaries: &SummaryMap<'_>, name: &str) -> EffectSummary {
 fn target_summary(summaries: &SummaryMap<'_>, target: CallTarget<'_>) -> EffectSummary {
     match target {
         CallTarget::Named(name) => summary_of(summaries, name),
-        CallTarget::Indirect(bound) => bound.summary(),
+        CallTarget::Indirect(bound) | CallTarget::TraitMethod { bound, .. } => bound.summary(),
     }
 }
 
@@ -496,27 +590,69 @@ pub fn check_program<'a>(
     defs: &Defs<'a>,
     node_types: &HashMap<usize, Type<'a>>,
 ) -> Result<(), Vec<Error>> {
-    let r = Resolve { node_types, members: defs.members(), instances: defs.instances() };
-    let calls = call_graph(program, &r);
+    let r = Resolve {
+        node_types,
+        members: defs.members(),
+        instances: defs.instances(),
+        traits: None,
+    };
+    check_program_inner(program, defs, &r, false)
+}
+
+/// Check generic templates before monomorphization drops uninstantiated ones,
+/// so an invalid library generic like `pub fn bad<T>() with [] { malloc(8) }`
+/// fails even when nothing instantiates it.
+///
+/// Builds the call graph over the whole pre-mono program (so a template calling
+/// a concrete helper inherits its effects), but only reports violations on
+/// generic templates (`!generics.is_empty()`). Concrete functions are left to
+/// the post-mono [`check_program`] pass, where instantiations, destructors,
+/// and `Eq`/`Ord` calls are concrete.
+pub fn check_templates<'a>(
+    program: &[TopLevel<'a>],
+    defs: &Defs<'a>,
+    cx: &TypecheckContext<'a>,
+) -> Result<(), Vec<Error>> {
+    let r = Resolve {
+        node_types: &cx.node_types,
+        members: defs.members(),
+        instances: defs.instances(),
+        traits: Some(&cx.traits),
+    };
+    check_program_inner(program, defs, &r, true)
+}
+
+fn check_program_inner<'a>(
+    program: &[TopLevel<'a>],
+    defs: &Defs<'a>,
+    r: &Resolve<'_, 'a>,
+    only_generics: bool,
+) -> Result<(), Vec<Error>> {
+    let calls = call_graph(program, r);
     let summaries = compute_summaries(program, &calls);
 
     // the call graph is keyed by emitted symbols (`effects$render`,
     // `std.alloc$alloc$Vec2`); never show one. `show_symbol` maps each back to
     // its definition's spelling (`render`, `alloc::<Vec2>`).
     let show = |n: &'a str| defs.show_symbol(n);
+    let show_trait_method = |trait_def: DefId, method: &'a str| {
+        format!("{}::{}", defs.show(trait_def), method)
+    };
 
     // A violated bound has at least one nonconforming immediate callee: both
     // effects and unknown effects spread only through call edges.
     let mut errors: Vec<Error> = Vec::new();
     for node in program {
-        let TopLevelNode::Function { name, effect_clause, params, body, .. } = &node.value else { continue };
+        let TopLevelNode::Function { name, effect_clause, generics, params, body, .. } = &node.value else { continue };
+        if only_generics && generics.is_empty() { continue; }
         let Some(clause) = effect_clause else { continue };
         let conforming = |t: CallTarget<'a>| target_summary(&summaries, t).satisfies(&clause.value);
         if conforming(CallTarget::Named(name)) { continue; }
 
         let mut locals: Vec<&'a str> = params.iter().map(|(p, _)| *p).collect();
+        let bounds = generic_bounds(generics);
         let mut blamed: Vec<(CallTarget<'a>, Span)> = Vec::new();
-        for s in body { blamed.extend(dirty_calls_stmt(&conforming, &mut locals, &r, s)); }
+        for s in body { blamed.extend(dirty_calls_stmt(&conforming, &mut locals, &bounds, r, s)); }
         for (callee, span) in blamed {
             let contract = format!("has effect clause `{}`", clause.value);
             let blame = BlameReason::for_clause(target_summary(&summaries, callee), &clause.value)
@@ -537,6 +673,8 @@ pub fn check_program<'a>(
                     let label = match target {
                         CallTarget::Named(n) => show(n),
                         CallTarget::Indirect(bound) => bound.display(),
+                        CallTarget::TraitMethod { trait_def, method, .. } =>
+                            show_trait_method(*trait_def, method),
                     };
                     if i == 0 {
                         label
@@ -558,6 +696,8 @@ pub fn check_program<'a>(
                             bound.clause_text().unwrap(), reason),
                     CallTarget::Named(c) =>
                         format!("calls '{}', which {}", show(c), reason),
+                    CallTarget::TraitMethod { trait_def, method, .. } =>
+                        format!("calls '{}', which {}", show_trait_method(trait_def, method), reason),
                 };
                 let err = Error::new(span, format!(
                     "'{}' {} but {}", show(name), contract, reason))
@@ -575,6 +715,9 @@ pub fn check_program<'a>(
                                 effect, bound.clause_text().unwrap()),
                         CallTarget::Named(l) =>
                             format!("{} cannot be ruled out by the effect contract of '{}'", effect, show(l)),
+                        CallTarget::TraitMethod { trait_def, method, .. } =>
+                            format!("{} cannot be ruled out by the effect contract of '{}'",
+                                effect, show_trait_method(trait_def, method)),
                     });
                 }
                 errors.push(if notes.is_empty() { err } else { err.with_note(notes.join("\n")) });
@@ -590,11 +733,17 @@ pub fn check_program<'a>(
                 (CallTarget::Indirect(bound), _) =>
                     format!("calls through a `{}` function pointer, whose effect contract is open",
                         bound.clause_text().unwrap()),
+                (CallTarget::TraitMethod { trait_def, method, .. }, _) =>
+                    format!("calls '{}', which has no `with Alloc, IO` clause",
+                        show_trait_method(trait_def, method)),
                 (CallTarget::Named(c), CallTarget::Indirect(IndirectBound::Open)) =>
                     format!("calls '{}', which makes a call through a function pointer", show(c)),
                 (CallTarget::Named(c), CallTarget::Indirect(bound)) =>
                     format!("calls '{}', which calls through a `{}` function pointer",
                         show(c), bound.clause_text().unwrap()),
+                (CallTarget::Named(c), CallTarget::TraitMethod { trait_def, method, .. }) =>
+                    format!("calls '{}', which reaches '{}' (no `with Alloc, IO` clause)",
+                        show(c), show_trait_method(trait_def, method)),
                 (CallTarget::Named(c), _) if chain.len() == 1 =>
                     format!("calls '{}', which has no `with Alloc, IO` clause", show(c)),
                 (CallTarget::Named(c), CallTarget::Named(l)) =>
@@ -609,6 +758,9 @@ pub fn check_program<'a>(
                         bound.clause_text().unwrap()),
                 CallTarget::Named(l) =>
                     format!("declare the effects of '{}' with a `with Alloc, IO` clause", show(l)),
+                CallTarget::TraitMethod { trait_def, method, .. } =>
+                    format!("declare the effects of '{}' with a `with Alloc, IO` clause",
+                        show_trait_method(trait_def, method)),
             };
             let mut note = format!(
                 "`with Alloc, IO` lists every effect allowed, so every callee must have an exhaustive effect contract; an open contract does not list every possible effect; {}",

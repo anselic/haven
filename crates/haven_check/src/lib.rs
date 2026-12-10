@@ -136,6 +136,12 @@ pub fn concretize<'a>(program: &mut Program<'a>, arena: &'a Bump)
     let errors = |stage: &'static str, errs: &[ast::Error]|
         errs.iter().map(|e| Diagnostic::error(stage, e)).collect::<Vec<_>>();
 
+    // Check generic templates before monomorphization drops uninstantiated
+    // ones, so an invalid library generic like `pub fn bad<T>() with [] { malloc(8) }`
+    // fails even when nothing instantiates it.
+    effects::check_templates(ast, defs, template_cx)
+        .map_err(|errs| errors("Check error", &errs))?;
+
     // mono extends `defs` with one entry per instance it mints, which is what
     // lets the second typecheck below match a match-arm pattern (which names
     // the template) against a scrutinee whose type names the instance.
@@ -274,6 +280,55 @@ mod tests {
                           fn main() -> i32 with [] { return io() }\n");
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(diags[0].starts_with("Check error: "), "{diags:?}");
+    }
+
+    #[test]
+    fn uninstantiated_generic_effect_violation_fails() {
+        let diags = late("extern malloc(n: u64) -> *void with Alloc\n\
+                          pub fn bad<T>() with [] { malloc(8u64) }\n\
+                          fn main() -> i32 { return 0 }\n");
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(diags[0].contains("has effect clause `with []` but may allocate"), "{diags:?}");
+    }
+
+    #[test]
+    fn uninstantiated_generic_transitive_and_method_violations_fail() {
+        let diags = late("extern malloc(n: u64) -> *void with Alloc\n\
+                          fn helper<U>() { malloc(8u64) }\n\
+                          pub fn bad<T>() with [] { helper::<T>() }\n\
+                          pub struct Box<T> { x: T }\n\
+                          extend Box<T> {\n\
+                              pub fn bad_method(*self) with [] { malloc(8u64) }\n\
+                          }\n\
+                          fn main() -> i32 { return 0 }\n");
+        assert_eq!(diags.len(), 2, "{diags:?}");
+        assert!(diags.iter().all(|d| d.contains("has effect clause `with []` but may allocate")), "{diags:?}");
+    }
+
+    #[test]
+    fn uninstantiated_generic_bounded_trait_calls_respect_trait_effects() {
+        let ok = late("trait Pure { fn run(*self) with [] }\n\
+                       pub fn ok<T: Pure>(x: *T) with [] { x.run() }\n\
+                       fn main() -> i32 { return 0 }\n");
+        assert!(ok.is_empty(), "{ok:?}");
+
+        let bad_method = late("trait Allocator { fn run(*self) with Alloc }\n\
+                               pub fn bad<T: Allocator>(x: *T) with [] { x.run() }\n\
+                               fn main() -> i32 { return 0 }\n");
+        assert_eq!(bad_method.len(), 1, "{bad_method:?}");
+        assert!(bad_method[0].contains("has effect clause `with []` but may allocate"), "{bad_method:?}");
+
+        let bad_assoc = late("trait AllocAssoc { fn make() with Alloc }\n\
+                              pub fn bad<T: AllocAssoc>() with [] { T::make() }\n\
+                              fn main() -> i32 { return 0 }\n");
+        assert_eq!(bad_assoc.len(), 1, "{bad_assoc:?}");
+        assert!(bad_assoc[0].contains("has effect clause `with []` but may allocate"), "{bad_assoc:?}");
+
+        let bad_open = late("trait Open { fn run(*self) }\n\
+                             pub fn bad<T: Open>(x: *T) with [] { x.run() }\n\
+                             fn main() -> i32 { return 0 }\n");
+        assert_eq!(bad_open.len(), 1, "{bad_open:?}");
+        assert!(bad_open[0].contains("calls code with unknown effects"), "{bad_open:?}");
     }
 
     /// A type name that resolves to nothing is reported at the name, not at
