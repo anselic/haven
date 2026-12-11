@@ -14,6 +14,7 @@ use haven_mid::{opt, mil};
 use haven_back::llvm;
 
 mod args;
+mod flags;
 
 fn main() {
     let args = args::Args::parse();
@@ -158,7 +159,19 @@ fn main() {
             let mut mil = mil::lower(&mono_ast, &cx, &program.defs, &arena);
             opt::optimize_mil(&mut mil);
 
-            let llvm_ir = llvm::emit_for_target(mil, target);
+            let producer = format!("havenc {}", env!("CARGO_PKG_VERSION"));
+            let entry_file = program.defs.modules().iter()
+                .find(|m| m.is_entry)
+                .map(|m| m.file)
+                .unwrap_or(ast::FileId(0));
+            let optimized = !args.compiler_flags.split_whitespace().any(|f| f == "-O0");
+            let debug = args.debug.then_some(haven_back::debug::DebugOptions {
+                files: &files,
+                producer: &producer,
+                entry_file,
+                optimized,
+            });
+            let llvm_ir = llvm::emit_with_options(mil, llvm::EmitOptions { target, debug });
 
             let llvm_ir_output_path = args.output.with_extension("ll");
 
@@ -171,15 +184,18 @@ fn main() {
             std::fs::write(&llvm_ir_output_path, llvm_ir).unwrap_or_else(|e| fatal(format!(
                 "cannot write LLVM IR to '{}': {}", llvm_ir_output_path.display(), e)));
 
+            let ir_flags = flags::compile_ir_flags(&args);
+            let c_flags = flags::compile_c_flags(&args);
+            let link_flags = flags::link_flags(&args, target);
+
             if args.emit_optimized_ir {
                 let optimized_ir_output_path = args.output.with_extension("opt.ll");
 
                 let status = std::process::Command::new(&args.compiler)
                     .arg(&llvm_ir_output_path)
-                    // .arg(temp_runtime.path())
                     .arg("-S")
                     .arg("-emit-llvm")
-                    .args(args.compiler_flags.split_whitespace().collect::<Vec<_>>())
+                    .args(&ir_flags)
                     .arg("-o")
                     .arg(&optimized_ir_output_path)
                     .status()
@@ -197,7 +213,7 @@ fn main() {
                 let status = std::process::Command::new(&args.compiler)
                     .arg(&llvm_ir_output_path)
                     .arg("-S")
-                    .args(args.compiler_flags.split_whitespace().collect::<Vec<_>>())
+                    .args(&ir_flags)
                     .arg("-o")
                     .arg(&asm_output_path)
                     .status()
@@ -263,7 +279,7 @@ fn main() {
                     let o_temp = temp_file(".o");
                     let status = std::process::Command::new(&args.compiler)
                         .arg("-c")
-                        .arg("-O3")
+                        .args(&c_flags)
                         .arg(c_temp.path())
                         .arg("-o")
                         .arg(o_temp.path())
@@ -294,7 +310,7 @@ fn main() {
                 let o_temp = temp_file(".o");
                 let status = std::process::Command::new(&args.compiler)
                     .arg("-c")
-                    .arg("-O3")
+                    .args(&c_flags)
                     .arg(path)
                     .arg("-o")
                     .arg(o_temp.path())
@@ -348,7 +364,8 @@ fn main() {
             // line is only ever handed back to the OS
             let mut compiler_args: Vec<std::ffi::OsString> =
                 vec![llvm_ir_output_path.clone().into_os_string()];
-            compiler_args.extend(args.compiler_flags.split_whitespace().map(Into::into));
+            compiler_args.extend(ir_flags.iter().map(Into::into));
+            compiler_args.extend(link_flags.iter().map(Into::into));
             // dependency C objects, ahead of the `-l` flags they may reference
             compiler_args.extend(native_objs.iter().map(|p| p.clone().into_os_string()));
             compiler_args.extend(link_search.iter().map(|p| format!("-L{}", p).into()));
@@ -390,7 +407,7 @@ fn main() {
                 let obj_status = std::process::Command::new(&args.compiler)
                     .arg(&llvm_ir_output_path)
                     .arg("-c")
-                    .args(args.compiler_flags.split_whitespace().collect::<Vec<_>>())
+                    .args(&ir_flags)
                     .arg("-o")
                     .arg(&obj_path)
                     .status()

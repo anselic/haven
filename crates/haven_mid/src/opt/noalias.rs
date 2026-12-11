@@ -54,7 +54,7 @@ enum Origin {
 /// parameter facts, and only for parameters actually accessed by the body.
 fn infer_pointer_params(function: &mut Function<'_>) {
     let instructions: Vec<_> = function.blocks.iter()
-        .flat_map(|block| &block.instructions).collect();
+        .flat_map(|block| block.instructions.iter().map(|s| &s.inst)).collect();
     if instructions.iter().any(|inst| matches!(inst, Inst::Call { .. })) {
         return;
     }

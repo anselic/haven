@@ -21,6 +21,24 @@ impl From<MessageFormat> for diag::Format {
     }
 }
 
+/// Link-time optimization mode across Haven IR and C runtime/glue objects.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum LtoMode {
+    Off,
+    Thin,
+    Full,
+}
+
+impl LtoMode {
+    pub fn as_flag(self) -> Option<&'static str> {
+        match self {
+            LtoMode::Off => None,
+            LtoMode::Thin => Some("-flto=thin"),
+            LtoMode::Full => Some("-flto=full"),
+        }
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(version)]
 pub struct Args {
@@ -42,8 +60,7 @@ pub struct Args {
     ///
     /// `allow_hyphen_values`, because every realistic value opens with `-O` and
     /// would otherwise be read as another option unless spelled `-F=<flags>`.
-    #[arg(short='F', long, value_name = "FLAGS", allow_hyphen_values = true,
-          default_value = "-O3 -Wno-override-module")]
+    #[arg(short='F', long, value_name = "FLAGS", allow_hyphen_values = true, default_value="")]
     pub compiler_flags: String,
 
     /// Compile as a shared dynamic library (.so / .dll / .dylib)
@@ -58,6 +75,24 @@ pub struct Args {
     #[arg(long, conflicts_with = "shared", conflicts_with = "static_lib",
           conflicts_with = "emit_asm")]
     pub lib: bool,
+
+    /// Emit DWARF (Linux/macOS/Windows-GNU) or CodeView + PDB (Windows-MSVC)
+    /// debug information (compile unit, subprograms, and line/column tables)
+    /// for profilers and native debuggers.
+    #[arg(short = 'g', long)]
+    pub debug: bool,
+
+    /// Enable link-time optimization (`thin` or `full`) across Haven IR and C
+    /// runtime/glue objects. Bare `--lto` selects `thin`. Ignored for
+    /// `--static-lib`, `--lib`, `--emit-asm`, and `--emit-optimized-ir`.
+    #[arg(
+        long,
+        value_enum,
+        num_args = 0..=1,
+        default_missing_value = "thin",
+        default_value_t = LtoMode::Off,
+    )]
+    pub lto: LtoMode,
 
     /// Keep the generated LLVM IR file instead of cleaning it up after compilation
     #[arg(long)]

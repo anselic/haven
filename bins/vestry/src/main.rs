@@ -80,6 +80,24 @@ enum MessageFormat {
     Json,
 }
 
+/// Mirrors `havenc`'s `--lto`, shared by `build` and `run`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum LtoMode {
+    Off,
+    Thin,
+    Full,
+}
+
+impl LtoMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            LtoMode::Off => "off",
+            LtoMode::Thin => "thin",
+            LtoMode::Full => "full",
+        }
+    }
+}
+
 /// Mirrors `havenc`'s `-F`/`--compiler-flags`, shared by `build` and `run`.
 #[derive(Args, Clone, Debug)]
 struct CompilerFlags {
@@ -97,6 +115,21 @@ struct CompilerFlags {
     /// escaping here.
     #[arg(short = 'F', long, value_name = "FLAGS", allow_hyphen_values = true)]
     compiler_flags: Option<String>,
+
+    /// Emit DWARF / CodeView debug information, forwarded to `havenc -g`.
+    #[arg(short = 'g', long)]
+    debug: bool,
+
+    /// Enable link-time optimization (`thin` or `full`), forwarded to
+    /// `havenc --lto`. Bare `--lto` selects `thin`.
+    #[arg(
+        long,
+        value_enum,
+        num_args = 0..=1,
+        default_missing_value = "thin",
+        default_value_t = LtoMode::Off,
+    )]
+    lto: LtoMode,
 
     /// Keep the generated LLVM IR (`.ll`) beside the artifact in
     /// `.vestry/target/`, forwarded to `havenc --emit-ir`.
@@ -119,6 +152,10 @@ struct BuildOpts<'a> {
     /// `havenc --compiler-flags`, when the user overrode it. `None` leaves
     /// `havenc`'s own default in force, so the default lives in one place.
     compiler_flags: Option<&'a str>,
+    /// Forwarded to `havenc -g`: emit DWARF / CodeView debug info.
+    debug: bool,
+    /// Forwarded to `havenc --lto=<mode>`: link-time optimization mode.
+    lto: LtoMode,
     /// Forwarded to `havenc --emit-ir`: keep the generated `.ll`.
     emit_ir: bool,
     /// Forwarded to `havenc --emit-optimized-ir`: emit the `.opt.ll`.
@@ -138,6 +175,8 @@ impl<'a> BuildOpts<'a> {
         BuildOpts {
             fmt,
             compiler_flags: flags.compiler_flags.as_deref(),
+            debug: flags.debug,
+            lto: flags.lto,
             emit_ir: flags.emit_ir,
             emit_optimized_ir: flags.emit_optimized_ir,
         }
@@ -400,6 +439,12 @@ fn compile_project(
     // IR-emitting flags ride along the same walk as the compiler flags: the one
     // package that reaches LLVM drops its `.ll`/`.opt.ll` beside the artifact in
     // `.vestry/target/`. A `lib` dependency stops before codegen and ignores them.
+    if opts.debug {
+        cmd.arg("-g");
+    }
+    if opts.lto != LtoMode::Off {
+        cmd.arg(format!("--lto={}", opts.lto.as_str()));
+    }
     if opts.emit_ir {
         cmd.arg("--emit-ir");
     }

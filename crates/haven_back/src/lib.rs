@@ -3,4 +3,5 @@
 //! aggregates too); re-exported here so `crate::layout` keeps resolving.
 pub use haven_common::layout;
 pub mod abi;
+pub mod debug;
 pub mod llvm;

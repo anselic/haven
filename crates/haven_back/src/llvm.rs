@@ -3,6 +3,7 @@ use haven_common::ast::*;
 use haven_common::target::TargetSpec;
 use haven_mid::mil::*;
 use crate::abi::{self, Abi, Reg, UnionTable};
+use crate::debug::{ActiveSubprogram, DebugEmitter, DebugOptions};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -170,7 +171,7 @@ impl FastMathFlags {
     }
 }
 
-struct EmitCtx<'a> {
+struct EmitCtx<'a, 'f, 's> {
     buf: String,
     target: TargetSpec,
     current_fast_math_flags: FastMathFlags,
@@ -206,9 +207,16 @@ struct EmitCtx<'a> {
     /// into, its coerced register pieces, and the struct's exact byte size - so
     /// `ret void` becomes a load-and-return of the coerced value.
     sret_direct: Option<(Register, Vec<Reg>, usize)>,
+    /// Debug-info metadata builder, present only when `-g` is enabled.
+    debug: Option<DebugEmitter<'f, 's>>,
+    /// Active `!DISubprogram` while emitting a function body.
+    current_subprogram: Option<ActiveSubprogram>,
+    /// Active `!DILocation` metadata id appended to emitted instructions.
+    /// `None` outside function bodies or when debug info is disabled.
+    current_dbg_loc: Option<usize>,
 }
 
-impl<'a> EmitCtx<'a> {
+impl<'a, 'f, 's> EmitCtx<'a, 'f, 's> {
     fn emit(&mut self, str: String) {
         self.buf.push_str(&str);
     }
@@ -223,7 +231,10 @@ impl<'a> EmitCtx<'a> {
     /// Reserve a scratch `alloca` in the current function's entry block.
     fn add_entry_alloca(&mut self, ty_str: &str, align: Option<usize>) -> String {
         let slot = self.abi_tmp();
-        self.entry_allocas.push(format!("    {slot} = alloca {ty_str}{}", align_suffix(align)));
+        let dbg = self.current_subprogram
+            .map(|sp| format!(", !dbg !{}", sp.synthetic_loc))
+            .unwrap_or_default();
+        self.entry_allocas.push(format!("    {slot} = alloca {ty_str}{}{dbg}", align_suffix(align)));
         slot
     }
 
@@ -306,15 +317,25 @@ fn coerced_aggregate_ty(regs: &[Reg]) -> String {
 macro_rules! emitln {
     ($cx:expr, $($arg:tt)*) => {{
         $cx.emit(format!($($arg)*));
+        if let Some(loc) = $cx.current_dbg_loc {
+            $cx.emit(format!(", !dbg !{loc}"));
+        }
         $cx.emit("\n".to_string())
     }};
 }
 
-fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
+macro_rules! emit_raw_ln {
+    ($cx:expr, $($arg:tt)*) => {{
+        $cx.emit(format!($($arg)*));
+        $cx.emit("\n".to_string())
+    }};
+}
+
+fn emit_inst<'a>(cx: &mut EmitCtx<'a, '_, '_>, inst: Inst<'a>) {
     use Inst::*;
 
     match inst {
-        Comment(s) => emitln!(cx, "    ; {}", s),
+        Comment(s) => emit_raw_ln!(cx, "    ; {}", s),
         // Negation. Floats (scalar or SIMD lanes) use `fneg`; integers, signed or
         // unsigned, use `0 - x` (a vector zero is `zeroinitializer`). Signedness
         // is irrelevant: two's-complement negation is the same bit pattern.
@@ -803,7 +824,7 @@ fn is_float_valued(ty: &Type<'_>) -> bool {
     }
 }
 
-fn emit_terminator<'a>(cx: &mut EmitCtx<'a>, term: Terminator<'a>) {
+fn emit_terminator<'a>(cx: &mut EmitCtx<'a, '_, '_>, term: Terminator<'a>) {
     use Terminator::*;
 
     match term {
@@ -844,14 +865,23 @@ fn emit_terminator<'a>(cx: &mut EmitCtx<'a>, term: Terminator<'a>) {
     }
 }
 
-fn emit_block<'a>(cx: &mut EmitCtx<'a>, block: BasicBlock<'a>) {
-    emitln!(cx, "  {}:", block.id);
-    block.instructions.into_iter().for_each(|inst| emit_inst(cx, inst));
+fn emit_block<'a>(cx: &mut EmitCtx<'a, '_, '_>, block: BasicBlock<'a>) {
+    emit_raw_ln!(cx, "  {}:", block.id);
+    for spanned in block.instructions {
+        if let (Some(dbg), Some(sp)) = (cx.debug.as_mut(), cx.current_subprogram) {
+            cx.current_dbg_loc = Some(dbg.location(sp, spanned.span));
+        }
+        emit_inst(cx, spanned.inst);
+    }
     if let Some(terminator) = block.terminator {
+        if let (Some(dbg), Some(sp)) = (cx.debug.as_mut(), cx.current_subprogram) {
+            cx.current_dbg_loc = Some(dbg.location(sp, block.terminator_span));
+        }
         emit_terminator(cx, terminator);
     } else {
         panic!("block {} has no terminator", block.id);
     }
+    cx.current_dbg_loc = None;
 }
 
 /// The bit width of an index type that is unsigned *and* narrower than a
@@ -900,7 +930,7 @@ fn ext_prefix(ext: Option<&'static str>) -> &'static str {
 /// `struct_size` (e.g. AAPCS64 `i64` / `[2 x i64]` on smaller composites), we
 /// copy only the in-bounds bytes into a scratch entry-block `alloca` first.
 fn emit_struct_to_regs<'a>(
-    cx: &mut EmitCtx<'a>,
+    cx: &mut EmitCtx<'a, '_, '_>,
     struct_ptr: &str,
     regs: &[Reg],
     struct_size: usize,
@@ -931,7 +961,7 @@ fn emit_struct_to_regs<'a>(
 /// entry-block `alloca` + exact-size `memcpy` when a coerced piece is wider
 /// than the remaining bytes of `struct_size`.
 fn emit_regs_to_struct<'a>(
-    cx: &mut EmitCtx<'a>,
+    cx: &mut EmitCtx<'a, '_, '_>,
     struct_ptr: &str,
     regs: &[Reg],
     values: &[String],
@@ -958,7 +988,7 @@ fn emit_regs_to_struct<'a>(
 
 /// A pointer at byte `offset` within `struct_ptr`. Offset 0 reuses the base
 /// pointer directly.
-fn gep_byte_offset<'a>(cx: &mut EmitCtx<'a>, struct_ptr: &str, offset: usize) -> String {
+fn gep_byte_offset<'a>(cx: &mut EmitCtx<'a, '_, '_>, struct_ptr: &str, offset: usize) -> String {
     if offset == 0 {
         return struct_ptr.to_string();
     }
@@ -967,7 +997,7 @@ fn gep_byte_offset<'a>(cx: &mut EmitCtx<'a>, struct_ptr: &str, offset: usize) ->
     ptr
 }
 
-fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
+fn emit_function<'a>(cx: &mut EmitCtx<'a, '_, '_>, func: Function<'a>) {
     let mut export = false;
     // `@fastmath` is per function: without this reset the previous function's
     // flags would ride along into every one emitted after it
@@ -1067,8 +1097,14 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
         }
     };
 
+    let sp = cx.debug.as_mut().map(|dbg| {
+        dbg.create_subprogram(func.name, func.span, !export)
+    });
+    cx.current_subprogram = sp;
+    let dbg_header = sp.map(|s| format!(" !dbg !{}", s.sp_id)).unwrap_or_default();
+
     let params_str = sig_params.join(", ");
-    emitln!(cx, "define {linkage} {ret_ty_str} @{}({params_str}){attrs_str} {{", ir_symbol(func.name));
+    emit_raw_ln!(cx, "define {linkage} {ret_ty_str} @{}({params_str}){attrs_str}{dbg_header} {{", ir_symbol(func.name));
 
     // Buffer the preamble and block bodies so any ABI scratch allocas requested
     // during lowering (`Indirect` caller copies, padded register unpack/pack)
@@ -1077,6 +1113,7 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
     let first_block = func.blocks.first().map(|b| b.id);
 
     let saved_buf = std::mem::take(&mut cx.buf);
+    cx.current_dbg_loc = sp.map(|s| s.synthetic_loc);
     for (reg, ty, regs, names) in param_rebuilds {
         let size = cx.abi_size(&ty);
         emitln!(cx, "    {reg} = alloca {}", cx.abi_storage_ty(&ty));
@@ -1087,6 +1124,7 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
         let (_, ret_ty) = func.sret.as_ref().unwrap();
         emitln!(cx, "    {reg} = alloca {}", cx.abi_storage_ty(ret_ty));
     }
+    cx.current_dbg_loc = None;
     let preamble_buf = std::mem::take(&mut cx.buf);
 
     func.blocks.into_iter().for_each(|block| emit_block(cx, block));
@@ -1102,14 +1140,18 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
     if has_preamble
         && let Some(id) = first_block
     {
+        cx.current_dbg_loc = sp.map(|s| s.synthetic_loc);
         emitln!(cx, "    br label %{id}");
+        cx.current_dbg_loc = None;
     }
     cx.buf.push_str(&body_buf);
-    emitln!(cx, "}}");
+    emit_raw_ln!(cx, "}}");
     cx.sret_direct = None;
+    cx.current_subprogram = None;
+    cx.current_dbg_loc = None;
 }
 
-fn emit_extern<'a>(cx: &mut EmitCtx<'a>, ext: ExternDecl<'a>) {
+fn emit_extern<'a>(cx: &mut EmitCtx<'a, '_, '_>, ext: ExternDecl<'a>) {
     let is_llvm_intrinsic = ext.name.starts_with("llvm.");
     let attrs = ext.attributes.iter()
         .filter_map(|a| match (a.value.name, a.value.scalar()) {
@@ -1157,7 +1199,7 @@ fn emit_extern<'a>(cx: &mut EmitCtx<'a>, ext: ExternDecl<'a>) {
 /// A by-value Direct struct expands into its coerced registers; a Memory struct
 /// is one `byval` pointer; an Indirect struct is one plain `ptr`; anything else
 /// is one type with its target-required extension attribute.
-fn abi_param_types<'a>(cx: &EmitCtx<'a>, ty: &Type<'a>, is_llvm_intrinsic: bool) -> Vec<String> {
+fn abi_param_types<'a>(cx: &EmitCtx<'a, '_, '_>, ty: &Type<'a>, is_llvm_intrinsic: bool) -> Vec<String> {
     match ty {
         _ if cx.is_aggregate_ty(ty) => match cx.abi_of(ty) {
             Abi::Direct(regs) => regs.iter().map(|r| r.to_llvm().to_string()).collect(),
@@ -1214,7 +1256,7 @@ fn emit_const_init<'a>(init: &ConstInit<'a>, types: &TypeTable<'a>, symbols: &Ha
     }
 }
 
-fn emit_module<'a>(cx: &mut EmitCtx<'a>, module: Module<'a>) {
+fn emit_module<'a>(cx: &mut EmitCtx<'a, '_, '_>, module: Module<'a>) {
     // read-only global blobs backing string literals (@.str.N)
     for (i, bytes) in module.strings.iter().enumerate() {
         emitln!(cx, "@.str.{i} = private unnamed_addr constant [{} x i8] c\"{}\"",
@@ -1340,11 +1382,20 @@ fn decl_symbol(decl: &str) -> Option<&str> {
     Some(after_at.split_once('(')?.0)
 }
 
+pub struct EmitOptions<'f, 's> {
+    pub target: TargetSpec,
+    pub debug: Option<DebugOptions<'f, 's>>,
+}
+
 pub fn emit<'a>(module: Module<'a>) -> String {
     emit_for_target(module, abi::host_target())
 }
 
 pub fn emit_for_target<'a>(module: Module<'a>, target: TargetSpec) -> String {
+    emit_with_options(module, EmitOptions { target, debug: None })
+}
+
+pub fn emit_with_options<'a>(module: Module<'a>, options: EmitOptions<'_, '_>) -> String {
     let mut header = "; ModuleID = 'compiled_module'\n".to_string();
     header.push_str(PREPEND.trim_start());
 
@@ -1352,10 +1403,11 @@ pub fn emit_for_target<'a>(module: Module<'a>, target: TargetSpec) -> String {
     let types = module.types.clone();
     let symbols = module.symbols.clone();
     let unions: UnionTable = module.enum_unions.clone();
+    let debug = options.debug.as_ref().map(|d| DebugEmitter::new(options.target, d));
 
     let mut cx = EmitCtx {
         buf: header,
-        target,
+        target: options.target,
         current_fast_math_flags: FastMathFlags::default(),
         types,
         symbols,
@@ -1366,6 +1418,9 @@ pub fn emit_for_target<'a>(module: Module<'a>, target: TargetSpec) -> String {
         extra_decls: std::collections::BTreeSet::new(),
         declared_syms: std::collections::HashSet::new(),
         variadic_externs: HashMap::new(),
+        debug,
+        current_subprogram: None,
+        current_dbg_loc: None,
     };
     emit_module(&mut cx, module);
     for decl in std::mem::take(&mut cx.extra_decls) {
@@ -1375,6 +1430,9 @@ pub fn emit_for_target<'a>(module: Module<'a>, target: TargetSpec) -> String {
             cx.buf.push_str(&decl);
             cx.buf.push('\n');
         }
+    }
+    if let Some(dbg) = cx.debug.take() {
+        dbg.finish(&mut cx.buf);
     }
     cx.buf
 }
@@ -1390,21 +1448,25 @@ mod tests {
 
     fn forward_agg<'a>(name: &'a str, callee: &'a str, ty: Type<'a>) -> Function<'a> {
         Function {
-            name, attributes: vec![],
+            name, span: Span::unknown(), attributes: vec![],
             params: vec![(Register(0), ty.clone())],
             noalias_params: HashSet::new(),
             return_type: Type::unit(),
             sret: Some((Register(1), ty.clone())),
             blocks: vec![BasicBlock {
                 id: BlockId(0),
-                instructions: vec![Inst::Call {
-                    dst: None,
-                    callee: Callee::Direct(callee),
-                    args: vec![(Value::Reg(Register(0)), ty.clone())],
-                    return_type: Type::unit(),
-                    sret: Some((Register(1), ty)),
+                instructions: vec![SpannedInst {
+                    inst: Inst::Call {
+                        dst: None,
+                        callee: Callee::Direct(callee),
+                        args: vec![(Value::Reg(Register(0)), ty.clone())],
+                        return_type: Type::unit(),
+                        sret: Some((Register(1), ty)),
+                    },
+                    span: Span::unknown(),
                 }],
                 terminator: Some(Terminator::Return(None)),
+                terminator_span: Span::unknown(),
             }],
         }
     }
@@ -1434,18 +1496,22 @@ mod tests {
             ],
             functions: vec![
                 Function {
-                    name: "call_narrow", attributes: vec![],
+                    name: "call_narrow", span: Span::unknown(), attributes: vec![],
                     params: narrow.iter().enumerate().map(|(i, t)| (Register(i), t.clone())).collect(),
                     noalias_params: HashSet::new(),
                     return_type: Type::Bool, sret: None,
                     blocks: vec![BasicBlock {
                         id: BlockId(0),
-                        instructions: vec![Inst::Call {
-                            dst: Some(Register(5)), callee: Callee::Direct("c_bool_i8"),
-                            args: narrow.iter().enumerate().map(|(i, t)| (Value::Reg(Register(i)), t.clone())).collect(),
-                            return_type: Type::Bool, sret: None,
+                        instructions: vec![SpannedInst {
+                            inst: Inst::Call {
+                                dst: Some(Register(5)), callee: Callee::Direct("c_bool_i8"),
+                                args: narrow.iter().enumerate().map(|(i, t)| (Value::Reg(Register(i)), t.clone())).collect(),
+                                return_type: Type::Bool, sret: None,
+                            },
+                            span: Span::unknown(),
                         }],
                         terminator: Some(Terminator::Return(Some((Value::Reg(Register(5)), Type::Bool)))),
+                        terminator_span: Span::unknown(),
                     }],
                 },
                 forward_agg("call_big", "c_big", big_ty),
@@ -1512,5 +1578,57 @@ mod tests {
         assert!(ir.contains("declare i16 @llvm.fptoui.sat.i16.f64(double)"));
         assert_eq!(ir.matches("@llvm.memcpy.p0.p0.i64(").filter(|_| true).count()
             - ir.matches("call void @llvm.memcpy.p0.p0.i64(").count(), 1);
+    }
+
+    #[test]
+    fn emit_debug_info_dwarf_and_codeview() {
+        let mut files = haven_common::diag::Files::new();
+        let src = "fn call_narrow() {\n    c_bool_i8();\n}\n";
+        let fid = files.add("/proj/src/main.hv".to_string(), src);
+
+        let mut m = sample_module();
+        m.functions[0].span = Span::new(fid, 0, 16);
+        m.functions[0].blocks[0].instructions[0].span = Span::new(fid, 23, 34);
+        m.functions[0].blocks[0].terminator_span = Span::new(fid, 23, 34);
+
+        let linux = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
+        let dwarf_ir = emit_with_options(m.clone(), EmitOptions {
+            target: linux,
+            debug: Some(DebugOptions {
+                files: &files,
+                producer: "havenc 0.1.0",
+                entry_file: fid,
+                optimized: true,
+            }),
+        });
+        assert!(dwarf_ir.contains("!llvm.dbg.cu = !{!1}"));
+        assert!(dwarf_ir.contains("!\"Dwarf Version\", i32 4"));
+        assert!(dwarf_ir.contains("!\"Debug Info Version\", i32 3"));
+        assert!(!dwarf_ir.contains("!\"CodeView\""));
+        assert!(dwarf_ir.contains("!DIFile(filename: \"main.hv\", directory: \"/proj/src\")"));
+        assert!(dwarf_ir.contains("distinct !DICompileUnit("));
+        assert!(dwarf_ir.contains("distinct !DISubprogram(name: \"call_narrow\""));
+        assert!(dwarf_ir.contains("!DILocation(line: 2, column: 5, scope:"));
+        assert!(dwarf_ir.contains("define internal zeroext i1 @call_narrow(")
+            && dwarf_ir.contains(") !dbg !"));
+
+        let win_msvc = TargetSpec::from_triple("x86_64-pc-windows-msvc").unwrap();
+        let cv_ir = emit_with_options(m.clone(), EmitOptions {
+            target: win_msvc,
+            debug: Some(DebugOptions {
+                files: &files,
+                producer: "havenc 0.1.0",
+                entry_file: fid,
+                optimized: false,
+            }),
+        });
+        assert!(cv_ir.contains("!\"CodeView\", i32 1"));
+        assert!(cv_ir.contains("!\"Debug Info Version\", i32 3"));
+        assert!(!cv_ir.contains("!\"Dwarf Version\""));
+        assert!(cv_ir.contains("distinct !DISubprogram(name: \"call_narrow\""));
+
+        let no_dbg_ir = emit_for_target(m, linux);
+        assert!(!no_dbg_ir.contains("!llvm.dbg.cu"));
+        assert!(!no_dbg_ir.contains("!dbg"));
     }
 }

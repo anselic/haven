@@ -335,6 +335,13 @@ fn intrinsic_symbol<'a>(
 }
 
 pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
+    let prev = cx.set_span(expr.span);
+    let val = lower_expr_inner(cx, expr);
+    cx.current_span = prev;
+    val
+}
+
+fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
     match &expr.value {
         ExprNode::Bool(b)    => Value::Const(Const::Bool(*b)),
         ExprNode::Int8(n)    => Value::Const(Const::Int8(*n)),
@@ -1278,6 +1285,13 @@ fn as_register<'a>(cx: &mut LowerCtx<'a>, val: Value, ty: &Type<'a>) -> Register
 }
 
 pub(crate) fn lower_lvalue<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Register {
+    let prev = cx.set_span(expr.span);
+    let reg = lower_lvalue_inner(cx, expr);
+    cx.current_span = prev;
+    reg
+}
+
+fn lower_lvalue_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Register {
     match &expr.value {
         ExprNode::Var(name) => match cx.resolved.get(&expr.id).and_then(|b| cx.env.get(b)) {
             Some((reg, _)) => *reg,

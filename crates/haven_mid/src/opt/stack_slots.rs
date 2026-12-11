@@ -20,7 +20,7 @@ fn escapes(function: &Function<'_>, root: Register) -> bool {
     loop {
         let mut changed = false;
         for inst in function.blocks.iter().flat_map(|b| &b.instructions) {
-            let derived = match inst {
+            let derived = match &inst.inst {
                 Inst::IndexArray { dst, array, .. } if aliases.contains(array) => Some(*dst),
                 // a runtime-indexed element pointer (`a[i]`) is a GEP as well.
                 // Calling it a leak kept every call result that gets indexed
@@ -42,7 +42,7 @@ fn escapes(function: &Function<'_>, root: Register) -> bool {
 
     for block in &function.blocks {
         for inst in &block.instructions {
-            let leaked = match inst {
+            let leaked = match &inst.inst {
                 Inst::Store { val, .. } => contains(val, &aliases),
                 Inst::Call { callee, args, .. } => {
                     let indirect =
@@ -157,7 +157,7 @@ pub(super) fn hoist_nonescaping_allocas(module: &mut Module<'_>) {
                 continue;
             }
             for inst in &block.instructions {
-                let root = match inst {
+                let root = match &inst.inst {
                     Inst::Alloca { dst, .. }
                     | Inst::AllocaArray { dst, .. }
                     | Inst::AllocaStruct { dst, .. } => *dst,
@@ -172,7 +172,7 @@ pub(super) fn hoist_nonescaping_allocas(module: &mut Module<'_>) {
         let mut slots = Vec::new();
         for block in function.blocks.iter_mut().skip(1) {
             block.instructions.retain(|inst| {
-                let root = match inst {
+                let root = match &inst.inst {
                     Inst::Alloca { dst, .. }
                     | Inst::AllocaArray { dst, .. }
                     | Inst::AllocaStruct { dst, .. } => *dst,

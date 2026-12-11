@@ -260,6 +260,9 @@ pub struct LowerCtx<'a> {
     pub current_block: BlockId,
     pub blocks: Vec<BasicBlock<'a>>,
     pub loop_stack: Vec<LoopTargets>,
+    /// Source span of the AST node currently being lowered; stamped onto every
+    /// instruction and terminator emitted while it is active.
+    pub current_span: Span,
 
     /// Storage slot per param/local, keyed by resolved binding identity (not by
     /// name) so shadowed same-named locals get distinct slots. Cleared per fn.
@@ -319,8 +322,19 @@ impl<'a> LowerCtx<'a> {
             id: b,
             instructions: vec![],
             terminator: None,
+            terminator_span: Span::unknown(),
         });
         b
+    }
+
+    /// Update `current_span` to `span` when known, returning the previous span
+    /// so callers can restore it on exit.
+    pub fn set_span(&mut self, span: Span) -> Span {
+        let prev = self.current_span;
+        if !span.is_unknown() {
+            self.current_span = span;
+        }
+        prev
     }
 
     /// Intern a string literal's raw source text, resolving escape sequences and
@@ -340,13 +354,16 @@ impl<'a> LowerCtx<'a> {
     }
 
     pub fn emit(&mut self, inst: Inst<'a>) {
+        let span = self.current_span;
         let block = self.blocks.iter_mut().find(|b| b.id == self.current_block).unwrap();
-        block.instructions.push(inst);
+        block.instructions.push(SpannedInst { inst, span });
     }
 
     pub fn terminate(&mut self, term: Terminator<'a>) {
+        let span = self.current_span;
         let block = self.blocks.iter_mut().find(|b| b.id == self.current_block).unwrap();
         block.terminator = Some(term);
+        block.terminator_span = span;
     }
 
     /// Whether the current block already has a terminator. A diverging expression

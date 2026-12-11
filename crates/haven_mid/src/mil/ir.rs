@@ -206,11 +206,21 @@ impl <'a> Display for Terminator<'a> {
     }
 }
 
+/// One MIL instruction paired with the source span that produced it.
+/// Kept together so optimization passes that hoist or remove instructions
+/// cannot desynchronize a parallel span table.
+#[derive(Clone, Debug)]
+pub struct SpannedInst<'a> {
+    pub inst: Inst<'a>,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug)]
 pub struct BasicBlock<'a> {
     pub id: BlockId,
-    pub instructions: Vec<Inst<'a>>,
+    pub instructions: Vec<SpannedInst<'a>>,
     pub terminator: Option<Terminator<'a>>,
+    pub terminator_span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -226,6 +236,7 @@ pub struct ExternDecl<'a> {
 #[derive(Clone, Debug)]
 pub struct Function<'a> {
     pub name: &'a str,
+    pub span: Span,
     pub attributes: Vec<Attribute<'a>>,
     pub params: Vec<(Register, Type<'a>)>,
     /// Pointer parameters proven or promised not to alias. Filled by middle-end

@@ -34,6 +34,12 @@ fn emit_tuple_pattern_tests<'a>(
 }
 
 pub(crate) fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
+    let prev = cx.set_span(stmt.span);
+    lower_stmt_inner(cx, stmt);
+    cx.current_span = prev;
+}
+
+fn lower_stmt_inner<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
     // a preceding statement may have diverged (`abort(...)`), terminating this
     // block with `unreachable`; anything after it is dead. Don't emit into a
     // terminated block.
@@ -557,6 +563,7 @@ fn lower_const_init<'a>(
 type LoweredSig<'a> = (Vec<(Register, Type<'a>)>, Option<(Register, Type<'a>)>);
 
 fn lower_function<'a>(cx: &mut LowerCtx<'a>, func: &TopLevel<'a>) -> LoweredSig<'a> {
+    cx.current_span = func.span;
     match &func.value {
         TopLevelNode::Function { attributes, params, return_type, body, .. } => {
             let entry = cx.fresh_block();
@@ -722,6 +729,7 @@ pub fn lower<'a>(
         current_block: BlockId(0),
         blocks: vec![],
         loop_stack: vec![],
+        current_span: Span::unknown(),
         env: HashMap::new(),
         globals: HashMap::new(),
         exported_fns: std::collections::HashSet::new(),
@@ -776,6 +784,7 @@ pub fn lower<'a>(
                 let (param_regs, sret) = lower_function(&mut cx, toplevel);
                 functions.push(Function {
                     name,
+                    span: toplevel.span,
                     attributes: attributes.clone(),
                     params: param_regs,
                     noalias_params: Default::default(),
