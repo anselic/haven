@@ -19,7 +19,7 @@
 //! Or let scope do it, which is the same thing without the chance of forgetting
 //! the second line on an early return:
 //!
-//!     fn callback(block: *[f32]) void without Alloc {
+//!     fn callback(block: *[f32]) () without Alloc {
 //!         let _ftz: Ftz = Ftz::new()   // restored when `_ftz` is dropped
 //!         run_my_dsp(block)
 //!     }
@@ -28,7 +28,7 @@
 // control word (x86 MXCSR, aarch64 FPCR) is actually poked. they only read and
 // write a register, so their trusted bound is `with []`: no effects at all.
 extern rt_denormals_disable() -> u64 with []
-extern rt_denormals_restore(saved: u64) -> void with []
+extern rt_denormals_restore(saved: u64) with []
 
 /// Flush denormals to zero from here on, returning the previous FPU control
 /// word. Pass that value to `denormals_restore` when the block is done - the
@@ -38,7 +38,7 @@ extern rt_denormals_restore(saved: u64) -> void with []
 pub fn denormals_disable() -> u64 without Alloc { return rt_denormals_disable() }
 
 /// Put back a control word returned by `denormals_disable`.
-pub fn denormals_restore(saved: u64) -> void without Alloc { rt_denormals_restore(saved) }
+pub fn denormals_restore(saved: u64) without Alloc { rt_denormals_restore(saved) }
 
 /// The scoped form: flush-to-zero for as long as this value is alive.
 ///

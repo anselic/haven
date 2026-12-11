@@ -42,24 +42,24 @@ extend Smoothed {
     }
 
     /// Set the destination without discontinuously changing the current value.
-    pub fn set_target(*self, target: f32) -> void without Alloc {
+    pub fn set_target(*self, target: f32) without Alloc {
         self.target = target
     }
 
     /// Set both the current value and target immediately.
-    pub fn reset(*self, value: f32) -> void without Alloc {
+    pub fn reset(*self, value: f32) without Alloc {
         self.current = value
         self.target = value
     }
 
     /// Recalculate the curve for a new processing sample rate.
-    pub fn set_sample_rate(*self, sample_rate: f32) -> void without Alloc {
+    pub fn set_sample_rate(*self, sample_rate: f32) without Alloc {
         self.sample_rate = sample_rate
         self.alpha = Smoothed::make_alpha(self.time_ms, sample_rate)
     }
 
     /// Change the smoothing time while preserving the current value and target.
-    pub fn set_time_ms(*self, time_ms: f32) -> void without Alloc {
+    pub fn set_time_ms(*self, time_ms: f32) without Alloc {
         self.time_ms = time_ms
         self.alpha = Smoothed::make_alpha(time_ms, self.sample_rate)
     }
