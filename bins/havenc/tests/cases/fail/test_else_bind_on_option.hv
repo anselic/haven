@@ -1,0 +1,7 @@
+//@ error: cannot bind an error value on `Option`
+
+fn main() -> i32 {
+    let o: Option<i32> = None
+    let x = o else(e) { return 1 }
+    return x
+}

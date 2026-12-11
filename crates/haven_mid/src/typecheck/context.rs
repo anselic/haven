@@ -185,6 +185,12 @@ pub struct Context<'a> {
     /// machine can't compare by itself.
     pub eq_trait: Option<DefId>,
     pub ord_trait: Option<DefId>,
+    /// `Option` and `Result`, which `else` unwraps.
+    pub option_enum: Option<DefId>,
+    pub result_enum: Option<DefId>,
+    /// The return type of the function whose body is currently being checked,
+    /// used by `else` inside expression position.
+    pub current_return_type: Option<Type<'a>>,
     /// The emitted name of the function whose body is being checked, so a
     /// comparison can tell it would call that very function (`==` inside the
     /// `eq` it dispatches to).
@@ -293,6 +299,9 @@ impl<'a> Context<'a> {
             delete_trait: None,
             eq_trait: None,
             ord_trait: None,
+            option_enum: None,
+            result_enum: None,
+            current_return_type: None,
             current_fn: None,
             impls: Vec::new(),
             generic_bounds: HashMap::new(),

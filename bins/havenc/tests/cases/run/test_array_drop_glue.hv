@@ -21,7 +21,7 @@ import std/vec { Vec }
 
 struct Res { id: i32 }
 
-fn note(what: str, id: i32) -> void { print(what); print(" "); println(id) }
+fn note(what: str, id: i32) -> () { print(what); print(" "); println(id) }
 
 extend Res {
     fn make(id: i32) -> Self { note("make", id); return Self { id: id } }
@@ -35,36 +35,36 @@ struct Wrap { r: Res, n: i32 }
 struct Two { a: Res, b: Res }
 
 /// the plain case: a local array of owners
-fn plain() -> void {
+fn plain() -> () {
     let xs: [Res; 2] = [Res::make(1), Res::make(2)]
     println(xs[0u64].id)
 }
 
 /// reached through a field, so the path is [field, elements]
-fn field() -> void {
+fn field() -> () {
     let h: Holder = Holder { xs: [Res::make(3), Res::make(4)], tag: 0 }
 }
 
 /// the element owns through a field, so the path is [elements, field]
-fn wrappers() -> void {
+fn wrappers() -> () {
     let w: [Wrap; 2] = [Wrap { r: Res::make(5), n: 0 }, Wrap { r: Res::make(6), n: 0 }]
 }
 
 /// two owning fields per element: two drop paths, hence two loops. Both run over
 /// the whole array, which is why the order is a-of-each then b-of-each.
-fn two_each() -> void {
+fn two_each() -> () {
     let t: [Two; 2] = [Two { a: Res::make(7), b: Res::make(8) },
                        Two { a: Res::make(9), b: Res::make(10) }]
 }
 
 /// an array of arrays: one loop nested inside another
-fn nested() -> void {
+fn nested() -> () {
     let n: [[Res; 2]; 2] = [[Res::make(11), Res::make(12)],
                             [Res::make(13), Res::make(14)]]
 }
 
 /// destruction still happens on an early return, not only at the closing brace
-fn early(bail: bool) -> void {
+fn early(bail: bool) -> () {
     let c: [Res; 2] = [Res::make(15), Res::make(16)]
     if bail { return }
     println("not reached")
@@ -73,7 +73,7 @@ fn early(bail: bool) -> void {
 fn mk() -> [Res; 2] { return [Res::make(17), Res::make(18)] }
 
 /// returned by value, then destroyed by whoever received it - exactly once
-fn returned() -> void {
+fn returned() -> () {
     let r: [Res; 2] = mk()
 }
 
@@ -81,7 +81,7 @@ fn returned() -> void {
 /// must not also destroy the array it moved away
 fn consume(a: [Res; 2]) -> i32 { return a[0u64].id + a[1u64].id }
 
-fn moved() -> void {
+fn moved() -> () {
     let m: [Res; 2] = [Res::make(19), Res::make(20)]
     println(consume(m))
 }
@@ -90,7 +90,7 @@ fn moved() -> void {
 /// `drop_in_place::<[Res; 2]>` over its heap buffer, whose expansion destroys
 /// each element - and destroying one element is itself a loop. A runtime count
 /// on the outside, a compile-time one on the inside.
-fn heap() -> void {
+fn heap() -> () {
     let v: Vec<[Res; 2]> = Vec::<[Res; 2]>::new()
     v.push([Res::make(21), Res::make(22)])
     v.push([Res::make(23), Res::make(24)])

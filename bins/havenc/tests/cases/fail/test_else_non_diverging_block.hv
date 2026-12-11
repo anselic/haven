@@ -1,0 +1,9 @@
+//@ error: `else` block must evaluate to `i32` or diverge
+
+fn main() -> i32 {
+    let o: Option<i32> = None
+    let x = o else {
+        let y = 1
+    }
+    return x
+}

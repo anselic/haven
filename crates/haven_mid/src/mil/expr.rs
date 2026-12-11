@@ -4,7 +4,7 @@ use crate::typecheck::RecvAdjust;
 use super::ir::*;
 use haven_common::defs::DefId;
 use haven_common::layout;
-use super::ctx::{LowerCtx, coerce, aggregate_def, is_aggregate_ty, enum_const, lit_const, ta_type, ta_const};
+use super::ctx::{LowerCtx, coerce, aggregate_def, is_aggregate_ty, enum_const, int_const, lit_const, ta_type, ta_const};
 
 fn lower_intrinsic<'a>(
     cx: &mut LowerCtx<'a>,
@@ -366,6 +366,9 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
         ExprNode::FnRef { .. } => unreachable!("FnRef eliminated by monomorphization"),
 
         ExprNode::Var(name) => {
+            if cx.node_types.get(&expr.id).is_some_and(|t| t.is_unit()) {
+                return Value::Const(Const::Undef);
+            }
             // locals/params (env) shadow module-level globals. resolution picked
             // the exact binding for this use, so shadowing is already decided.
             if let Some((reg, ty)) = cx.resolved.get(&expr.id).and_then(|b| cx.env.get(b)).cloned() {
@@ -420,12 +423,16 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
         }
 
         ExprNode::Tuple(fields) => {
+            if fields.is_empty() {
+                return Value::Const(Const::Undef);
+            }
             let ty = cx.node_types[&expr.id].clone();
             let Type::Tuple(field_types) = &ty else { unreachable!() };
             let field_types = field_types.clone();
             let dst = cx.store_target.take().unwrap_or_else(|| alloca_aggregate(cx, &ty));
             for (i, (field, field_ty)) in fields.iter().zip(field_types).enumerate() {
                 let val = lower_expr(cx, field);
+                if field_ty.is_unit() { continue; }
                 let ptr = cx.fresh_reg();
                 cx.emit(Inst::TupleFieldPtr { dst: ptr, tuple_ty: ty.clone(), base: dst, field_index: i });
                 if is_aggregate_ty(&field_ty, &cx.enums) {
@@ -804,6 +811,130 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             Value::Reg(dst)
         }
 
+        ExprNode::Else { expr: inner, binding, stmts, fallback, drops } => {
+            let outer_target = cx.store_target.take();
+            let inner_ty = cx.node_types[&inner.id].clone();
+            let ok_ty = cx.node_types[&expr.id].clone();
+            let inner_def = inner_ty.def().expect("`else` operand is Option or Result");
+            let is_option = cx.enums[&inner_def].variants.contains_key("Some");
+            let ok_var = if is_option { "Some" } else { "Ok" };
+            let ok_tag = cx.enums[&inner_def].variants[ok_var];
+            let repr = cx.enums[&inner_def].repr.clone();
+
+            let inner_val = lower_expr(cx, inner);
+            if cx.is_terminated() {
+                return Value::Const(Const::Undef);
+            }
+            let Value::Reg(inner_ptr) = inner_val else {
+                unreachable!("Option/Result is always a data-enum aggregate")
+            };
+
+            let tag_ptr = cx.fresh_reg();
+            cx.emit(Inst::FieldPtr { dst: tag_ptr, struct_def: inner_def, base: inner_ptr, field_index: 0 });
+            let tag = cx.fresh_reg();
+            cx.emit(Inst::Load { dst: tag, ptr: tag_ptr, ty: repr.clone(), align: None });
+            let is_ok = cx.fresh_reg();
+            cx.emit(Inst::Binary {
+                dst: is_ok,
+                op: BinaryOp::Eq,
+                lhs: Value::Reg(tag),
+                rhs: Value::Const(int_const(&repr, ok_tag)),
+                ty: repr,
+            });
+
+            let is_agg = is_aggregate_ty(&ok_ty, &cx.enums);
+            let result_ptr = if ok_ty.is_unit() || ok_ty == Type::Never {
+                None
+            } else if is_agg {
+                Some(outer_target.unwrap_or_else(|| alloca_aggregate(cx, &ok_ty)))
+            } else {
+                let r = cx.fresh_reg();
+                cx.emit(Inst::Alloca { dst: r, ty: ok_ty.clone(), align: None });
+                Some(r)
+            };
+
+            let ok_block = cx.fresh_block();
+            let else_block = cx.fresh_block();
+            let merge_block = cx.fresh_block();
+            cx.terminate(Terminator::Branch { cond: Value::Reg(is_ok), then_block: ok_block, else_block });
+
+            // Happy path: copy/load payload into `result_ptr`, skip the `else` branch.
+            cx.current_block = ok_block;
+            cx.emit(Inst::Comment("else-ok".to_string()));
+            if let Some(res_ptr) = result_ptr {
+                let ok_pstruct = cx.payloads[&(inner_def, ok_var)];
+                let ok_base = cx.fresh_reg();
+                cx.emit(Inst::FieldPtr { dst: ok_base, struct_def: inner_def, base: inner_ptr, field_index: 1 });
+                let ok_fp = cx.fresh_reg();
+                cx.emit(Inst::FieldPtr { dst: ok_fp, struct_def: ok_pstruct, base: ok_base, field_index: 0 });
+                if is_agg {
+                    copy_aggregate(cx, &ok_ty, ok_fp, res_ptr);
+                } else {
+                    let v = cx.fresh_reg();
+                    cx.emit(Inst::Load { dst: v, ptr: ok_fp, ty: ok_ty.clone(), align: None });
+                    cx.emit(Inst::Store { ptr: res_ptr, val: Value::Reg(v), ty: ok_ty.clone(), align: None });
+                }
+            }
+            cx.terminate(Terminator::Jump(merge_block));
+
+            // Failure path: bind optional error payload, run stmts, evaluate fallback, run drops.
+            cx.current_block = else_block;
+            cx.emit(Inst::Comment("else-fallback".to_string()));
+            if let Some(b) = binding {
+                let err_pstruct = cx.payloads[&(inner_def, "Err")];
+                let err_ty = cx.types[&err_pstruct].fields[0].1.clone();
+                let err_base = cx.fresh_reg();
+                cx.emit(Inst::FieldPtr { dst: err_base, struct_def: inner_def, base: inner_ptr, field_index: 1 });
+                let err_fp = cx.fresh_reg();
+                cx.emit(Inst::FieldPtr { dst: err_fp, struct_def: err_pstruct, base: err_base, field_index: 0 });
+                cx.env.insert(Binding::Local(b.id), (err_fp, err_ty));
+            }
+            for s in stmts {
+                super::lower::lower_stmt(cx, s);
+                if cx.is_terminated() {
+                    break;
+                }
+            }
+            if !cx.is_terminated() {
+                if let Some(fb) = fallback {
+                    let val = lower_expr(cx, fb);
+                    if !cx.is_terminated() {
+                        if let Some(res_ptr) = result_ptr {
+                            if is_agg {
+                                let Value::Reg(src) = val else {
+                                    unreachable!("an aggregate value is always a pointer register")
+                                };
+                                copy_aggregate(cx, &ok_ty, src, res_ptr);
+                            } else {
+                                let fb_ty = cx.node_types[&fb.id].clone();
+                                let val = coerce(cx, val, &fb_ty, &ok_ty);
+                                cx.emit(Inst::Store { ptr: res_ptr, val, ty: ok_ty.clone(), align: None });
+                            }
+                        }
+                    }
+                }
+                if !cx.is_terminated() {
+                    for s in drops {
+                        super::lower::lower_stmt(cx, s);
+                    }
+                }
+                if !cx.is_terminated() {
+                    cx.terminate(Terminator::Jump(merge_block));
+                }
+            }
+
+            cx.current_block = merge_block;
+            match result_ptr {
+                None => Value::Const(Const::Undef),
+                Some(r) if is_agg => Value::Reg(r),
+                Some(r) => {
+                    let dst = cx.fresh_reg();
+                    cx.emit(Inst::Load { dst, ptr: r, ty: ok_ty, align: None });
+                    Value::Reg(dst)
+                }
+            }
+        }
+
         ExprNode::Binary { op, left, right } => {
             // And and Or doesn't reach here but we keep it just in case
             // (for non short-circuiting versions)
@@ -861,7 +992,7 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             let return_type = mc.return_type.clone();
             // a `!`-returning method never comes back - void call + unreachable.
             if return_type == Type::Never {
-                cx.emit(Inst::Call { dst: None, callee, args: lowered_args, return_type: Type::Void, sret: None });
+                cx.emit(Inst::Call { dst: None, callee, args: lowered_args, return_type: Type::unit(), sret: None });
                 cx.terminate(Terminator::Unreachable);
                 return Value::Const(Const::Undef);
             }
@@ -869,12 +1000,12 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 let slot = store_target.unwrap_or_else(|| alloca_aggregate(cx, &return_type));
                 cx.emit(Inst::Call {
                     dst: None, callee, args: lowered_args,
-                    return_type: Type::Void, sret: Some((slot, return_type.clone())),
+                    return_type: Type::unit(), sret: Some((slot, return_type.clone())),
                 });
                 Value::Reg(slot)
-            } else if return_type == Type::Void {
+            } else if return_type.is_unit() {
                 cx.emit(Inst::Call { dst: None, callee, args: lowered_args, return_type, sret: None });
-                Value::Const(Const::Bool(false)) // placeholder
+                Value::Const(Const::Undef)
             } else {
                 let dst = cx.fresh_reg();
                 cx.emit(Inst::Call { dst: Some(dst), callee, args: lowered_args, return_type, sret: None });
@@ -940,7 +1071,7 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             // a call to a `!`-returning proc never comes back: emit it as a void
             // call and mark the block unreachable, exactly like `abort`.
             if return_type == Type::Never {
-                cx.emit(Inst::Call { dst: None, callee, args: lowered_args, return_type: Type::Void, sret: None });
+                cx.emit(Inst::Call { dst: None, callee, args: lowered_args, return_type: Type::unit(), sret: None });
                 cx.terminate(Terminator::Unreachable);
                 return Value::Const(Const::Undef);
             }
@@ -952,13 +1083,13 @@ pub(crate) fn lower_expr<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                     dst: None,
                     callee,
                     args: lowered_args,
-                    return_type: Type::Void,
+                    return_type: Type::unit(),
                     sret: Some((slot, return_type.clone())),
                 });
                 Value::Reg(slot)
-            } else if return_type == Type::Void {
+            } else if return_type.is_unit() {
                 cx.emit(Inst::Call { dst: None, callee, args: lowered_args, return_type, sret: None });
-                Value::Const(Const::Bool(false)) // placeholder
+                Value::Const(Const::Undef)
             } else {
                 let dst = cx.fresh_reg();
                 cx.emit(Inst::Call { dst: Some(dst), callee, args: lowered_args, return_type, sret: None });
@@ -1346,6 +1477,9 @@ fn construct_data_variant<'a>(
             let field_ty = cx.types[&pstruct].fields[i].1.clone();
             let arg_ty = cx.node_types[&arg.id].clone();
             let field_val = lower_expr(cx, arg);
+            if field_ty.is_unit() {
+                continue;
+            }
             let field_ptr = cx.fresh_reg();
             cx.emit(Inst::FieldPtr { dst: field_ptr, struct_def: pstruct, base: payload_base, field_index: i });
             match aggregate_def(&field_ty, &cx.enums) {

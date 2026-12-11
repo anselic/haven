@@ -12,6 +12,7 @@
 
 import result { Result }
 
+@lang(option)
 pub enum Option<T> {
     None,
     Some(T),

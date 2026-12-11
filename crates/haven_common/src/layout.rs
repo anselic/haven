@@ -65,7 +65,7 @@ fn round_up(n: usize, align: usize) -> usize {
 pub fn size_of<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> usize {
     use Type::*;
     match ty {
-        Void => 0,
+        Opaque => 0,
         // C `_Bool` occupies one byte in memory even though it is `i1` in IR.
         Bool => 1,
         Int8 | Uint8 => 1,
@@ -110,7 +110,7 @@ pub fn align_of<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> usize {
     use Type::*;
     match ty {
         // Zero-sized things still need a non-zero alignment for `round_up`.
-        Void | Bool => 1,
+        Opaque | Bool => 1,
         Int8 | Uint8 => 1,
         Int16 | Uint16 => 2,
         Int32 | Uint32 | Float32 => 4,
@@ -202,7 +202,7 @@ where
 /// this - it is a bare `*const u8`.) `RawSlice<T>` in core's `lib.hv`
 /// describes the same layout and must stay in step with it.
 fn fat_pointer_fields<'a>() -> [Type<'a>; 2] {
-    [Type::Pointer(Box::new(Type::Void)), Type::Uint64]
+    [Type::Pointer(Box::new(Type::Opaque)), Type::Uint64]
 }
 
 #[cfg(test)]

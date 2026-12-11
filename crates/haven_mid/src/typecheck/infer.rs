@@ -448,6 +448,9 @@ fn typecheck_intrinsic<'a>(
         }
         Intrinsic::Sizeof => {
             // sizeof::<T>() -> u64. The type argument is validated by bind_generics.
+            if tys[0] == Type::Opaque {
+                return Err(Error::new(span, "cannot take the size of `opaque`"));
+            }
             cx.node_types.insert(expr_id, Type::Uint64);
             Ok(Type::Uint64)
         }
@@ -477,8 +480,8 @@ fn typecheck_intrinsic<'a>(
             expect_pointer_to(cx, intrinsic, &ty, &args[0], "first")?;
             // checked rather than inferred, so an untyped literal takes `T`.
             check_expr(cx, &ty, &args[1])?;
-            cx.node_types.insert(expr_id, Type::Void);
-            Ok(Type::Void)
+            cx.node_types.insert(expr_id, Type::unit());
+            Ok(Type::unit())
         }
         Intrinsic::PtrRead => {
             // ptr_read::<T>(src: *T) -> T
@@ -499,8 +502,8 @@ fn typecheck_intrinsic<'a>(
                 return Err(Error::new(span, format!("{}() second argument must be an integer count, got `{}`",
                              intrinsic, cx.show(&count_ty))));
             }
-            cx.node_types.insert(expr_id, Type::Void);
-            Ok(Type::Void)
+            cx.node_types.insert(expr_id, Type::unit());
+            Ok(Type::unit())
         }
         Intrinsic::SimdSelect => {
             let ty = tys[0].clone();
@@ -587,7 +590,7 @@ fn typecheck_intrinsic<'a>(
             }
 
             match slice_ty {
-                Type::Slice(inner) | Type::Pointer(inner) if *inner == ty => Ok(Type::Void),
+                Type::Slice(inner) | Type::Pointer(inner) if *inner == ty => Ok(Type::unit()),
                 _ => {
                     Err(Error::new(span, "simd_store() first argument has the wrong type")
                         .with_label(span, format!("expected `[{0}]` or `*{0}`, got `{1}`",
@@ -894,7 +897,7 @@ fn check_intrinsic_call<'a>(
     if !is_concrete(return_type) || !arg_tys.iter().all(is_concrete) {
         return Ok(());
     }
-    let result = (!matches!(return_type, Type::Void | Type::Never)).then_some(return_type);
+    let result = (!return_type.is_unit() && *return_type != Type::Never).then_some(return_type);
     match arg_tys.iter().chain(result).find(|ty| overload_suffix(ty).is_none()) {
         None => Ok(()),
         Some(ty) => Err(Error::new(span, format!("cannot call LLVM intrinsic `{name}` with these types"))
@@ -1847,6 +1850,10 @@ fn infer_node<'a>(
                     Type::Pointer(Box::new(operand_ty))
                 },
                 UnaryOp::Deref => match operand_ty {
+                    Type::Pointer(inner) if *inner == Type::Opaque => {
+                        return Err(Error::new(span, "cannot dereference `*opaque`")
+                            .with_label(span, "cast it to a concrete pointer type first"));
+                    }
                     Type::Pointer(inner) => *inner,
                     _ => {
                         return Err(Error::new(span, "this type cannot be dereferenced")
@@ -2259,10 +2266,97 @@ fn infer_node<'a>(
                 }
             }
         },
+
+        ExprNode::Else { expr: inner, binding, stmts, fallback, .. } => {
+            let inner_ty = infer(cx, inner)?;
+            let Some(kind) = classify_try_ty(cx, &inner_ty) else {
+                return Err(Error::new(span, format!(
+                    "`else` can only unwrap `Option` or `Result`, got `{}`",
+                    cx.show(&inner_ty))));
+            };
+            let (ok_ty, err_ty) = match kind {
+                TryKind::Option { ok_ty } => {
+                    if let Some(b) = binding {
+                        return Err(Error::new(b.span, "cannot bind an error value on `Option`")
+                            .with_note("`Option::None` carries no error; use `else { ... }` without `(e)`"));
+                    }
+                    (ok_ty, None)
+                }
+                TryKind::Result { ok_ty, err_ty } => (ok_ty, Some(err_ty)),
+            };
+            let ret_ty = cx.current_return_type.clone().unwrap_or_else(Type::unit);
+            cx.push_scope();
+            if let (Some(b), Some(ety)) = (binding, err_ty) {
+                cx.node_types.insert(b.id, ety.clone());
+                cx.insert(b.value, Some(Binding::Local(b.id)), ety);
+            }
+            for s in stmts {
+                if let Err(e) = check_stmt(cx, &ret_ty, s) {
+                    cx.pop_scope();
+                    return Err(e);
+                }
+            }
+            let res = if let Some(fb) = fallback {
+                check_expr(cx, &ok_ty, fb)
+            } else if ok_ty.is_unit() || stmts_diverge(stmts, &cx.node_types) {
+                Ok(())
+            } else {
+                Err(Error::new(span, format!(
+                    "`else` block must evaluate to `{}` or diverge",
+                    cx.show(&ok_ty)))
+                    .with_note("end the block with a fallback expression, or exit with `return`, `break`, or `continue`"))
+            };
+            cx.pop_scope();
+            res?;
+            ok_ty
+        }
     };
 
     cx.node_types.insert(expr.id, ty.clone());
     Ok(ty)
+}
+
+enum TryKind<'a> {
+    Option { ok_ty: Type<'a> },
+    Result { ok_ty: Type<'a>, err_ty: Type<'a> },
+}
+
+/// Decompose an `Option<T>` or `Result<T, E>` (pre- or post-monomorphization)
+/// into its payload types.
+fn classify_try_ty<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Option<TryKind<'a>> {
+    let resolved = cx.resolve(ty);
+    let deinst = haven_common::defs::deinstance(&cx.instances, &resolved);
+    let Type::Named { def, args } = deinst else { return None };
+    if Some(def) == cx.option_enum && args.len() == 1 {
+        if let GenericArg::Type(ok_ty) = &args[0] {
+            return Some(TryKind::Option { ok_ty: ok_ty.clone() });
+        }
+    }
+    if Some(def) == cx.result_enum && args.len() == 2 {
+        if let (GenericArg::Type(ok_ty), GenericArg::Type(err_ty)) = (&args[0], &args[1]) {
+            return Some(TryKind::Result { ok_ty: ok_ty.clone(), err_ty: err_ty.clone() });
+        }
+    }
+    None
+}
+
+/// Whether a statement list exits on every path (via `return`, `break`,
+/// `continue`, or a `!`-typed expression).
+fn stmts_diverge(stmts: &[Stmt], node_types: &HashMap<usize, Type>) -> bool {
+    stmts.iter().any(|s| stmt_diverges(s, node_types))
+}
+
+fn stmt_diverges(stmt: &Stmt, node_types: &HashMap<usize, Type>) -> bool {
+    match &stmt.value {
+        StmtNode::Return(_) | StmtNode::Break | StmtNode::Continue => true,
+        StmtNode::Expr(e) => matches!(node_types.get(&e.id), Some(Type::Never)),
+        StmtNode::Block(stmts) => stmts_diverge(stmts, node_types),
+        StmtNode::If { then_branch, else_branch: Some(else_branch), .. } =>
+            stmt_diverges(then_branch, node_types) && stmt_diverges(else_branch, node_types),
+        StmtNode::Match { arms, .. } => !arms.is_empty()
+            && arms.iter().all(|(_, body)| stmt_diverges(body, node_types)),
+        _ => false,
+    }
 }
 
 /// Whether every path through `stmt` returns or diverges. Loops are treated
@@ -2373,9 +2467,9 @@ pub(crate) fn check_stmt<'a>(
             };
             // a local has to have storage and a value; neither is true of `void`,
             // which is what a call to a procedure that returns nothing yields.
-            if ty == Type::Void {
+            if ty == Type::Opaque {
                 return Err(Error::new(stmt.span, format!(
-                    "'{}' cannot be declared with type void", name)));
+                    "'{}' cannot be declared with type `opaque`", name)));
             }
             // the local's binding identity is this Declare stmt's node id, which
             // is globally unique - so shadowed same-named locals stay distinct.
@@ -2626,7 +2720,7 @@ pub(crate) fn check_stmt<'a>(
         // `return;` carries nothing out, so it only means anything in a fn that
         // returns nothing. Anywhere else the value the caller is owed is missing.
         StmtNode::Return(None) => {
-            if *return_ty != Type::Void {
+            if !return_ty.is_unit() {
                 return Err(Error::new(stmt.span,
                     format!("this fn returns '{}', so `return` needs a value", return_ty))
                     .with_label(stmt.span, "expected `return <value>;`"));

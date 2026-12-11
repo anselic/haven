@@ -56,7 +56,7 @@ fn emit_type<'a>(ty: &Type<'a>, types: &TypeTable<'a>, symbols: &HashMap<DefId, 
 
     match ty {
         Path { path, .. } => Type::unresolved(path),
-        Void => "void".to_string(),
+        Opaque => "i8".to_string(),
         Bool => "i1".to_string(),
         Int8 => "i8".to_string(),
         Int16 => "i16".to_string(),
@@ -267,7 +267,8 @@ impl<'a> EmitCtx<'a> {
     /// caller passed a pointer to it, and the verifier rejected the mismatch.
     fn is_aggregate_ty(&self, ty: &Type<'a>) -> bool {
         match ty {
-            Type::Array(..) | Type::Tuple(..) => true,
+            Type::Array(..) => true,
+            Type::Tuple(fields) => !fields.is_empty(),
             Type::Named { def, .. } => !matches!(
                 self.types.get(def),
                 Some(TypeInfo { enum_: Some(EnumRepr { has_payload: false, .. }), .. }),
@@ -543,7 +544,11 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a>, inst: Inst<'a>) {
                 },
                 None => {
                     let dst_prefix = dst.map(|dst| format!("{dst} = ")).unwrap_or_default();
-                    let call_ty = emit_type(&return_type, &cx.types, &cx.symbols);
+                    let call_ty = if return_type.is_unit() {
+                        "void".to_string()
+                    } else {
+                        emit_type(&return_type, &cx.types, &cx.symbols)
+                    };
                     let ret_ext = if is_llvm_intrinsic { "" } else { ext_prefix(cx.scalar_ext(&return_type)) };
                     // a call to a float-valued intrinsic (`llvm.sqrt`,
                     // `llvm.vector.reduce.fadd`, ...) takes the function's
@@ -1052,6 +1057,7 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a>, func: Function<'a>) {
             // signature return type is `void` (the body ends in `unreachable`).
             match func.return_type {
                 Type::Never => "void".to_string(),
+                ref ty if ty.is_unit() => "void".to_string(),
                 ref ty => format!(
                     "{}{}",
                     ext_prefix(cx.scalar_ext(ty)),
@@ -1129,6 +1135,7 @@ fn emit_extern<'a>(cx: &mut EmitCtx<'a>, ext: ExternDecl<'a>) {
             }
         },
         Type::Never => "void".to_string(),
+        ty if ty.is_unit() => "void".to_string(),
         ty => format!(
             "{}{}",
             if is_llvm_intrinsic { "" } else { ext_prefix(cx.scalar_ext(ty)) },
@@ -1386,7 +1393,7 @@ mod tests {
             name, attributes: vec![],
             params: vec![(Register(0), ty.clone())],
             noalias_params: HashSet::new(),
-            return_type: Type::Void,
+            return_type: Type::unit(),
             sret: Some((Register(1), ty.clone())),
             blocks: vec![BasicBlock {
                 id: BlockId(0),
@@ -1394,7 +1401,7 @@ mod tests {
                     dst: None,
                     callee: Callee::Direct(callee),
                     args: vec![(Value::Reg(Register(0)), ty.clone())],
-                    return_type: Type::Void,
+                    return_type: Type::unit(),
                     sret: Some((Register(1), ty)),
                 }],
                 terminator: Some(Terminator::Return(None)),
@@ -1495,8 +1502,8 @@ mod tests {
         // User extern declaring llvm.memcpy must not be duplicated by extra_decls.
         m.externs.push(ext(
             "llvm.memcpy.p0.p0.i64",
-            vec![Type::Pointer(Box::new(Type::Void)), Type::Pointer(Box::new(Type::Void)), Type::Uint64, Type::Bool],
-            Type::Void,
+            vec![Type::Pointer(Box::new(Type::Opaque)), Type::Pointer(Box::new(Type::Opaque)), Type::Uint64, Type::Bool],
+            Type::unit(),
         ));
         let ir = emit_for_target(m, TargetSpec::from_triple("aarch64-apple-macos").unwrap());
         assert!(ir.contains("declare i16 @llvm.fptosi.sat.i16.f32(float)"));

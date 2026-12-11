@@ -138,7 +138,7 @@ fn finish_body<'a>(body: Body<'a>, return_type: &Type<'a>) -> Vec<Stmt<'a>> {
         Body::Expr(expr) => {
             let span = expr.span;
             let node = match return_type {
-                Type::Void | Type::Never => StmtNode::Expr(expr),
+                t if t.is_unit() || *t == Type::Never => StmtNode::Expr(expr),
                 _ => StmtNode::Return(Some(expr)),
             };
             vec![Metadata::new(node, span)]
@@ -188,7 +188,7 @@ fn dup_place<'a>(e: &Expr<'a>) -> Option<Expr<'a>> {
 /// instead of being silently accepted.
 fn unused_value_check(e: &Expr) -> PResult<()> {
     match &e.value {
-        ExprNode::Call { .. } => Ok(()),
+        ExprNode::Call { .. } | ExprNode::Else { .. } => Ok(()),
         ExprNode::Unary { op: UnaryOp::Neg | UnaryOp::Deref | UnaryOp::AddrOf, .. } =>
             Err(SyntaxError::new(e.span,
                 "this expression's value is unused; if this line continues the one above, \
@@ -909,7 +909,7 @@ impl<'a> Parser<'a> {
     /// the returned function pointer itself carries the clause:
     /// `fn make() -> (fn(i32) -> i32 without Alloc)`.
     fn return_type(&mut self) -> PResult<Type<'a>> {
-        if self.eat(&Token::Arrow) { self.ty_inner(false) } else { Ok(Type::Void) }
+        if self.eat(&Token::Arrow) { self.ty_inner(false) } else { Ok(Type::unit()) }
     }
 
     /// One `name: Type` pair: a parameter, a struct field, a struct-style
@@ -1050,7 +1050,7 @@ impl<'a> Parser<'a> {
         // the built-in names are keywords, so they only ever appear unqualified:
         // `geo::i32` names a type called `i32` in `geo`.
         let scalar = match path.as_single() {
-            Some("void") => Some(Type::Void),
+            Some("opaque") => Some(Type::Opaque),
             Some("bool") => Some(Type::Bool),
             Some("i8") => Some(Type::Int8),
             Some("i16") => Some(Type::Int16),
@@ -1441,7 +1441,7 @@ impl<'a> Parser<'a> {
 impl<'a> Parser<'a> {
     /// A full expression.
     fn expr(&mut self) -> PResult<Expr<'a>> {
-        self.binary(0, true)
+        self.else_expr(true)
     }
 
     /// An expression in *head position*: the condition of an `if`/`while`, the
@@ -1451,7 +1451,138 @@ impl<'a> Parser<'a> {
     /// Anything bracketed is a full expression again, so
     /// `if x == (Limit { n: 1 }) { ... }` is how to write one.
     fn head_expr(&mut self) -> PResult<Expr<'a>> {
-        self.binary(0, false)
+        self.else_expr(false)
+    }
+
+    /// Right-associative `expr else rhs`, `expr else(e) rhs`, `expr else { ... }`,
+    /// `expr else(e) { ... }`, or `expr else return/break/continue`.
+    ///
+    /// Touching `else(` (no whitespace between `else` and `(`) starts an error
+    /// binder `else(e) ...`; a spaced `else (expr)` parses as a normal
+    /// parenthesized fallback expression.
+    fn else_expr(&mut self, allow_struct: bool) -> PResult<Expr<'a>> {
+        let start = self.pos;
+        let left = self.binary(0, allow_struct)?;
+        if !self.at(&Token::Else) {
+            return Ok(left);
+        }
+        let else_end = self.toks[self.pos].span.end;
+        self.pos += 1;
+
+        let binding = if self.at(&Token::LParen) && self.toks[self.pos].span.start == else_end {
+            self.pos += 1;
+            let name_span = self.here();
+            let name = self.expect_var("an error binding name")?;
+            self.expect(&Token::RParen, "`)` after error binding name")?;
+            Some(Metadata::new(name, name_span))
+        } else {
+            None
+        };
+
+        let rhs_start = self.pos;
+        let (stmts, fallback) = match self.peek() {
+            Some(Token::LBrace) => {
+                if !allow_struct {
+                    return Err(SyntaxError::new(self.here(),
+                        "a block after `else` in a condition needs parentheses: `(expr else { ... })`"));
+                }
+                self.else_block()?
+            }
+            Some(Token::Return) => {
+                self.pos += 1;
+                let value = if self.at_term()
+                    || matches!(self.peek(), Some(Token::RParen | Token::RBracket | Token::Comma))
+                {
+                    None
+                } else {
+                    Some(self.else_expr(allow_struct)?)
+                };
+                let s = Metadata::new(StmtNode::Return(value), self.span_from(rhs_start));
+                (vec![s], None)
+            }
+            Some(Token::Break) => {
+                self.pos += 1;
+                let s = Metadata::new(StmtNode::Break, self.span_from(rhs_start));
+                (vec![s], None)
+            }
+            Some(Token::Continue) => {
+                self.pos += 1;
+                let s = Metadata::new(StmtNode::Continue, self.span_from(rhs_start));
+                (vec![s], None)
+            }
+            _ => {
+                let fb = self.else_expr(allow_struct)?;
+                (Vec::new(), Some(Box::new(fb)))
+            }
+        };
+
+        Ok(Metadata::new(ExprNode::Else {
+            expr: Box::new(left),
+            binding,
+            stmts,
+            fallback,
+            drops: Vec::new(),
+        }, self.span_from(start)))
+    }
+
+    /// `{ stmts; optional_tail_expr }` for `else { ... }` / `else(e) { ... }`.
+    fn else_block(&mut self) -> PResult<(Vec<Stmt<'a>>, Option<Box<Expr<'a>>>)> {
+        self.expect(&Token::LBrace, "`{`")?;
+        let mut stmts = Vec::new();
+        self.semis();
+        while !self.eat(&Token::RBrace) {
+            if self.at_end() {
+                return Err(self.expected("`}`"));
+            }
+            // Keyword-led statements never act as a tail expression.
+            if matches!(self.peek(), Some(
+                Token::Let | Token::If | Token::While | Token::For | Token::Match
+                | Token::Continue | Token::Break | Token::Return
+            )) {
+                stmts.push(self.stmt()?);
+                self.semis();
+                continue;
+            }
+            let stmt_start = self.pos;
+            let left = self.expr()?;
+            let op = match (self.peek(), self.peek_at(1)) {
+                (Some(Token::Assign), _) => { self.pos += 1; Some(None) }
+                (Some(Token::OpAssign(op)), _) => { self.pos += 1; Some(Some(*op)) }
+                (Some(Token::BinaryOp(BinaryOp::Lt)), Some(Token::BinaryOp(BinaryOp::Le))) => { self.pos += 2; Some(Some(BinaryOp::Shl)) }
+                (Some(Token::BinaryOp(BinaryOp::Gt)), Some(Token::BinaryOp(BinaryOp::Ge))) => { self.pos += 2; Some(Some(BinaryOp::Shr)) }
+                _ => None,
+            };
+            if let Some(op) = op {
+                let value = self.expr()?;
+                self.term()?;
+                let node = if let Some(op) = op {
+                    let Some(read) = dup_place(&left) else {
+                        return Err(SyntaxError::new(left.span, format!(
+                            "the target of `{op}=` is evaluated twice, so it cannot contain a call - \
+                             bind the call's result to a `let` first")));
+                    };
+                    let value = Metadata::new(ExprNode::Binary {
+                        op, left: Box::new(read), right: Box::new(value),
+                    }, self.span_from(stmt_start));
+                    StmtNode::Assign { left, value }
+                } else {
+                    StmtNode::Assign { left, value }
+                };
+                stmts.push(Metadata::new(node, self.span_from(stmt_start)));
+                self.semis();
+                continue;
+            }
+            // If this expression is the last item before `}`, it is the block's
+            // fallback value (no `unused_value_check` needed).
+            self.semis();
+            if self.eat(&Token::RBrace) {
+                return Ok((stmts, Some(Box::new(left))));
+            }
+            // Otherwise it was a mid-block expression statement.
+            unused_value_check(&left)?;
+            stmts.push(Metadata::new(StmtNode::Expr(left), self.span_from(stmt_start)));
+        }
+        Ok((stmts, None))
     }
 
     /// The binary operator here, its binding power, and how many tokens it is.

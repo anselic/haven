@@ -11,10 +11,10 @@ struct B { n: i32 }
 extend B: Node { fn value(*self) -> i32 { return self.n * 2 } }
 
 @repr(C)
-struct Vt { call: fn(*void) -> i32 }
+struct Vt { call: fn(*opaque) -> i32 }
 
 // a generic wrapper: recover the concrete type and dispatch its trait method.
-fn wrap<P: Node>(p: *void) -> i32 {
+fn wrap<P: Node>(p: *opaque) -> i32 {
     let self: *P = ptr_cast::<*P>(p)
     return self.value()
 }
@@ -25,7 +25,7 @@ fn vt_of<P: Node>() -> Vt {
 }
 
 // a plain (non-generic) callback, referenced as a const fn-pointer.
-fn plain(p: *void) -> i32 { return 7 }
+fn plain(p: *opaque) -> i32 { return 7 }
 const CONST_VT: Vt = Vt { call: plain }
 
 // a generic fn-pointer in a *const* initializer (turbofish fully concrete).
@@ -36,12 +36,12 @@ fn main() -> i32 {
     let a: A = A { n: 5 }
     let b: B = B { n: 5 }
 
-    print("const="); println(CONST_VT.call(ptr_cast::<*void>(&a)))   // 7
-    print("const-generic="); println(A_VT.call(ptr_cast::<*void>(&a))) // 105
+    print("const="); println(CONST_VT.call(ptr_cast::<*opaque>(&a)))   // 7
+    print("const-generic="); println(A_VT.call(ptr_cast::<*opaque>(&a))) // 105
 
     let va: Vt = vt_of::<A>()
     let vb: Vt = vt_of::<B>()
-    print("A="); println(va.call(ptr_cast::<*void>(&a)))  // 105
-    print("B="); println(vb.call(ptr_cast::<*void>(&b)))  // 10
+    print("A="); println(va.call(ptr_cast::<*opaque>(&a)))  // 105
+    print("B="); println(vb.call(ptr_cast::<*opaque>(&b)))  // 10
     return 0
 }

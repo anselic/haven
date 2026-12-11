@@ -3,7 +3,7 @@
 // `without Alloc` block copy of the shape a process callback does.
 import std/mem
 
-fn process(out: *f32, inp: *f32, n: u64) -> void without Alloc {
+fn process(out: *f32, inp: *f32, n: u64) -> () without Alloc {
     mem::copy::<f32>(out, inp, n)
 }
 

@@ -31,6 +31,7 @@ fn check_export_type<'a>(
         // TODO check if this is correct
         Type::Array(inner, _) =>
             Err(format!("fixed-size array type '[{}; N]' is not allowed in @export functions, use a raw pointer '*{}' and an explicit length parameter instead", inner, inner)),
+        Type::Tuple(fields) if fields.is_empty() => Ok(()),
         Type::Tuple(_) => Err("tuple types are not allowed in @export functions".into()),
         Type::Slice(inner) =>
             Err(format!("slice type '{}' is not allowed in @export functions, use a raw pointer '*{}' and an explicit length parameter instead", ty, inner)),
@@ -46,7 +47,7 @@ fn check_export_type<'a>(
         // pointer to a pointer (`char**`).
         Type::Pointer(inner) => match &**inner {
             Type::Named { .. }
-            | Type::Void | Type::Bool
+            | Type::Opaque | Type::Bool
             | Type::Int8 | Type::Int16 | Type::Int32 | Type::Int64
             | Type::Uint8 | Type::Uint16 | Type::Uint32 | Type::Uint64
             | Type::Float32 | Type::Float64
@@ -111,10 +112,11 @@ fn check_export_type<'a>(
             Ok(())
         }
         // these are all fine across FFI
-        Type::Void | Type::Bool
+        Type::Bool
         | Type::Int8 | Type::Int16 | Type::Int32 | Type::Int64
         | Type::Uint8 | Type::Uint16 | Type::Uint32 | Type::Uint64
         | Type::Float32 | Type::Float64 => Ok(()),
+        Type::Opaque => Err("`opaque` can only be used behind a pointer (`*opaque`)".into()),
     }
 }
 
@@ -396,9 +398,14 @@ fn check_toplevel<'a>(
                 cx.insert(pname, Some(Binding::Param(pname)), resolved);
             }
 
+            cx.current_return_type = Some(return_ty.clone());
             for stmt in body {
-                check_stmt(cx, &return_ty, stmt).inspect_err(|_| cx.abandon_inference())?;
+                check_stmt(cx, &return_ty, stmt).inspect_err(|_| {
+                    cx.current_return_type = None;
+                    cx.abandon_inference();
+                })?;
             }
+            cx.current_return_type = None;
             // every type the body left open is decided (or reported) here,
             // before anything reads the recorded types.
             cx.finish_inference()?;
@@ -406,7 +413,7 @@ fn check_toplevel<'a>(
             // a non-void function must return on every path, or control can fall
             // off the end with no value. structural over the body, so it also
             // covers generic templates (return_type may still hold `Param`s).
-            if return_ty != Type::Void && !body.iter().any(|s| always_returns(s, &cx.node_types)) {
+            if !return_ty.is_unit() && !body.iter().any(|s| always_returns(s, &cx.node_types)) {
                 cx.pop_scope();
                 cx.generics = Vec::new();
                 cx.const_generics = Vec::new();
@@ -560,6 +567,8 @@ pub fn typecheck_program<'a>(
     cx.delete_trait = defs.lang().delete;
     cx.eq_trait = defs.lang().eq;
     cx.ord_trait = defs.lang().ord;
+    cx.option_enum = defs.lang().option;
+    cx.result_enum = defs.lang().result;
 
     // --- forward declaration pass
 

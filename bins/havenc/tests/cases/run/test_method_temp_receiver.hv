@@ -33,7 +33,7 @@ struct Point {
     fn sum(*self) -> i32 { return self.x + self.y }
     /// returns another temporary, to be the receiver of a further call.
     fn doubled(*self) -> Point { return Point { x: self.x * 2, y: self.y * 2 } }
-    fn bump(*self) -> void { self.x = self.x + 100 }
+    fn bump(*self) -> () { self.x = self.x + 100 }
 }
 
 const GP: Point = Point { x: 1, y: 2 }

@@ -915,6 +915,12 @@ fn self_subst_expr<'a>(e: &mut Expr<'a>, target: &Type<'a>, head: Option<&Path<'
             self_subst_expr(left, target, head, assoc);
             self_subst_expr(right, target, head, assoc);
         }
+        ExprNode::Else { expr, stmts, fallback, drops, .. } => {
+            self_subst_expr(expr, target, head, assoc);
+            for s in stmts { self_subst_stmt(s, target, head, assoc); }
+            if let Some(fb) = fallback { self_subst_expr(fb, target, head, assoc); }
+            for s in drops { self_subst_stmt(s, target, head, assoc); }
+        }
         _ => {}
     }
 }
@@ -1068,6 +1074,12 @@ impl<'a> GenericRename<'a> {
             ExprNode::Index { slice, index } => { self.expr(slice); self.expr(index); }
             ExprNode::Unary { operand, .. } => self.expr(operand),
             ExprNode::Binary { left, right, .. } => { self.expr(left); self.expr(right); }
+            ExprNode::Else { expr, stmts, fallback, drops, .. } => {
+                self.expr(expr);
+                for s in stmts { self.stmt(s); }
+                if let Some(fb) = fallback { self.expr(fb); }
+                for s in drops { self.stmt(s); }
+            }
             _ => {}
         }
     }
@@ -1170,6 +1182,13 @@ fn refresh_ids_expr(e: &mut Expr<'_>) {
         ExprNode::Binary { left, right, .. } => {
             refresh_ids_expr(left);
             refresh_ids_expr(right);
+        }
+        ExprNode::Else { expr, binding, stmts, fallback, drops } => {
+            refresh_ids_expr(expr);
+            if let Some(b) = binding { b.refresh_id(); }
+            for s in stmts { refresh_ids_stmt(s); }
+            if let Some(fb) = fallback { refresh_ids_expr(fb); }
+            for s in drops { refresh_ids_stmt(s); }
         }
         _ => {}
     }
@@ -2455,6 +2474,17 @@ impl<'x, 'a> Rewriter<'x, 'a> {
             }
             ExprNode::Slice(elems) | ExprNode::Tuple(elems) => for el in elems { self.expr(el, gparams); },
             ExprNode::Repeat { value, .. } => self.expr(value, gparams),
+            ExprNode::Else { expr, binding, stmts, fallback, drops } => {
+                self.expr(expr, gparams);
+                let mark = self.locals.len();
+                if let Some(b) = binding {
+                    self.locals.push(b.value);
+                }
+                for s in stmts { self.stmt(s, gparams); }
+                if let Some(fb) = fallback { self.expr(fb, gparams); }
+                for s in drops { self.stmt(s, gparams); }
+                self.locals.truncate(mark);
+            }
             // a name used as a value: rewrite it to the mangled top-level name,
             // unless a param/local shadows it (then it's a local read, leave it),
             // or it names an enum variant (which stays a `Path`). taking a
@@ -2897,6 +2927,12 @@ fn collect_path_heads<'a>(
             }
             ExprNode::Repeat { value, .. } => walk_expr(value, out),
             ExprNode::Access { base, .. } => walk_expr(base, out),
+            ExprNode::Else { expr, stmts, fallback, drops, .. } => {
+                walk_expr(expr, out);
+                for s in stmts { walk_stmt(s, out); }
+                if let Some(fb) = fallback { walk_expr(fb, out); }
+                for s in drops { walk_stmt(s, out); }
+            }
             _ => {}
         }
     }
@@ -3706,14 +3742,25 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
     let mut lang_errs: Vec<Error> = Vec::new();
     for (i, m) in modules.iter().enumerate() {
         for tl in &m.items {
-            let TopLevelNode::Trait { name, attributes, .. } = &tl.value else { continue };
+            let (name, attributes, is_enum) = match &tl.value {
+                TopLevelNode::Trait { name, attributes, .. } => (*name, attributes, false),
+                TopLevelNode::Enum { name, attributes, .. } => (*name, attributes, true),
+                _ => continue,
+            };
             let Some(attr) = attributes.iter().find(|a| a.value.name == LANG_ATTR) else { continue };
             // `check_attributes` already rejected a `@lang` with no value or an
             // unrecognized one, so this names something in `LANG_ITEMS`.
             let item = attr.value.scalar().unwrap_or_default();
+            let expects_enum = matches!(item, "option" | "result");
+            if is_enum != expects_enum {
+                let kind = if expects_enum { "an enum" } else { "a trait" };
+                lang_errs.push(Error::new(attr.span, format!(
+                    "`@{}({})` must be placed on {}", LANG_ATTR, item, kind)));
+                continue;
+            }
             // The AST's `def` is filled by name resolution, which has not run
             // yet; the module's own symbol table already has the identity.
-            let Some(sym) = symtabs[i].structs.get(*name) else { continue };
+            let Some(sym) = symtabs[i].structs.get(name) else { continue };
 
             // The prelude may define a lang item itself or take it from one of
             // its direct dependencies. This lets a richer prelude re-export a
@@ -3738,13 +3785,13 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
             let reexported_by_prelude = modules.iter().any(|pm| {
                 pm.prelude_pkg && pm.mod_attrs.iter().any(|a| a.value.name == PRELUDE_ATTR)
                     && pm.imports.iter().zip(&pm.import_keys).any(|(imp, target)| {
-                        if !imp.is_pub || !imp.symbols.as_ref().is_some_and(|names| names.contains(name)) {
+                        if !imp.is_pub || !imp.symbols.as_ref().is_some_and(|names| names.contains(&name)) {
                             return false;
                         }
                         let Some(ImportTarget::Module(key)) = target else { return false };
                         modules.iter().enumerate().any(|(ti, tm)|
                             defs.module(tm.mid).key == *key
-                                && symtabs[ti].structs.get(*name).is_some_and(|export| export.def == sym.def))
+                                && symtabs[ti].structs.get(name).is_some_and(|export| export.def == sym.def))
                     })
             });
             let delegated = direct_to_prelude && reexported_by_prelude;
@@ -3764,6 +3811,8 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                 "delete" => &mut lang.delete,
                 "eq" => &mut lang.eq,
                 "ord" => &mut lang.ord,
+                "option" => &mut lang.option,
+                "result" => &mut lang.result,
                 // reachable only if `LANG_ITEMS` grew without an arm here.
                 other => {
                     lang_errs.push(Error::new(attr.span, format!(

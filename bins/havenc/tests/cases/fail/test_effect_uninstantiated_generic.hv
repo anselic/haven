@@ -1,7 +1,7 @@
 //@ error: has effect clause `with []` but may allocate
 // Generic templates are effect-checked before monomorphization, so an invalid
 // library generic fails even when nothing instantiates it.
-extern malloc(n: u64) -> *void with Alloc
+extern malloc(n: u64) -> *opaque with Alloc
 
 pub fn bad<T>() with [] {
     malloc(8u64)

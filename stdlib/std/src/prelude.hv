@@ -8,7 +8,7 @@ pub import fmt { Display, print, println }
 pub import string { String }
 pub import vec { Vec }
 pub import core { Delete, abort, slice_len, slice_slice }
-pub import core/result { Result, Unit }
+pub import core/result { Result }
 pub import core/option { Option }
 pub import core/iter { IntoIterator, Iterator } // needed for `for` loops
 pub import core/cmp { Eq, Ord, Ordering } // what `==` and `<` dispatch through

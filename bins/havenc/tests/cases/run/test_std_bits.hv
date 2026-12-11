@@ -4,7 +4,7 @@
 // single high bit, a full word and a 32/64-bit boundary.
 import std/numeric
 
-fn show(x: u64) -> void {
+fn show(x: u64) -> () {
     println(x.count_ones())
     println(x.leading_zeros())
     println(x.trailing_zeros())

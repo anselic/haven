@@ -277,6 +277,15 @@ fn dirty_calls_expr<'a>(
         ExprNode::Struct { fields, .. } => fields.iter()
             .flat_map(|(_, value)| dirty_calls_expr(conforming, locals, bounds, r, value)).collect(),
         ExprNode::Access { base, .. } => dirty_calls_expr(conforming, locals, bounds, r, base),
+        ExprNode::Else { expr, binding, stmts, fallback, drops } => {
+            let mut dirty = dirty_calls_expr(conforming, locals, bounds, r, expr);
+            let mut inner_locals = locals.to_vec();
+            if let Some(b) = binding { inner_locals.push(b.value); }
+            for s in stmts { dirty.extend(dirty_calls_stmt(conforming, &mut inner_locals, bounds, r, s)); }
+            if let Some(fb) = fallback { dirty.extend(dirty_calls_expr(conforming, &inner_locals, bounds, r, fb)); }
+            for s in drops { dirty.extend(dirty_calls_stmt(conforming, &mut inner_locals, bounds, r, s)); }
+            dirty
+        }
         // no other expression kind contains a call
         _ => vec![],
     }
@@ -380,6 +389,14 @@ fn collect_calls_expr<'a>(
             for (_, value) in fields { collect_calls_expr(calls, locals, bounds, r, value); }
         }
         ExprNode::Access { base, .. } => collect_calls_expr(calls, locals, bounds, r, base),
+        ExprNode::Else { expr, binding, stmts, fallback, drops } => {
+            collect_calls_expr(calls, locals, bounds, r, expr);
+            let mut inner_locals = locals.to_vec();
+            if let Some(b) = binding { inner_locals.push(b.value); }
+            for s in stmts { collect_calls_stmt(calls, &mut inner_locals, bounds, r, s); }
+            if let Some(fb) = fallback { collect_calls_expr(calls, &inner_locals, bounds, r, fb); }
+            for s in drops { collect_calls_stmt(calls, &mut inner_locals, bounds, r, s); }
+        }
         _ => {}
     }
 }

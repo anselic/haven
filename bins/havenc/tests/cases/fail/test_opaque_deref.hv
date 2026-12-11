@@ -1,0 +1,7 @@
+//@ error: cannot dereference `*opaque`
+
+fn main() -> i32 {
+    let p: *opaque = null::<*opaque>()
+    let _x = *p
+    return 0
+}

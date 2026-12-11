@@ -243,7 +243,7 @@ fn package_lib_is_the_root_page_in_both_formats() {
     let source_path = package_dir.join("src/lib.hv");
     std::fs::write(
         &source_path,
-        "//! # Audio library\n//!\n//! Use **carefully**. <script>bad()</script>\n//!\n//! ```hv\n//! fn play() -> void\n//! ```\npub fn play() {}\n",
+        "//! # Audio library\n//!\n//! Use **carefully**. <script>bad()</script>\n//!\n//! ```hv\n//! fn play() -> ()\n//! ```\npub fn play() {}\n",
     )
     .unwrap();
     std::fs::write(package_dir.join("src/voice.hv"), "pub struct Voice {}\n").unwrap();

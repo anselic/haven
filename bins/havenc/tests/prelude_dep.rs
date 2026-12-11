@@ -74,13 +74,13 @@ fn mini_lib() -> Vec<(&'static str, &'static str)> {
         ("mini/lib.hv",
          "@!prelude\n\
           import text { shout }\n\
-          extern rt_puts(s: str) -> void;\n\
+          extern rt_puts(s: str) -> ();\n\
           @lang(delete)\n\
           pub trait Delete {\n\
           \x20   fn delete(*self);\n\
           }\n\
-          pub fn say(s: str) -> void { rt_puts(s); rt_puts(\"\\n\"); }\n\
-          pub fn yell(s: str) -> void { say(shout(s)); }\n\
+          pub fn say(s: str) -> () { rt_puts(s); rt_puts(\"\\n\"); }\n\
+          pub fn yell(s: str) -> () { say(shout(s)); }\n\
           pub fn double(x: i32) -> i32 { return x * 2; }\n"),
         // no import of `lib` here: `shout` calls `say`, which is in scope only
         // because this module's own package supplies the prelude.
@@ -226,12 +226,12 @@ fn two_prelude_dependencies_conflict_until_one_is_nominated() {
     scaffold(dir.path(), &[
         ("mini2/lib.hv",
          "@!prelude\n\
-          extern rt_puts(s: str) -> void;\n\
+          extern rt_puts(s: str) -> ();\n\
           @lang(delete)\n\
           pub trait Delete {\n\
           \x20   fn delete(*self);\n\
           }\n\
-          pub fn hush(s: str) -> void { rt_puts(s); }\n"),
+          pub fn hush(s: str) -> () { rt_puts(s); }\n"),
     ]);
     assert!(build_lib(dir.path(), "mini2/lib.hv", "mini2", &["--prelude", "mini2"],
                       &dir.path().join("mini2")).status.success());
@@ -332,12 +332,12 @@ fn std_stub() -> Vec<(&'static str, &'static str)> {
         ("stdsrc/lib.hv",
          "@!prelude\n\
           import text { shout }\n\
-          extern rt_puts(s: str) -> void;\n\
+          extern rt_puts(s: str) -> ();\n\
           @lang(delete)\n\
           pub trait Delete {\n\
           \x20   fn delete(*self);\n\
           }\n\
-          pub fn say(s: str) -> void { rt_puts(s); rt_puts(\"\\n\"); }\n\
+          pub fn say(s: str) -> () { rt_puts(s); rt_puts(\"\\n\"); }\n\
           pub fn double(x: i32) -> i32 { return x * 2; }\n"),
         ("stdsrc/text.hv",
          "pub fn shout(s: str) -> str { say(\"(shouting)\"); return s; }\n"),

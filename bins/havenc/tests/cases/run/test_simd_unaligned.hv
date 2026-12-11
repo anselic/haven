@@ -6,13 +6,13 @@
 import std/simd { simd_splat, simd_load, simd_store, simd_load_ptr, simd_store_ptr }
 
 @inline(never)
-fn twice(buf: [f32], off: u64) -> void {
+fn twice(buf: [f32], off: u64) -> () {
     let v: simd<f32, 4> = simd_load::<f32, 4>(buf, off)
     simd_store::<f32, 4>(buf, off, v + v)
 }
 
 @inline(never)
-fn add_one_ptr(p: *f64, off: u64) -> void {
+fn add_one_ptr(p: *f64, off: u64) -> () {
     let v: simd<f64, 2> = simd_load_ptr::<f64, 2>(p, off)
     let one: simd<f64, 2> = simd_splat::<f64, 2>(1.0f64)
     simd_store_ptr::<f64, 2>(p, off, v + one)

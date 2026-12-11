@@ -8,13 +8,13 @@
 //! are the primitives higher level containers like `Vec<T>` are built on.
 
 // backed by rt_alloc/rt_realloc/rt_free in std/c/rt.c (always linked in). the raw
-// externs deal in untyped `*void`; the generic wrappers add the typing + sizing.
+// externs deal in untyped `*opaque`; the generic wrappers add the typing + sizing.
 
 import core/option { Option }
 
-extern rt_alloc(size: u64) -> *void with Alloc
-extern rt_realloc(ptr: *void, size: u64) -> *void with Alloc
-extern rt_free(ptr: *void) with Alloc
+extern rt_alloc(size: u64) -> *opaque with Alloc
+extern rt_realloc(ptr: *opaque, size: u64) -> *opaque with Alloc
+extern rt_free(ptr: *opaque) with Alloc
 
 /// Allocate uninitialized room for `count` values of type `T`. Returns `Some(*T)`
 /// pointer on success, or `None` if the allocation failed or the byte size
@@ -27,8 +27,8 @@ pub fn alloc<T>(count: u64) -> Option<*T> {
     if elem != 0u64 && size / elem != count {
         return Option::None
     }
-    let ptr: *void = rt_alloc(size)
-    if ptr == null::<*void>() {
+    let ptr: *opaque = rt_alloc(size)
+    if ptr == null::<*opaque>() {
         return Option::None
     }
     return Option::Some(ptr_cast::<*T>(ptr))
@@ -45,8 +45,8 @@ pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
     if elem != 0u64 && size / elem != count {
         return Option::None
     }
-    let new_ptr: *void = rt_realloc(ptr_cast::<*void>(ptr), size)
-    if new_ptr == null::<*void>() {
+    let new_ptr: *opaque = rt_realloc(ptr_cast::<*opaque>(ptr), size)
+    if new_ptr == null::<*opaque>() {
         return Option::None
     }
     return Option::Some(ptr_cast::<*T>(new_ptr))
@@ -56,5 +56,5 @@ pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
 /// is undefined.
 @noalias
 pub fn dealloc<T>(ptr: *T) {
-    rt_free(ptr_cast::<*void>(ptr))
+    rt_free(ptr_cast::<*opaque>(ptr))
 }

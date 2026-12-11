@@ -23,7 +23,7 @@ extend Res {
     fn peek(*self) -> i32 { return self.id }
 }
 
-fn show(p: *Res) -> void { print("show "); println(p.id) }
+fn show(p: *Res) -> () { print("show "); println(p.id) }
 
 @export
 fn main() -> i32 {

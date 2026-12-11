@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn uninstantiated_generic_effect_violation_fails() {
-        let diags = late("extern malloc(n: u64) -> *void with Alloc\n\
+        let diags = late("extern malloc(n: u64) -> *opaque with Alloc\n\
                           pub fn bad<T>() with [] { malloc(8u64) }\n\
                           fn main() -> i32 { return 0 }\n");
         assert_eq!(diags.len(), 1, "{diags:?}");
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn uninstantiated_generic_transitive_and_method_violations_fail() {
-        let diags = late("extern malloc(n: u64) -> *void with Alloc\n\
+        let diags = late("extern malloc(n: u64) -> *opaque with Alloc\n\
                           fn helper<U>() { malloc(8u64) }\n\
                           pub fn bad<T>() with [] { helper::<T>() }\n\
                           pub struct Box<T> { x: T }\n\

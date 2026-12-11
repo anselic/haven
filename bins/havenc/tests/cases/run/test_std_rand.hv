@@ -5,7 +5,7 @@
 // use from a `without Alloc` callback, which is what the module exists for.
 import std/rand { Rng }
 
-fn noise_block(rng: *Rng, out: *f32, n: u64) -> void without Alloc {
+fn noise_block(rng: *Rng, out: *f32, n: u64) -> () without Alloc {
     let i: u64 = 0u64
     while i < n {
         out[i] = rng.bipolar_f32()

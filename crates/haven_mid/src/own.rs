@@ -469,11 +469,13 @@ impl<'a, 'c> Checker<'a, 'c> {
     }
 
     /// Walk an expression for the values it reads and the arguments it consumes.
-    fn visit(&mut self, e: &Expr<'a>) {
-        match &e.value {
+    fn visit(&mut self, e: &mut Expr<'a>) {
+        let span = e.span;
+        let id = e.id;
+        match &mut e.value {
             ExprNode::Var(_) => {
-                if let Some(b) = self.cx.resolved.get(&e.id).copied() {
-                    self.read(b, e.span, e.id);
+                if let Some(b) = self.cx.resolved.get(&id).copied() {
+                    self.read(b, span, id);
                 }
             }
             // a field access borrows its base. Statements have spilled an owning
@@ -528,7 +530,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                 match self.ty_of(value) {
                     Some(ty) if n > 1 && !self.model.is_copy(&ty) => {
                         let shown = self.cx.show(&ty);
-                        self.push(Error::new(e.span, format!(
+                        self.push(Error::new(span, format!(
                             "cannot repeat a '{}' into {} elements", shown, n))
                             .with_label(value.span, "it owns a resource")
                             .with_note("every slot would own the same resource and each would \
@@ -540,8 +542,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                 self.consume(value);
             }
             ExprNode::Call { func, args, .. } => {
-                if let Some(mc) = self.cx.method_calls.get(&e.id).cloned() {
-                    let ExprNode::Access { base, .. } = &func.value else {
+                if let Some(mc) = self.cx.method_calls.get(&id).cloned() {
+                    let ExprNode::Access { base, .. } = &mut func.value else {
                         unreachable!("method call callee is always a field access")
                     };
                     match mc.adjust {
@@ -551,9 +553,9 @@ impl<'a, 'c> Checker<'a, 'c> {
                         RecvAdjust::AsIs => self.consume(base),
                     }
                     if self.model.delete_fns.contains(mc.target) {
-                        self.push(Error::new(e.span, format!(
+                        self.push(Error::new(span, format!(
                             "'{}' is a destructor and cannot be called directly", DELETE_METHOD))
-                            .with_label(e.span, "calling it here would release the resource twice")
+                            .with_label(span, "calling it here would release the resource twice")
                             .with_note("it is called for you when the value is destroyed"));
                     }
                 } else {
@@ -563,14 +565,63 @@ impl<'a, 'c> Checker<'a, 'c> {
                     if let ExprNode::Var(name) = func.value
                         && self.model.delete_fns.contains(name)
                     {
-                        self.push(Error::new(e.span, format!(
+                        self.push(Error::new(span, format!(
                             "'{}' is a destructor and cannot be called directly", DELETE_METHOD))
-                            .with_label(e.span, "calling it here would release the resource twice")
+                            .with_label(span, "calling it here would release the resource twice")
                             .with_note("it is called for you when the value is destroyed"));
                     }
                     self.visit(func);
                 }
                 for a in args { self.consume(a); }
+            }
+            ExprNode::Else { expr: inner, binding, stmts, fallback, drops } => {
+                self.consume(inner);
+                let after_inner = self.moved.clone();
+                let scope_depth = self.scopes.len();
+                self.scopes.push(Vec::new());
+
+                // For `Result<T, E>`, register the error payload in the `else`
+                // scope so it is destroyed if unused (including when no `(e)`
+                // binder was written and `E` owns a resource).
+                let err_ty = self.ty_of(inner)
+                    .and_then(|t| t.def())
+                    .and_then(|d| self.cx.payloads.get(&(d, "Err")).copied())
+                    .map(|p| self.cx.types[&p].fields[0].1.clone());
+                if let Some(ety) = err_ty {
+                    if let Some(b) = binding.as_ref() {
+                        self.declare(Binding::Local(b.id), b.value, ety);
+                    } else if !self.model.drops_for(&ety).is_empty() {
+                        let synth = Metadata::new("$else_err", span);
+                        self.cx.node_types.insert(synth.id, ety.clone());
+                        self.declare(Binding::Local(synth.id), synth.value, ety);
+                        *binding = Some(synth);
+                    }
+                }
+
+                let mut new_stmts = Vec::with_capacity(stmts.len());
+                let mut diverged = false;
+                for s in std::mem::take(stmts) {
+                    if !diverged {
+                        diverged = self.one(s, &mut new_stmts);
+                    }
+                }
+                *stmts = new_stmts;
+
+                if !diverged {
+                    if let Some(fb) = fallback.as_mut() {
+                        self.consume(fb);
+                        if matches!(self.ty_of(fb), Some(Type::Never)) {
+                            diverged = true;
+                        }
+                    }
+                }
+
+                if !diverged {
+                    *drops = self.unwind(scope_depth, span);
+                }
+                self.scopes.pop();
+                let else_state = std::mem::replace(&mut self.moved, after_inner.clone());
+                self.moved = merge(&after_inner, after_inner.clone(), false, else_state, diverged);
             }
             _ => {}
         }
@@ -687,6 +738,10 @@ impl<'a, 'c> Checker<'a, 'c> {
                 }
                 for a in args { self.hoist_temps(a, decls); }
             }
+            ExprNode::Else { expr, .. } => {
+                // Only hoist out of `expr`; the `else` branch runs lazily.
+                self.hoist_temps(expr, decls);
+            }
             _ => {}
         }
     }
@@ -715,7 +770,7 @@ impl<'a, 'c> Checker<'a, 'c> {
 
     /// An expression in a position that takes its value: a `let` initializer, an
     /// argument, a field of a literal, the operand of `return`.
-    fn consume(&mut self, e: &Expr<'a>) {
+    fn consume(&mut self, e: &mut Expr<'a>) {
         self.visit(e);
         let Some(ty) = self.ty_of(e) else { return };
         if self.model.is_copy(&ty) { return; }
@@ -805,6 +860,10 @@ impl<'a, 'c> Checker<'a, 'c> {
             ExprNode::Call { func, args, .. } => {
                 self.walk_reads(func, f);
                 for a in args { self.walk_reads(a, f); }
+            }
+            ExprNode::Else { expr, fallback, .. } => {
+                self.walk_reads(expr, f);
+                if let Some(fb) = fallback { self.walk_reads(fb, f); }
             }
             _ => {}
         }
@@ -1183,13 +1242,13 @@ impl<'a, 'c> Checker<'a, 'c> {
         // destructor is always `fn(*T)`.
         let func = self.expr(ExprNode::Var(target), Type::Function {
             params: vec![ptr_ty],
-            return_type: Box::new(Type::Void),
+            return_type: Box::new(Type::unit()),
             effects: None,
         }, span);
         let call = self.expr(ExprNode::Call {
             type_prefix: 0,
             func: Box::new(func), type_args: Vec::new(), args: vec![addr],
-        }, Type::Void, span);
+        }, Type::unit(), span);
         Metadata::new(StmtNode::Expr(call), span)
     }
 
@@ -1319,8 +1378,8 @@ impl<'a, 'c> Checker<'a, 'c> {
         }
 
         match value {
-            StmtNode::Expr(e) => {
-                self.visit(&e);
+            StmtNode::Expr(mut e) => {
+                self.visit(&mut e);
                 // `drop_in_place` is the one call this pass rewrites rather than
                 // just checks: it names work only this pass knows how to emit.
                 if let Some(elem_ty) = self.drop_in_place_target(&e) {
@@ -1353,8 +1412,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                 diverged
             }
 
-            StmtNode::Declare { name, ty, value } => {
-                self.consume(&value);
+            StmtNode::Declare { name, ty, mut value } => {
+                self.consume(&mut value);
                 // mono filled in the type of a bare `let`, so it is present here
                 // whether or not the source wrote it.
                 let declared = ty.clone().expect("monomorphization fills in every `let` type");
@@ -1365,8 +1424,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                 false
             }
 
-            StmtNode::Assign { left, value } => {
-                self.consume(&value);
+            StmtNode::Assign { mut left, mut value } => {
+                self.consume(&mut value);
                 if let Some((owner, view_name, pat_span)) = self.overlapping_active_view(&left) {
                     self.report_active_view_conflict(
                         "overwrite", "overwritten", span, owner, view_name, pat_span,
@@ -1399,7 +1458,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                         // the left side is read: `x.f = ...` needs a live `x`,
                         // and overwriting an owning field, deref, or match
                         // payload view in place would leak the replaced value.
-                        self.visit(&left);
+                        self.visit(&mut left);
                         if let Some(ty) = self.ty_of(&left)
                             && !self.model.is_copy(&ty) {
                                 let shown = self.cx.show(&ty);
@@ -1415,8 +1474,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                 false
             }
 
-            StmtNode::If { condition, then_branch, else_branch } => {
-                self.visit(&condition);
+            StmtNode::If { mut condition, then_branch, else_branch } => {
+                self.visit(&mut condition);
                 let entry = self.moved.clone();
                 let (then_branch, then_div) = self.branch(then_branch);
                 let then_state = std::mem::replace(&mut self.moved, entry.clone());
@@ -1439,11 +1498,11 @@ impl<'a, 'c> Checker<'a, 'c> {
                 then_div && else_div
             }
 
-            StmtNode::While { condition, body } => {
+            StmtNode::While { mut condition, body } => {
                 // Snapshot before `condition` so a move in the condition itself
                 // (`while take(r) { ... }`) is checked against the back-edges.
                 let pre_cond = self.moved.clone();
-                self.visit(&condition);
+                self.visit(&mut condition);
                 let after_cond = self.moved.clone();
                 let depth = self.scopes.len();
                 self.loops.push(LoopCtx {
@@ -1523,10 +1582,10 @@ impl<'a, 'c> Checker<'a, 'c> {
                 diverged
             }
 
-            StmtNode::Match { scrutinee, arms } => {
+            StmtNode::Match { mut scrutinee, arms } => {
                 // payload bindings are views into the scrutinee's storage rather
                 // than copies, so an arm borrows rather than takes.
-                self.visit(&scrutinee);
+                self.visit(&mut scrutinee);
                 let scrutinee_ty = self.ty_of(&scrutinee);
                 let scrutinee_root = self.root(&scrutinee);
                 let scrutinee_path = self.place_path(&scrutinee);
@@ -1604,8 +1663,8 @@ impl<'a, 'c> Checker<'a, 'c> {
                 true
             }
 
-            StmtNode::Return(Some(e)) => {
-                self.consume(&e);
+            StmtNode::Return(Some(mut e)) => {
+                self.consume(&mut e);
                 // Expand `return drop_in_place::<T>(p, n)` in a `void` fn just
                 // like `StmtNode::Expr`, so elements are actually destroyed and
                 // effects checking sees the destructor calls.
@@ -1622,7 +1681,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                 let drops = self.unwind(0, span);
                 if drops.is_empty() {
                     out.push(Metadata { span, id, value: StmtNode::Return(Some(e)) });
-                } else if self.ret_ty == Type::Void {
+                } else if self.ret_ty.is_unit() {
                     // nothing carries a value out, so the owners can go first -
                     // as long as the returned expression does not read them.
                     if let Some(b) = self.first_dropped_read(&e) {

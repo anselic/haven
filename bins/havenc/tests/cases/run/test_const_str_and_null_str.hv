@@ -6,7 +6,7 @@ import std/alloc { alloc, dealloc }
 
 extern strlen(s: str) -> u64 with []
 
-// a `str` initializer in a const global — previously rejected as non-constant.
+// a `str` initializer in a const global â€” previously rejected as non-constant.
 const GREETING: str = "hello, world"
 
 // a const of a struct that *contains* a str field, to prove nested lowering.
@@ -14,11 +14,11 @@ const GREETING: str = "hello, world"
 struct Named { id: u32, label: str }
 const THING: Named = Named { id: 7u32, label: "widget" }
 
-// walk a NULL-terminated char** (built with `null::<str>()`) and count entries —
+// walk a NULL-terminated char** (built with `null::<str>()`) and count entries â€”
 // exactly how a CLAP `features` list is consumed.
 fn count_until_null(arr: *str) -> u32 {
     let n: u32 = 0u32
-    while ptr_cast::<*void>(arr[n]) != null::<*void>() {
+    while ptr_cast::<*opaque>(arr[n]) != null::<*opaque>() {
         n = n + 1u32
     }
     return n

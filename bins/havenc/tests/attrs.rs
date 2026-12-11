@@ -19,9 +19,9 @@ fn scaled(x: f32) -> f32 { return x * 2.0; }
 fn plain(x: f32) -> f32 { return x * 2.0; }
 
 @noalias
-fn disjoint(a: *f32, b: *f32) -> void {}
+fn disjoint(a: *f32, b: *f32) -> () {}
 
-fn may_alias(a: *f32, b: *f32) -> void {}
+fn may_alias(a: *f32, b: *f32) -> () {}
 
 fn main() -> i32 {
     let a: i32 = hot(1) + cold(1);
@@ -374,7 +374,7 @@ fn escaped_slot(p: *i32, q: *i32) -> i32 {
 }
 fn with_global(p: *i32) -> i32 { *p = 6; return GLOBAL; }
 fn callback_body() {}
-fn callback(p: *i32, f: fn() -> void) { *p = 7; f(); }
+fn callback(p: *i32, f: fn() -> ()) { *p = 7; f(); }
 fn calls_leaf(p: *i32) -> i32 { return leaf(p, p, 1); }
 fn slice_access(p: *i32, s: [i32]) -> i32 { *p = 8; return s[0u64]; }
 fn aggregate(p: *Pair) -> Pair { return *p; }

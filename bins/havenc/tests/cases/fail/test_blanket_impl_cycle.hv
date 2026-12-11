@@ -8,7 +8,7 @@ trait B {}
 extend I: A where I: B {}
 extend I: B where I: A {}
 
-fn needs_a<T: A>(value: T) -> void {}
+fn needs_a<T: A>(value: T) -> () {}
 
 fn main() -> i32 {
     needs_a::<i32>(1)

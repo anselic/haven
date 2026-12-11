@@ -2,6 +2,7 @@
 //! Methods that extract a value consume the `Result`; `unwrap` and `expect` abort
 //! on the wrong variant.
 
+@lang(result)
 pub enum Result<T, E> {
     Ok(T),
     Err(E),
@@ -82,8 +83,3 @@ pub enum Result<T, E> {
         }
     }
 }
-
-/// The unit type: a single value carrying no information, for a `Result` whose
-/// success case has nothing to hand back (`Result<Unit, E>`, as `fs::mkdir`
-/// returns). It is the stand-in for `()`.
-pub enum Unit { Unit }

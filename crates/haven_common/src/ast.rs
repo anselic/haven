@@ -404,7 +404,8 @@ impl<'a> Display for Path<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type<'a> {
-    Void, Bool,
+    /// Opaque pointee type, valid only behind a pointer (`*opaque`), for C `void*`.
+    Opaque, Bool,
     Int8, Int16, Int32, Int64,
     Uint8, Uint16, Uint32, Uint64,
     Float32, Float64,
@@ -470,6 +471,16 @@ pub enum Type<'a> {
 }
 
 impl<'a> Type<'a> {
+    /// The unit type `()`, represented as the 0-element tuple.
+    pub fn unit() -> Self {
+        Type::Tuple(Vec::new())
+    }
+
+    /// Whether this is the unit type `()`.
+    pub fn is_unit(&self) -> bool {
+        matches!(self, Type::Tuple(fields) if fields.is_empty())
+    }
+
     /// A named type as written, before resolution.
     pub fn path(path: Path<'a>) -> Self {
         Type::Path { path, args: Vec::new(), span: Loc::unknown() }
@@ -531,7 +542,7 @@ impl<'a> Display for Type<'a> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         use Type::*;
         match self {
-            Void => write!(f, "void"),
+            Opaque => write!(f, "opaque"),
             Bool => write!(f, "bool"),
             Uint8 => write!(f, "u8"), Uint16 => write!(f, "u16"), Uint32 => write!(f, "u32"), Uint64 => write!(f, "u64"),
             Int8 => write!(f, "i8"), Int16 => write!(f, "i16"), Int32 => write!(f, "i32"), Int64 => write!(f, "i64"),
@@ -804,6 +815,24 @@ pub enum ExprNode<'a> {
         name: NameRef<'a>,
         type_args: Vec<GenericArg<'a>>,
     },
+    /// `expr else fallback` / `expr else(e) { ... }` / `expr else(e) fallback`.
+    /// Unwraps `Option<T>` or `Result<T, E>` lazily; on `None` / `Err(e)`, runs
+    /// `stmts` (with optional `binding` for `e` on `Result`) and evaluates `fallback`
+    /// (or diverges if `fallback` is `None`).
+    Else {
+        expr: Box<Expr<'a>>,
+        /// Optional error binder `e` from `else(e) ...` (only valid on `Result`).
+        /// Carries a node id so `Binding::Local(id)` uniquely identifies it.
+        binding: Option<Metadata<&'a str>>,
+        /// Statements executed on the failure path before `fallback`.
+        stmts: Vec<Stmt<'a>>,
+        /// Value expression on the failure path, or `None` when `stmts` diverges
+        /// (e.g. `else return ...`, `else break`, `else { return ... }`).
+        fallback: Option<Box<Expr<'a>>>,
+        /// Drops for `binding` and locals declared in `stmts`, run after `fallback`
+        /// is evaluated and before jumping to the merge block; filled by `own`.
+        drops: Vec<Stmt<'a>>,
+    },
 }
 
 impl<'a> Display for ExprNode<'a> {
@@ -872,6 +901,14 @@ impl<'a> Display for ExprNode<'a> {
                     format!("::<{}>", type_args.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", "))
                 };
                 write!(f, "{}{}", name, turbofish)
+            }
+            ExprNode::Else { expr, binding, fallback, .. } => {
+                match (binding, fallback) {
+                    (Some(b), Some(fb)) => write!(f, "({} else({}) {})", expr.value, b.value, fb.value),
+                    (Some(b), None) => write!(f, "({} else({}) {{ ... }})", expr.value, b.value),
+                    (None, Some(fb)) => write!(f, "({} else {})", expr.value, fb.value),
+                    (None, None) => write!(f, "({} else {{ ... }})", expr.value),
+                }
             }
         }
     }
@@ -1351,7 +1388,7 @@ pub const KNOWN_ATTRIBUTES: &[AttrSpec] = &[
     },
     AttrSpec {
         name: LANG_ATTR, value: AttrValue::Always, values: Some(crate::defs::LANG_ITEMS),
-        targets: &[AttrTarget::Trait],
+        targets: &[AttrTarget::Trait, AttrTarget::Enum],
     },
     AttrSpec {
         name: PRELUDE_ATTR, value: AttrValue::Never, values: None,

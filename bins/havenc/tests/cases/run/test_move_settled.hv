@@ -8,7 +8,7 @@
 
 struct Res { id: i32 }
 
-fn note(what: str, id: i32) -> void { print(what); print(" "); println(id) }
+fn note(what: str, id: i32) -> () { print(what); print(" "); println(id) }
 
 extend Res {
     fn make(id: i32) -> Self { note("make", id); return Self { id: id } }
@@ -19,7 +19,7 @@ extend Res: Delete {
 
 enum Got { Ok(Res), Err(i32) }
 
-fn take(r: Res) -> void { note("take", r.id) }
+fn take(r: Res) -> () { note("take", r.id) }
 
 fn get(id: i32, ok: bool) -> Got {
     if ok { return Got::Ok(Res::make(id)) }
@@ -27,21 +27,21 @@ fn get(id: i32, ok: bool) -> Got {
 }
 
 /// `if` with no `else`: the missing `else` grows one that destroys the owner
-fn if_no_else(id: i32, move_it: bool) -> void {
+fn if_no_else(id: i32, move_it: bool) -> () {
     let r = Res::make(id)
     if move_it { take(r) }
     note("after if", id)
 }
 
 /// `if`/`else` moving on one side only
-fn if_else(id: i32, move_it: bool) -> void {
+fn if_else(id: i32, move_it: bool) -> () {
     let r = Res::make(id)
     if move_it { take(r) } else { note("kept", id) }
     note("after if", id)
 }
 
 /// two owners settled in one branch go in reverse declaration order
-fn two_owners(move_them: bool) -> void {
+fn two_owners(move_them: bool) -> () {
     let a = Res::make(10)
     let b = Res::make(11)
     if move_them { take(a); take(b) }
@@ -49,7 +49,7 @@ fn two_owners(move_them: bool) -> void {
 }
 
 /// a named enum: moving the payload in one arm moves the enum
-fn match_named(id: i32, ok: bool) -> void {
+fn match_named(id: i32, ok: bool) -> () {
     let g = get(id, ok)
     match g {
         .Ok(r) -> { take(r) }
@@ -59,7 +59,7 @@ fn match_named(id: i32, ok: bool) -> void {
 }
 
 /// the reported case: the scrutinee is a temporary the pass spilled itself
-fn match_temp(id: i32, ok: bool) -> void {
+fn match_temp(id: i32, ok: bool) -> () {
     match get(id, ok) {
         .Ok(r) -> { take(r) }
         .Err(e) -> { note("err", e) }
@@ -80,7 +80,7 @@ fn match_diverge(id: i32, which: i32) -> i32 {
 }
 
 /// nested: settled inside the inner `if`, then again at the outer one
-fn nested(id: i32, outer: bool, inner: bool) -> void {
+fn nested(id: i32, outer: bool, inner: bool) -> () {
     let r = Res::make(id)
     if outer {
         if inner { take(r) }

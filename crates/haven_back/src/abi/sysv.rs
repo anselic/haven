@@ -264,7 +264,7 @@ fn leaf_class(ty: &Type, size: usize) -> Class {
         | Type::Pointer(_) | Type::Function { .. } => Class::Integer,
         Type::Slice(_) | Type::Str => Class::Integer,
         Type::Named { .. } => Class::Integer,
-        Type::Void => Class::None,
+        Type::Opaque => Class::None,
         Type::Array(..) | Type::Tuple(..) => {
             unreachable!("aggregates are handled by classify_into, not leaf_class")
         }

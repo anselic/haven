@@ -23,7 +23,7 @@ extend B: Meta {
     fn make() -> B { return B { n: 20 } }
     fn val(*self) -> i32 { return self.n }
 }
-fn describe<P: Meta>() -> void {
+fn describe<P: Meta>() -> () {
     println(P::tag())
     print("scale="); println(P::scale(5))
     let v: P = P::make()

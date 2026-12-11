@@ -16,7 +16,7 @@
 struct Device { id: u32, live: bool, ticks: i32 }
 
 fn dev_init(d: *Device) -> bool { d.live = true; return true }
-fn dev_deinit(d: *Device) -> void { d.live = false }
+fn dev_deinit(d: *Device) -> () { d.live = false }
 fn dev_poll(d: *Device, n: u32) -> i32 {
     d.ticks = d.ticks + numerical_cast::<i32>(n)
     return d.ticks
@@ -28,7 +28,7 @@ struct Entry {
     v_minor: u32,
     v_revision: u32,
     init: fn(*Device) -> bool,
-    deinit: fn(*Device) -> void,
+    deinit: fn(*Device) -> (),
     poll: fn(*Device, u32) -> i32,
 }
 

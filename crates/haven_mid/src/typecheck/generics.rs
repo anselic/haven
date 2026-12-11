@@ -859,6 +859,8 @@ pub(crate) fn check_type_resolves<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Result
             // stage.
             Ok(())
         }
+        Type::Pointer(inner) if **inner == Type::Opaque => Ok(()),
+        Type::Opaque => Err("`opaque` can only be used behind a pointer (`*opaque`)".to_string()),
         Type::Pointer(inner)
         | Type::Array(inner, _)
         | Type::Slice(inner)

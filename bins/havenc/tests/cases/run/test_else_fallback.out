@@ -1,0 +1,17 @@
+lazy some: 10
+fallback ran!
+lazy none: 999
+chain: 7
+spaced paren: 7
+touching binder: 25
+neg: -1 -2
+loop sum: 6
+in block: 5
+drop block local 9
+block val: 50
+drop owned err 88
+owned err val: 123
+wrapped: 13
+missing
+convert ok: 50
+unit err: not 42

@@ -11,23 +11,23 @@
 
 // libc takes untyped pointers and byte counts. The wrappers below convert
 // from typed pointers and element counts. These externs do not allocate.
-extern memcpy(dst: *void, src: *void, n: u64) -> *void with []
-extern memmove(dst: *void, src: *void, n: u64) -> *void with []
-extern memset(dst: *void, c: i32, n: u64) -> *void with []
-extern memcmp(a: *void, b: *void, n: u64) -> i32 with []
+extern memcpy(dst: *opaque, src: *opaque, n: u64) -> *opaque with []
+extern memmove(dst: *opaque, src: *opaque, n: u64) -> *opaque with []
+extern memset(dst: *opaque, c: i32, n: u64) -> *opaque with []
+extern memcmp(a: *opaque, b: *opaque, n: u64) -> i32 with []
 
 /// Copy `count` elements from `src` to `dst`. The buffers must not overlap.
 /// Use `copy_overlapping` if they might; overlap here is undefined behavior.
 @noalias
 pub fn copy<T>(dst: *T, src: *T, count: u64) without Alloc {
-    memcpy(ptr_cast::<*void>(dst), ptr_cast::<*void>(src), count * sizeof::<T>())
+    memcpy(ptr_cast::<*opaque>(dst), ptr_cast::<*opaque>(src), count * sizeof::<T>())
 }
 
 /// Copy `count` elements from `src` to `dst`, allowing overlap.
 /// The result is as if the source bytes were saved before writing. Use this
 /// when shifting elements within a buffer, such as during insertion or removal.
 pub fn copy_overlapping<T>(dst: *T, src: *T, count: u64) without Alloc {
-    memmove(ptr_cast::<*void>(dst), ptr_cast::<*void>(src), count * sizeof::<T>())
+    memmove(ptr_cast::<*opaque>(dst), ptr_cast::<*opaque>(src), count * sizeof::<T>())
 }
 
 /// Fill `count` slots with copies of `value`. Requires a `Copy` element type.
@@ -50,7 +50,7 @@ pub fn set<T>(dst: *T, value: T, count: u64) without Alloc {
 /// values. Any resources owned by overwritten values are not freed.
 @noalias
 pub fn zero<T>(dst: *T, count: u64) without Alloc {
-    memset(ptr_cast::<*void>(dst), 0, count * sizeof::<T>())
+    memset(ptr_cast::<*opaque>(dst), 0, count * sizeof::<T>())
 }
 
 /// Compare the raw bytes of `count` elements. Returns a negative number if
@@ -59,7 +59,7 @@ pub fn zero<T>(dst: *T, count: u64) without Alloc {
 /// This is not numeric ordering or value equality. For example, +0.0 and -0.0
 /// have different bytes, and struct padding is included in the comparison.
 pub fn compare<T>(a: *T, b: *T, count: u64) -> i32 without Alloc {
-    return memcmp(ptr_cast::<*void>(a), ptr_cast::<*void>(b), count * sizeof::<T>())
+    return memcmp(ptr_cast::<*opaque>(a), ptr_cast::<*opaque>(b), count * sizeof::<T>())
 }
 
 /// Whether the buffers have identical bytes across `count` elements.

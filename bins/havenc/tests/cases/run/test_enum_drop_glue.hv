@@ -22,7 +22,7 @@ import std/vec { Vec }
 
 struct Res { id: i32 }
 
-fn note(what: str, id: i32) -> void { print(what); print(" "); println(id) }
+fn note(what: str, id: i32) -> () { print(what); print(" "); println(id) }
 
 extend Res {
     fn make(id: i32) -> Self { note("make", id); return Self { id: id } }
@@ -40,44 +40,44 @@ enum Deep { Zero, Wrap(Maybe) }               // an enum inside an enum
 struct Holds { m: Maybe, tag: i32 }
 
 /// the live variant owns, so its payload is destroyed
-fn some() -> void { let m: Maybe = Maybe::Some(Res::make(1)) }
+fn some() -> () { let m: Maybe = Maybe::Some(Res::make(1)) }
 
 /// the live variant owns nothing: the match falls to `_` and nothing runs
-fn none() -> void { let m: Maybe = Maybe::None; println("none") }
+fn none() -> () { let m: Maybe = Maybe::None; println("none") }
 
 /// two payload fields in one variant: one path each, so two matches
-fn two() -> void { let p: Pair = Pair::Two(Res::make(2), Res::make(3)) }
+fn two() -> () { let p: Pair = Pair::Two(Res::make(2), Res::make(3)) }
 
 /// a variant of the same enum that owns less still works
-fn one() -> void { let p: Pair = Pair::One(Res::make(4)) }
+fn one() -> () { let p: Pair = Pair::One(Res::make(4)) }
 
 /// a struct-style variant destructures by position all the same - the payload
 /// struct's fields are in declaration order either way
-fn named() -> void { let n: Named = Named::At { r: Res::make(5), k: 7i32 } }
+fn named() -> () { let n: Named = Named::At { r: Res::make(5), k: 7i32 } }
 
 /// reached through a struct field: the path is [field, payload]
-fn in_struct() -> void { let h: Holds = Holds { m: Maybe::Some(Res::make(6)), tag: 0 } }
+fn in_struct() -> () { let h: Holds = Holds { m: Maybe::Some(Res::make(6)), tag: 0 } }
 
 /// an array of enums: a loop whose body is a match, and only the live variants
 /// of each element are destroyed
-fn in_array() -> void {
+fn in_array() -> () {
     let a: [Maybe; 3] = [Maybe::Some(Res::make(7)), Maybe::None, Maybe::Some(Res::make(8))]
 }
 
 /// an array inside a payload: a match whose body is a loop
-fn arr_payload() -> void { let a: Arr = Arr::Cells([Res::make(9), Res::make(10)]) }
+fn arr_payload() -> () { let a: Arr = Arr::Cells([Res::make(9), Res::make(10)]) }
 
 /// an enum inside an enum: nested matches
-fn deep() -> void { let d: Deep = Deep::Wrap(Maybe::Some(Res::make(11))) }
+fn deep() -> () { let d: Deep = Deep::Wrap(Maybe::Some(Res::make(11))) }
 
 /// ... and the inner variant being empty stops the walk at the inner match
-fn deep_none() -> void { let d: Deep = Deep::Wrap(Maybe::None); println("deep none") }
+fn deep_none() -> () { let d: Deep = Deep::Wrap(Maybe::None); println("deep none") }
 
 /// the generic enum this was all really for, after monomorphization
-fn generic() -> void { let o: Option<Res> = Option::Some::<Res>(Res::make(12)) }
+fn generic() -> () { let o: Option<Res> = Option::Some::<Res>(Res::make(12)) }
 
 /// `Vec`'s runtime `drop_in_place` loop, with a match inside it
-fn heap() -> void {
+fn heap() -> () {
     let v: Vec<Maybe> = Vec::<Maybe>::new()
     v.push(Maybe::Some(Res::make(13)))
     v.push(Maybe::None)
@@ -92,7 +92,7 @@ enum Custom { Nil, Held(Res) }
 extend Custom: Delete {
     fn delete(*self) { println("custom delete") }
 }
-fn custom() -> void { let c: Custom = Custom::Held(Res::make(15)) }
+fn custom() -> () { let c: Custom = Custom::Held(Res::make(15)) }
 
 fn mk(id: i32) -> Maybe { return Maybe::Some(Res::make(id)) }
 
@@ -114,14 +114,14 @@ fn take(m: Maybe) -> Res {
         Maybe::None -> { return Res::make(99) }
     }
 }
-fn moved_out() -> void {
+fn moved_out() -> () {
     let m: Maybe = Maybe::Some(Res::make(17))
     let r: Res = take(m)
     println("took")
 }
 
 /// ... and the same from a spilled temporary
-fn moved_from_temp() -> void {
+fn moved_from_temp() -> () {
     let r: Res = take(mk(18))
     println("took temp")
 }

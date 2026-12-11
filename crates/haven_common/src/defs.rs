@@ -28,7 +28,7 @@ use bumpalo::Bump;
 use crate::ast::{FileId, GenericArg, GenericParam, Receiver, Span, Type};
 
 /// Names accepted by `@lang(...)`.
-pub const LANG_ITEMS: &[&str] = &["delete", "eq", "ord"];
+pub const LANG_ITEMS: &[&str] = &["delete", "eq", "ord", "option", "result"];
 
 /// Compiler-known definitions resolved from the prelude.
 /// Fields are `None` only when compiling without a prelude.
@@ -43,6 +43,10 @@ pub struct LangItems {
     /// `trait Ord` - what `<`, `<=`, `>` and `>=` call on a type the machine
     /// can't order by itself (anything but a number or a vector of them).
     pub ord: Option<DefId>,
+    /// `enum Option<T>` - what `else` unwraps for optional values.
+    pub option: Option<DefId>,
+    /// `enum Result<T, E>` - what `else` unwraps for fallible values.
+    pub result: Option<DefId>,
 }
 
 /// Identity of one top-level definition.
@@ -118,7 +122,7 @@ pub enum TyHead {
     Blanket,
     /// A struct, enum or enum-payload definition, generic template included.
     Def(DefId),
-    Void, Bool,
+    Opaque, Bool,
     Int8, Int16, Int32, Int64,
     Uint8, Uint16, Uint32, Uint64,
     Float32, Float64,
@@ -133,7 +137,7 @@ impl TyHead {
     pub fn of(ty: &Type<'_>) -> Option<Self> {
         Some(match ty {
             Type::Named { def, .. } => TyHead::Def(*def),
-            Type::Void => TyHead::Void,
+            Type::Opaque => TyHead::Opaque,
             Type::Bool => TyHead::Bool,
             Type::Int8 => TyHead::Int8,
             Type::Int16 => TyHead::Int16,
@@ -164,7 +168,7 @@ impl TyHead {
     /// such as the `i32` in `i32::from(x)`. Structural types have no keyword.
     pub fn of_builtin(name: &str) -> Option<Self> {
         Some(match name {
-            "void" => TyHead::Void,
+            "opaque" => TyHead::Opaque,
             "bool" => TyHead::Bool,
             "i8"   => TyHead::Int8,
             "i16"  => TyHead::Int16,
@@ -203,7 +207,7 @@ impl TyHead {
         match self {
             TyHead::Blanket => "blanket",
             TyHead::Def(_) => "ty",
-            TyHead::Void => "void", TyHead::Bool => "bool",
+            TyHead::Opaque => "opaque", TyHead::Bool => "bool",
             TyHead::Int8 => "i8", TyHead::Int16 => "i16", TyHead::Int32 => "i32", TyHead::Int64 => "i64",
             TyHead::Uint8 => "u8", TyHead::Uint16 => "u16", TyHead::Uint32 => "u32", TyHead::Uint64 => "u64",
             TyHead::Float32 => "f32", TyHead::Float64 => "f64",

@@ -169,10 +169,10 @@ pub fn check_extern<'a>(
     }
 
     let values = attr.value.values();
-    let returns_void = matches!(return_type, Type::Void);
+    let returns_void = return_type.is_unit();
     if values.len() == 1 && returns_void {
         return Err((
-            "an extern returning `void` must name the overloaded parameters".to_string(),
+            "an extern returning `()` must name the overloaded parameters".to_string(),
             format!("the suffix comes from the return type by default; list parameter names, \
                      e.g. `@{INFER_ATTR}({}, {})`", values[0],
                 params.first().map_or("x", |(name, _)| *name))));
@@ -180,7 +180,7 @@ pub fn check_extern<'a>(
     for word in &values[1..] {
         match resolve_source(word, params) {
             Some(Source::Return) if returns_void => return Err((
-                "`return` names no type: this extern returns `void`".to_string(),
+                "`return` names no type: this extern returns `()`".to_string(),
                 "list the parameters whose types select the overload".to_string())),
             Some(_) => {}
             None => return Err((
@@ -230,7 +230,7 @@ mod tests {
             "llvm.vector.reduce.fadd.v2f64");
 
         let exact = LlvmIntrinsic::Exact("llvm.x86.sse.rcp.ps".to_string());
-        assert_eq!(exact.symbol(&[], &Type::Void).unwrap(), "llvm.x86.sse.rcp.ps");
+        assert_eq!(exact.symbol(&[], &Type::unit()).unwrap(), "llvm.x86.sse.rcp.ps");
     }
 
     #[test]

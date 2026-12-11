@@ -121,6 +121,12 @@ impl<'w, 'a> Walker<'w, 'a> {
             ExprNode::Index { slice, index } => { self.expr(slice); self.expr(index); }
             ExprNode::Unary { operand, .. } => self.expr(operand),
             ExprNode::Binary { left, right, .. } => { self.expr(left); self.expr(right); }
+            ExprNode::Else { expr, stmts, fallback, drops, .. } => {
+                self.expr(expr);
+                for s in stmts { self.stmt(s); }
+                if let Some(fb) = fallback { self.expr(fb); }
+                for s in drops { self.stmt(s); }
+            }
             ExprNode::FnRef { .. } => unreachable!("FnRef eliminated by monomorphization"),
             ExprNode::Bool(_)
             | ExprNode::Int8(_) | ExprNode::Int16(_) | ExprNode::Int32(_) | ExprNode::Int64(_)

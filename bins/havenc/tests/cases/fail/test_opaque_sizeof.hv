@@ -1,0 +1,6 @@
+//@ error: `opaque` can only be used behind a pointer
+
+fn main() -> i32 {
+    let _n = sizeof::<opaque>()
+    return 0
+}

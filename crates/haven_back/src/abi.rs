@@ -157,7 +157,8 @@ impl Abi {
 /// data-carrying enum. A field-less enum is a bare scalar and is not.
 pub(crate) fn is_aggregate<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> bool {
     match ty {
-        Type::Array(..) | Type::Tuple(..) => true,
+        Type::Array(..) => true,
+        Type::Tuple(fields) => !fields.is_empty(),
         Type::Named { def, .. } => !matches!(
             types.get(def),
             Some(TypeInfo { enum_: Some(EnumRepr { has_payload: false, .. }), .. }) | None,

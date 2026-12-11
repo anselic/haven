@@ -266,7 +266,7 @@ mod tests {
                     generics: vec![],
                     where_bounds: vec![],
                     params: vec![],
-                    return_type: Type::Void,
+                    return_type: Type::unit(),
                     body: vec![],
                 },
                 Span::unknown(),
@@ -280,7 +280,7 @@ mod tests {
                     effect_clause: clause,
                     generics: vec![],
                     params: vec![],
-                    return_type: Type::Void,
+                    return_type: Type::unit(),
                 },
                 Span::unknown(),
             ));

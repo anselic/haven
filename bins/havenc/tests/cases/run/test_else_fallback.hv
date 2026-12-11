@@ -1,0 +1,125 @@
+// End-to-end tests for `else` and `else(e)` fallback expressions:
+// laziness, right-associative chaining, control flow, block tail expressions,
+// spaced `else (expr)` vs touching `else(e) expr`, and dropping unused owning errors.
+
+enum InnerErr { Bad(i32) }
+enum OuterErr { Wrapped(i32), Missing }
+
+struct OwnedErr { code: i32 }
+extend OwnedErr: Delete {
+    fn delete(*self) with Alloc, IO {
+        let code = (*self).code
+        println(f"drop owned err {code}")
+    }
+}
+
+struct BlockLocal { id: i32 }
+extend BlockLocal: Delete {
+    fn delete(*self) with Alloc, IO {
+        let id = (*self).id
+        println(f"drop block local {id}")
+    }
+}
+
+fn expensive_fallback() -> i32 with Alloc, IO {
+    println("fallback ran!")
+    return 999
+}
+
+fn maybe(x: i32) -> Option<i32> {
+    if x > 0 { return Some(x) }
+    return None
+}
+
+fn fallible(ok: bool) -> Result<i32, InnerErr> {
+    if ok { return Ok(42) }
+    return Err(InnerErr::Bad(13))
+}
+
+fn convert_err(ok: bool, opt: Option<i32>) -> Result<i32, OuterErr> {
+    let a = fallible(ok) else(e) {
+        match e {
+            Bad(c) -> return Err(OuterErr::Wrapped(c))
+        }
+    }
+    let b = opt else return Err(OuterErr::Missing)
+    return Ok(a + b)
+}
+
+fn work_unit(n: i32) -> Result<(), str> {
+    if n == 42 { return Ok(()) }
+    return Err("not 42")
+}
+
+fn main() -> i32 with Alloc, IO {
+    // Laziness: fallback does NOT run when Some
+    let a = maybe(10) else expensive_fallback()
+    println(f"lazy some: {a}")
+    let b = maybe(-1) else expensive_fallback()
+    println(f"lazy none: {b}")
+
+    // Right-associative chaining
+    let c = maybe(-1) else maybe(-2) else maybe(7) else 0
+    println(f"chain: {c}")
+
+    // Spaced `else (expr)` vs touching `else(e) expr`
+    let d = maybe(-1) else (3 + 4)
+    println(f"spaced paren: {d}")
+    let res_err: Result<i32, i32> = Err(20)
+    let e_val = res_err else(e) (e + 5)
+    println(f"touching binder: {e_val}")
+
+    // Prefix `-1` right after `else(e)` (and after a newline)
+    let res_neg1: Result<i32, i32> = Err(1)
+    let neg1 = res_neg1 else(e) -1
+    let res_neg2: Result<i32, i32> = Err(2)
+    let neg2 = res_neg2 else(e)
+        -2
+    println(f"neg: {neg1} {neg2}")
+
+    // `else break` in a loop
+    let sum: i32 = 0
+    let i: i32 = 3
+    while true {
+        let v = maybe(i) else break
+        sum += v
+        i -= 1
+    }
+    println(f"loop sum: {sum}")
+
+    // Block with local + tail expression (local drops after tail expr)
+    let r_blk: Result<i32, i32> = Err(5)
+    let blk_val = r_blk else(code) {
+        let loc = BlockLocal { id: 9 }
+        println(f"in block: {code}")
+        code * 10
+    }
+    println(f"block val: {blk_val}")
+
+    // Unused owning error payload is dropped on `else default`
+    let r_own: Result<i32, OwnedErr> = Err(OwnedErr { code: 88 })
+    let own_val = r_own else 123
+    println(f"owned err val: {own_val}")
+
+    // Error conversion with `else(e)` and `Option -> Result` with `else return`
+    match convert_err(false, Some(1)) {
+        Ok(_) -> println("bad")
+        Err(e) -> match e {
+            Wrapped(c) -> println(f"wrapped: {c}")
+            Missing -> println("missing")
+        }
+    }
+    match convert_err(true, None) {
+        Ok(_) -> println("bad")
+        Err(e) -> match e {
+            Wrapped(_) -> println("wrapped")
+            Missing -> println("missing")
+        }
+    }
+    let cok = convert_err(true, Some(8)).unwrap()
+    println(f"convert ok: {cok}")
+
+    work_unit(42) else(e) { println(f"unit err: {e}") }
+    work_unit(41) else(e) { println(f"unit err: {e}") }
+    return 0
+}

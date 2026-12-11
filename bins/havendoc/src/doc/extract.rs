@@ -799,7 +799,7 @@ fn fmt_effects(clause: &Option<haven_common::ast::Metadata<haven_common::ast::Ef
 /// A signature's return type as written: ` -> T`, or nothing for `void`.
 fn fmt_ret(ty: &Type<'_>) -> String {
     match ty {
-        Type::Void => String::new(),
+        t if t.is_unit() => String::new(),
         ty => format!(" -> {ty}"),
     }
 }

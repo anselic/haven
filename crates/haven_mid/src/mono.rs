@@ -226,7 +226,7 @@ fn const_literal<'a>(cb: &ConstBind<'a>) -> ExprNode<'a> {
 fn mangle_ty<'a>(defs: &Defs<'a>, arena: &'a Bump, ty: &Type<'a>) -> String {
     let mangle_ty = |t: &Type<'a>| mangle_ty(defs, arena, t);
     match ty {
-        Type::Void => "void".into(),
+        Type::Opaque => "opaque".into(),
         Type::Bool => "bool".into(),
         Type::Int8 => "i8".into(),
         Type::Int16 => "i16".into(),
@@ -868,6 +868,13 @@ impl<'p, 'a> Mono<'p, 'a> {
                 elems.into_iter().map(|e| self.inline_global_refs(e, inits, stack)).collect()),
             ExprNode::Tuple(elems) => ExprNode::Tuple(
                 elems.into_iter().map(|e| self.inline_global_refs(e, inits, stack)).collect()),
+            ExprNode::Else { expr, binding, stmts, fallback, drops } => ExprNode::Else {
+                expr: Box::new(self.inline_global_refs(*expr, inits, stack)),
+                binding,
+                stmts,
+                fallback: fallback.map(|fb| Box::new(self.inline_global_refs(*fb, inits, stack))),
+                drops,
+            },
             other => other,
         };
         Metadata { value: node, id, span }
@@ -1193,6 +1200,13 @@ impl<'p, 'a> Mono<'p, 'a> {
                     right: Box::new(self.rebuild_expr(right, b)),
                 }
             }
+            ExprNode::Else { expr: inner, binding, stmts, fallback, drops } => ExprNode::Else {
+                expr: Box::new(self.rebuild_expr(inner, b)),
+                binding: binding.as_ref().map(|bind| Metadata::new(bind.value, bind.span)),
+                stmts: stmts.iter().map(|s| self.rebuild_stmt(s, b)).collect(),
+                fallback: fallback.as_ref().map(|fb| Box::new(self.rebuild_expr(fb, b))),
+                drops: drops.iter().map(|s| self.rebuild_stmt(s, b)).collect(),
+            },
             // leaves: copy as-is (fresh id)
             ExprNode::Bool(v) => ExprNode::Bool(*v),
             ExprNode::Int8(v) => ExprNode::Int8(*v),

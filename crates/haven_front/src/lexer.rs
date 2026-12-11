@@ -496,6 +496,17 @@ pub(crate) fn insert_newlines<'a>(
     // what its `{` will open.
     let mut header: Option<(usize, Opens)> = None;
 
+    // whether `out[i]` is the `)` closing a touching `else(ident)` binder
+    // rather than an expression's closing paren.
+    let is_else_binder_rparen = |out: &[Metadata<Token<'a>>], i: usize| -> bool {
+        i >= 3
+            && matches!(out[i].value, Token::RParen)
+            && matches!(out[i - 1].value, Token::Var(_))
+            && matches!(out[i - 2].value, Token::LParen)
+            && matches!(out[i - 3].value, Token::Else)
+            && out[i - 3].span.end == out[i - 2].span.start
+    };
+
     // can `tok` be the last token of a statement?
     let can_end = |out: &[Metadata<Token<'a>>], i: usize| -> bool {
         let tok = &out[i];
@@ -504,7 +515,8 @@ pub(crate) fn insert_newlines<'a>(
             // what follows it.
             Token::Var(name) => !SOFT_KEYWORDS.contains(name),
             t if is_literal(t) => true,
-            Token::RParen | Token::RBracket | Token::RBrace
+            Token::RParen => !is_else_binder_rparen(out, i),
+            Token::RBracket | Token::RBrace
             | Token::Return | Token::Break | Token::Continue => true,
             // a `>` touching the token before it closes generic arguments
             // (`let v: Vec<T>`); a spaced one is a comparison awaiting its right side.
@@ -530,7 +542,8 @@ pub(crate) fn insert_newlines<'a>(
             {
                 let operand = match &prev.value {
                     Token::Var(name) => !SOFT_KEYWORDS.contains(name),
-                    Token::RParen | Token::RBracket => true,
+                    Token::RParen => !is_else_binder_rparen(&out, prev_i),
+                    Token::RBracket => true,
                     t => is_literal(t),
                 };
                 if operand {

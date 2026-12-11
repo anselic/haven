@@ -1,5 +1,5 @@
 // The framework bridge: a generic layer that turns a user type into a C-shaped
-// vtable plus an opaque `*void` handle, so the driver never names the concrete
+// vtable plus an opaque `*opaque` handle, so the driver never names the concrete
 // type. This is the whole trick a plugin framework rests on - a monomorphized
 // generic fn *is* a function address, so `bridge_*::<P>` can be stored in a
 // struct field and called back through.
@@ -7,31 +7,31 @@
 // Distinct from `run/test_fn_ptr_generic.hv`, which pins generic fn-pointers in
 // value and const positions: what is exercised here is the round trip - a trait
 // *static* method reached through a type parameter (`P::name()`, no self), state
-// handed out as `*void` and cast back, and a mutation through that handle
+// handed out as `*opaque` and cast back, and a mutation through that handle
 // landing on the caller's own value.
 
 trait Effect {
     fn name() -> str
     fn make() -> Self
     fn apply(*self, x: i32) -> i32
-    fn tune(*self, k: i32) -> void
+    fn tune(*self, k: i32) -> ()
 }
 
 // The C-shaped operations table. Nothing in it mentions a concrete effect.
 @repr(C)
 struct Ops {
     name: fn() -> str,
-    apply: fn(*void, i32) -> i32,
-    tune: fn(*void, i32) -> void,
+    apply: fn(*opaque, i32) -> i32,
+    tune: fn(*opaque, i32) -> (),
 }
 
 // the generic bridges: recover `P` from the opaque handle and dispatch.
 fn bridge_name<P: Effect>() -> str { return P::name() }
-fn bridge_apply<P: Effect>(p: *void, x: i32) -> i32 {
+fn bridge_apply<P: Effect>(p: *opaque, x: i32) -> i32 {
     let self: *P = ptr_cast::<*P>(p)
     return self.apply(x)
 }
-fn bridge_tune<P: Effect>(p: *void, k: i32) -> void {
+fn bridge_tune<P: Effect>(p: *opaque, k: i32) -> () {
     let self: *P = ptr_cast::<*P>(p)
     self.tune(k)
 }
@@ -50,7 +50,7 @@ extend Scale: Effect {
     fn name() -> str { return "scale" }
     fn make() -> Self { return Self { k: 2 } }
     fn apply(*self, x: i32) -> i32 { return x * self.k }
-    fn tune(*self, k: i32) -> void { self.k = k }
+    fn tune(*self, k: i32) -> () { self.k = k }
 }
 
 struct Bias { b: i32 }
@@ -58,11 +58,11 @@ extend Bias: Effect {
     fn name() -> str { return "bias" }
     fn make() -> Self { return Self { b: 5 } }
     fn apply(*self, x: i32) -> i32 { return x + self.b }
-    fn tune(*self, k: i32) -> void { self.b = k }
+    fn tune(*self, k: i32) -> () { self.b = k }
 }
 
 // the driver: takes a table and a handle, and is not generic at all.
-fn drive(ops: *Ops, handle: *void, x: i32) -> i32 {
+fn drive(ops: *Ops, handle: *opaque, x: i32) -> i32 {
     print(ops.name())
     print("=")
     return ops.apply(handle, x)
@@ -72,16 +72,16 @@ fn drive(ops: *Ops, handle: *void, x: i32) -> i32 {
 fn main() -> i32 {
     let s: Scale = Scale::make()
     let s_ops: Ops = ops_of::<Scale>()
-    println(drive(&s_ops, ptr_cast::<*void>(&s), 21))  // scale=42
+    println(drive(&s_ops, ptr_cast::<*opaque>(&s), 21))  // scale=42
 
     let b: Bias = Bias::make()
     let b_ops: Ops = ops_of::<Bias>()
-    println(drive(&b_ops, ptr_cast::<*void>(&b), 21))  // bias=26
+    println(drive(&b_ops, ptr_cast::<*opaque>(&b), 21))  // bias=26
 
     // a write through the opaque handle has to land on `s` itself.
-    s_ops.tune(ptr_cast::<*void>(&s), 10)
+    s_ops.tune(ptr_cast::<*opaque>(&s), 10)
     println(s.k)                                       // 10
-    println(drive(&s_ops, ptr_cast::<*void>(&s), 21))  // scale=210
+    println(drive(&s_ops, ptr_cast::<*opaque>(&s), 21))  // scale=210
 
     return 0
 }

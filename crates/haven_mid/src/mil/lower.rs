@@ -33,7 +33,7 @@ fn emit_tuple_pattern_tests<'a>(
     }
 }
 
-fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
+pub(crate) fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
     // a preceding statement may have diverged (`abort(...)`), terminating this
     // block with `unreachable`; anything after it is dead. Don't emit into a
     // terminated block.
@@ -68,6 +68,10 @@ fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
             // calls fill `slot` directly via `store_target`; anything else
             // (copies from vars/fields/derefs, or intrinsics that ignore
             // `store_target`) copies into `slot`.
+            if ty.is_unit() {
+                let _ = lower_expr(cx, value);
+                return;
+            }
             if is_aggregate_ty(ty, &cx.enums) {
                 let (slot, _) = cx.env[&binding];
                 let direct = matches!(
@@ -389,7 +393,9 @@ fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
             }
             let value_ty = cx.node_types[&expr.id].clone();
             let ret_ty = cx.current_return_type.clone();
-            if is_aggregate_ty(&ret_ty, &cx.enums) {
+            if ret_ty.is_unit() {
+                cx.terminate(Terminator::Return(None));
+            } else if is_aggregate_ty(&ret_ty, &cx.enums) {
                 // copy the aggregate into the caller-provided sret slot, ret void
                 let src = match val {
                     Value::Reg(r) => r,
@@ -410,33 +416,75 @@ fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
 /// Allocas can be emitted upfront in the entry block.
 fn collect_locals<'a>(stmt: &Stmt<'a>, enums: &HashMap<DefId, EnumDef<'a>>, out: &mut Vec<(usize, &'a str, Type<'a>)>) {
     match &stmt.value {
-        StmtNode::Declare { name, .. } => {
+        StmtNode::Expr(e) => collect_locals_expr(e, enums, out),
+        StmtNode::Declare { name, value, .. } => {
+            collect_locals_expr(value, enums, out);
             let ty = stmt.declared_ty().clone();
             // A `let x: !` local has no storage: its only valid initializer is a
             // diverging expression, which terminates the block before the binding
             // is reached (the Declare arm bails on `is_terminated`). Never alloca a
             // bottom-typed slot - `size_of(!)` panics and no value ever fills it.
-            if ty == Type::Never {
+            if ty == Type::Never || ty.is_unit() {
                 return;
             }
             // Hoist every local variable (scalars and aggregates alike) to the
             // entry block so loop-local bindings never grow the stack dynamically.
             out.push((stmt.id, name, ty));
         }
+        StmtNode::Assign { left, value } => {
+            collect_locals_expr(left, enums, out);
+            collect_locals_expr(value, enums, out);
+        }
         StmtNode::Block(stmts) => {
             for s in stmts { collect_locals(s, enums, out); }
         }
-        StmtNode::If { then_branch, else_branch, .. } => {
+        StmtNode::If { condition, then_branch, else_branch } => {
+            collect_locals_expr(condition, enums, out);
             collect_locals(then_branch, enums, out);
             if let Some(e) = else_branch { collect_locals(e, enums, out); }
         }
-        StmtNode::While { body, .. } => {
+        StmtNode::While { condition, body } => {
+            collect_locals_expr(condition, enums, out);
             collect_locals(body, enums, out);
         }
-        StmtNode::Match { arms, .. } => {
+        StmtNode::Match { scrutinee, arms } => {
+            collect_locals_expr(scrutinee, enums, out);
             for (_pat, body) in arms { collect_locals(body, enums, out); }
         }
-        // rest should have no declarations
+        StmtNode::Return(Some(e)) => collect_locals_expr(e, enums, out),
+        StmtNode::Return(None) | StmtNode::Break | StmtNode::Continue => {}
+    }
+}
+
+fn collect_locals_expr<'a>(expr: &Expr<'a>, enums: &HashMap<DefId, EnumDef<'a>>, out: &mut Vec<(usize, &'a str, Type<'a>)>) {
+    match &expr.value {
+        ExprNode::Access { base, .. } | ExprNode::Unary { operand: base, .. } | ExprNode::Repeat { value: base, .. } => {
+            collect_locals_expr(base, enums, out);
+        }
+        ExprNode::Index { slice, index } => {
+            collect_locals_expr(slice, enums, out);
+            collect_locals_expr(index, enums, out);
+        }
+        ExprNode::Binary { left, right, .. } => {
+            collect_locals_expr(left, enums, out);
+            collect_locals_expr(right, enums, out);
+        }
+        ExprNode::Struct { fields, .. } => {
+            for (_, v) in fields { collect_locals_expr(v, enums, out); }
+        }
+        ExprNode::Slice(elems) | ExprNode::Tuple(elems) => {
+            for e in elems { collect_locals_expr(e, enums, out); }
+        }
+        ExprNode::Call { func, args, .. } => {
+            collect_locals_expr(func, enums, out);
+            for a in args { collect_locals_expr(a, enums, out); }
+        }
+        ExprNode::Else { expr, stmts, fallback, drops, .. } => {
+            collect_locals_expr(expr, enums, out);
+            for s in stmts { collect_locals(s, enums, out); }
+            if let Some(fb) = fallback { collect_locals_expr(fb, enums, out); }
+            for s in drops { collect_locals(s, enums, out); }
+        }
         _ => {}
     }
 }
@@ -632,7 +680,7 @@ fn lower_function<'a>(cx: &mut LowerCtx<'a>, func: &TopLevel<'a>) -> LoweredSig<
             }
 
             if cx.blocks.iter().find(|b| b.id == cx.current_block).unwrap().terminator.is_none() {
-                if *return_type == Type::Void {
+                if return_type.is_unit() {
                     cx.terminate(Terminator::Return(None));
                 } else {
                     // typecheck's all-paths-return analysis guarantees every path
@@ -686,7 +734,7 @@ pub fn lower<'a>(
         node_types: typecheck_context.node_types.clone(),
         resolved: typecheck_context.resolved.clone(),
         method_calls: typecheck_context.method_calls.clone(),
-        current_return_type: Type::Void,
+        current_return_type: Type::unit(),
         sret_param: None,
         store_target: None,
         strings: Vec::new(),

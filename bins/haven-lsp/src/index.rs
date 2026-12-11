@@ -584,6 +584,18 @@ impl<'c, 'a> Builder<'c, 'a> {
                 self.expr(left);
                 self.expr(right);
             }
+            ExprNode::Else { expr, binding, stmts, fallback, .. } => {
+                self.type_of(e);
+                self.expr(expr);
+                if let Some(b) = binding {
+                    if let Some(ty) = self.p.cx.node_types.get(&b.id) {
+                        let md = code(&format!("{}: {}", b.value, self.show(ty)));
+                        self.record_span(b.span, md);
+                    }
+                }
+                for s in stmts { self.stmt(s); }
+                if let Some(fb) = fallback { self.expr(fb); }
+            }
             ExprNode::Bool(_) | ExprNode::Str(_)
             | ExprNode::Int8(_) | ExprNode::Int16(_) | ExprNode::Int32(_) | ExprNode::Int64(_)
             | ExprNode::Uint8(_) | ExprNode::Uint16(_) | ExprNode::Uint32(_) | ExprNode::Uint64(_)
@@ -750,8 +762,8 @@ impl<'c, 'a> Builder<'c, 'a> {
             Type::Simd(i, n) => format!("simd<{}, {}>", self.show(i), n),
             Type::Function { params, return_type, effects } => {
                 let ps = params.iter().map(|p| self.show(p)).collect::<Vec<_>>().join(", ");
-                let base = match **return_type {
-                    Type::Void => format!("fn({ps})"),
+                let base = match &**return_type {
+                    t if t.is_unit() => format!("fn({ps})"),
                     _ => format!("fn({ps}) -> {}", self.show(return_type)),
                 };
                 match effects {
@@ -966,7 +978,7 @@ impl<'c, 'a> Builder<'c, 'a> {
 
     fn ret(&self, ty: &Type<'a>) -> String {
         match ty {
-            Type::Void => String::new(),
+            t if t.is_unit() => String::new(),
             other => format!(" -> {}", self.show(other)),
         }
     }

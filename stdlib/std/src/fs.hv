@@ -18,7 +18,7 @@
 // `Vec<u8>` via `from_raw_parts` (no copy), since rt_alloc and libc malloc are
 // the same allocator.
 
-import core/result { Result, Unit }
+import core/result { Result }
 import string { String }
 import vec { Vec }
 
@@ -105,12 +105,12 @@ pub fn copy(src: str, dst: str) -> Result<u64, FsError> {
 
 /// Create the directory `path`. Fails if it already exists or a parent is
 /// missing (this creates a single level, not the whole chain).
-pub fn mkdir(path: str) -> Result<Unit, FsError> {
+pub fn mkdir(path: str) -> Result<(), FsError> {
     let e: i32 = rt_fs_mkdir(path)
     if e != 0i32 {
         return Result::Err(FsError { code: e })
     }
-    return Result::Ok(Unit::Unit)
+    return Result::Ok(())
 }
 
 /// Create the directory `path` and any missing parents, like Rust's
@@ -120,7 +120,7 @@ pub fn mkdir(path: str) -> Result<Unit, FsError> {
 /// no-op. Only a genuine failure - a missing permission, a parent that is a file,
 /// etc. - yields `Err`. A leading `/` is kept (absolute paths), and repeated or
 /// trailing separators collapse away.
-pub fn mkdir_all(path: str) -> Result<Unit, FsError> {
+pub fn mkdir_all(path: str) -> Result<(), FsError> {
     let full: String = String::from_str(path)
     let parts: Vec<String> = full.split(47u8)  // '/'
     let acc: String = String::new()            // the prefix built up so far
@@ -159,25 +159,25 @@ pub fn mkdir_all(path: str) -> Result<Unit, FsError> {
         }
         i += 1u64
     }
-    return Result::Ok(Unit::Unit)
+    return Result::Ok(())
 }
 
 /// Remove the file or empty directory at `path`.
-pub fn remove(path: str) -> Result<Unit, FsError> {
+pub fn remove(path: str) -> Result<(), FsError> {
     let e: i32 = rt_fs_remove(path)
     if e != 0i32 {
         return Result::Err(FsError { code: e })
     }
-    return Result::Ok(Unit::Unit)
+    return Result::Ok(())
 }
 
 /// Rename (or move) `src` to `dst`.
-pub fn rename(src: str, dst: str) -> Result<Unit, FsError> {
+pub fn rename(src: str, dst: str) -> Result<(), FsError> {
     let e: i32 = rt_fs_rename(src, dst)
     if e != 0i32 {
         return Result::Err(FsError { code: e })
     }
-    return Result::Ok(Unit::Unit)
+    return Result::Ok(())
 }
 
 /// Whether anything (file or directory) exists at `path`.
