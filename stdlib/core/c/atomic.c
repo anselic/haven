@@ -17,70 +17,61 @@
 // the SPSC queue in `std/spsc` and to hand a parameter value from a UI thread to
 // an audio thread, which is what this exists for.
 //
-// The `_Atomic` cast: haven's externs deal in plain `uint32_t*`/`uint64_t*`, so
-// each function casts to `_Atomic` before operating. This is well-defined in
-// practice for exactly the reason it looks dubious - C requires `_Atomic T` and
-// `T` to have the same size and alignment only for the lock-free types, and
-// `uint32_t`/`uint64_t` are lock-free on every target haven targets. The
-// `is_lock_free` probes below let a caller confirm that at runtime rather than
-// take it on trust.
+// We avoid casting plain `uint32_t*`/`uint64_t*` to `(_Atomic T*)`, which is
+// strict-aliasing UB in C11. Instead we use compiler `__atomic_*` builtins
+// (GCC/Clang) or MSVC `_Interlocked*` intrinsics, which operate directly on
+// plain `T*`.
 
-#include <stdatomic.h>
 #include <stdint.h>
 
-// TODO/NOTE: it would be better to replace this whole file with compiler-emitted
-// atomic operations instead e.g. `load atomic`, `atomicrmw`, `cmpxchg`, etc.
-//
-// Every op here is a call into a separate object file that nothing inlines across,
-// so from haven an "acquire load" costs a call, the instruction and a return, not
-// just the instruction.
+#if defined(__GNUC__) || defined(__clang__)
+
 #define ATOMIC_OPS(W, T)                                                        \
     T rt_atomic_load_relaxed_##W(T* p) {                                        \
-        return atomic_load_explicit((_Atomic T*)p, memory_order_relaxed);       \
+        return __atomic_load_n(p, __ATOMIC_RELAXED);                            \
     }                                                                           \
     T rt_atomic_load_acquire_##W(T* p) {                                        \
-        return atomic_load_explicit((_Atomic T*)p, memory_order_acquire);       \
+        return __atomic_load_n(p, __ATOMIC_ACQUIRE);                            \
     }                                                                           \
     T rt_atomic_load_seqcst_##W(T* p) {                                         \
-        return atomic_load_explicit((_Atomic T*)p, memory_order_seq_cst);       \
+        return __atomic_load_n(p, __ATOMIC_SEQ_CST);                            \
     }                                                                           \
     void rt_atomic_store_relaxed_##W(T* p, T v) {                               \
-        atomic_store_explicit((_Atomic T*)p, v, memory_order_relaxed);          \
+        __atomic_store_n(p, v, __ATOMIC_RELAXED);                               \
     }                                                                           \
     void rt_atomic_store_release_##W(T* p, T v) {                               \
-        atomic_store_explicit((_Atomic T*)p, v, memory_order_release);          \
+        __atomic_store_n(p, v, __ATOMIC_RELEASE);                               \
     }                                                                           \
     void rt_atomic_store_seqcst_##W(T* p, T v) {                                \
-        atomic_store_explicit((_Atomic T*)p, v, memory_order_seq_cst);          \
+        __atomic_store_n(p, v, __ATOMIC_SEQ_CST);                               \
     }                                                                           \
     T rt_atomic_fetch_add_relaxed_##W(T* p, T v) {                              \
-        return atomic_fetch_add_explicit((_Atomic T*)p, v, memory_order_relaxed);\
+        return __atomic_fetch_add(p, v, __ATOMIC_RELAXED);                      \
     }                                                                           \
     T rt_atomic_fetch_add_acqrel_##W(T* p, T v) {                               \
-        return atomic_fetch_add_explicit((_Atomic T*)p, v, memory_order_acq_rel);\
+        return __atomic_fetch_add(p, v, __ATOMIC_ACQ_REL);                      \
     }                                                                           \
     T rt_atomic_fetch_sub_acqrel_##W(T* p, T v) {                               \
-        return atomic_fetch_sub_explicit((_Atomic T*)p, v, memory_order_acq_rel);\
+        return __atomic_fetch_sub(p, v, __ATOMIC_ACQ_REL);                      \
     }                                                                           \
     T rt_atomic_fetch_and_acqrel_##W(T* p, T v) {                               \
-        return atomic_fetch_and_explicit((_Atomic T*)p, v, memory_order_acq_rel);\
+        return __atomic_fetch_and(p, v, __ATOMIC_ACQ_REL);                      \
     }                                                                           \
     T rt_atomic_fetch_or_acqrel_##W(T* p, T v) {                                \
-        return atomic_fetch_or_explicit((_Atomic T*)p, v, memory_order_acq_rel); \
+        return __atomic_fetch_or(p, v, __ATOMIC_ACQ_REL);                       \
     }                                                                           \
     T rt_atomic_exchange_acqrel_##W(T* p, T v) {                                \
-        return atomic_exchange_explicit((_Atomic T*)p, v, memory_order_acq_rel);\
+        return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL);                     \
     }                                                                           \
     /* `expected` is in/out: on failure it is updated to the value actually  */ \
     /* found, which is what lets a CAS loop retry without a separate load.   */ \
     int32_t rt_atomic_cas_##W(T* p, T* expected, T desired) {                   \
-        return atomic_compare_exchange_strong_explicit(                         \
-            (_Atomic T*)p, expected, desired,                                   \
-            memory_order_acq_rel, memory_order_acquire) ? 1 : 0;                \
+        return __atomic_compare_exchange_n(                                     \
+            p, expected, desired, 0,                                            \
+            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;                        \
     }                                                                           \
     int32_t rt_atomic_is_lock_free_##W(void) {                                  \
-        _Atomic T probe;                                                        \
-        return atomic_is_lock_free(&probe) ? 1 : 0;                             \
+        return __atomic_is_lock_free(sizeof(T), (void*)0) ? 1 : 0;              \
     }
 
 ATOMIC_OPS(u32, uint32_t)
@@ -88,11 +79,122 @@ ATOMIC_OPS(u64, uint64_t)
 
 #undef ATOMIC_OPS
 
-// Standalone fences, for ordering ordinary (non-atomic) accesses around a
-// relaxed atomic. The SPSC queue uses these rather than acquire/release loads
-// and stores in one place: the payload it publishes is an ordinary buffer write,
-// not an atomic one, so the ordering has to be established separately from the
-// index update.
-void rt_atomic_fence_acquire(void) { atomic_thread_fence(memory_order_acquire); }
-void rt_atomic_fence_release(void) { atomic_thread_fence(memory_order_release); }
-void rt_atomic_fence_seqcst(void)  { atomic_thread_fence(memory_order_seq_cst); }
+void rt_atomic_fence_acquire(void) { __atomic_thread_fence(__ATOMIC_ACQUIRE); }
+void rt_atomic_fence_release(void) { __atomic_thread_fence(__ATOMIC_RELEASE); }
+void rt_atomic_fence_seqcst(void)  { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+
+#elif defined(_MSC_VER)
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <intrin.h>
+
+uint32_t rt_atomic_load_relaxed_u32(uint32_t* p) {
+    return (uint32_t)__iso_volatile_load32((const volatile __int32*)p);
+}
+uint32_t rt_atomic_load_acquire_u32(uint32_t* p) {
+    uint32_t v = (uint32_t)__iso_volatile_load32((const volatile __int32*)p);
+    MemoryBarrier();
+    return v;
+}
+uint32_t rt_atomic_load_seqcst_u32(uint32_t* p) {
+    MemoryBarrier();
+    uint32_t v = (uint32_t)__iso_volatile_load32((const volatile __int32*)p);
+    MemoryBarrier();
+    return v;
+}
+void rt_atomic_store_relaxed_u32(uint32_t* p, uint32_t v) {
+    __iso_volatile_store32((volatile __int32*)p, (__int32)v);
+}
+void rt_atomic_store_release_u32(uint32_t* p, uint32_t v) {
+    MemoryBarrier();
+    __iso_volatile_store32((volatile __int32*)p, (__int32)v);
+}
+void rt_atomic_store_seqcst_u32(uint32_t* p, uint32_t v) {
+    (void)_InterlockedExchange((volatile long*)p, (long)v);
+}
+uint32_t rt_atomic_fetch_add_relaxed_u32(uint32_t* p, uint32_t v) {
+    return (uint32_t)_InterlockedExchangeAdd((volatile long*)p, (long)v);
+}
+uint32_t rt_atomic_fetch_add_acqrel_u32(uint32_t* p, uint32_t v) {
+    return (uint32_t)_InterlockedExchangeAdd((volatile long*)p, (long)v);
+}
+uint32_t rt_atomic_fetch_sub_acqrel_u32(uint32_t* p, uint32_t v) {
+    return (uint32_t)_InterlockedExchangeAdd((volatile long*)p, -(long)v);
+}
+uint32_t rt_atomic_fetch_and_acqrel_u32(uint32_t* p, uint32_t v) {
+    return (uint32_t)_InterlockedAnd((volatile long*)p, (long)v);
+}
+uint32_t rt_atomic_fetch_or_acqrel_u32(uint32_t* p, uint32_t v) {
+    return (uint32_t)_InterlockedOr((volatile long*)p, (long)v);
+}
+uint32_t rt_atomic_exchange_acqrel_u32(uint32_t* p, uint32_t v) {
+    return (uint32_t)_InterlockedExchange((volatile long*)p, (long)v);
+}
+int32_t rt_atomic_cas_u32(uint32_t* p, uint32_t* expected, uint32_t desired) {
+    uint32_t exp = *expected;
+    uint32_t prev = (uint32_t)_InterlockedCompareExchange((volatile long*)p, (long)desired, (long)exp);
+    if (prev == exp) return 1;
+    *expected = prev;
+    return 0;
+}
+int32_t rt_atomic_is_lock_free_u32(void) { return 1; }
+
+uint64_t rt_atomic_load_relaxed_u64(uint64_t* p) {
+    return (uint64_t)__iso_volatile_load64((const volatile __int64*)p);
+}
+uint64_t rt_atomic_load_acquire_u64(uint64_t* p) {
+    uint64_t v = (uint64_t)__iso_volatile_load64((const volatile __int64*)p);
+    MemoryBarrier();
+    return v;
+}
+uint64_t rt_atomic_load_seqcst_u64(uint64_t* p) {
+    MemoryBarrier();
+    uint64_t v = (uint64_t)__iso_volatile_load64((const volatile __int64*)p);
+    MemoryBarrier();
+    return v;
+}
+void rt_atomic_store_relaxed_u64(uint64_t* p, uint64_t v) {
+    __iso_volatile_store64((volatile __int64*)p, (__int64)v);
+}
+void rt_atomic_store_release_u64(uint64_t* p, uint64_t v) {
+    MemoryBarrier();
+    __iso_volatile_store64((volatile __int64*)p, (__int64)v);
+}
+void rt_atomic_store_seqcst_u64(uint64_t* p, uint64_t v) {
+    (void)_InterlockedExchange64((volatile __int64*)p, (__int64)v);
+}
+uint64_t rt_atomic_fetch_add_relaxed_u64(uint64_t* p, uint64_t v) {
+    return (uint64_t)_InterlockedExchangeAdd64((volatile __int64*)p, (__int64)v);
+}
+uint64_t rt_atomic_fetch_add_acqrel_u64(uint64_t* p, uint64_t v) {
+    return (uint64_t)_InterlockedExchangeAdd64((volatile __int64*)p, (__int64)v);
+}
+uint64_t rt_atomic_fetch_sub_acqrel_u64(uint64_t* p, uint64_t v) {
+    return (uint64_t)_InterlockedExchangeAdd64((volatile __int64*)p, -(__int64)v);
+}
+uint64_t rt_atomic_fetch_and_acqrel_u64(uint64_t* p, uint64_t v) {
+    return (uint64_t)_InterlockedAnd64((volatile __int64*)p, (__int64)v);
+}
+uint64_t rt_atomic_fetch_or_acqrel_u64(uint64_t* p, uint64_t v) {
+    return (uint64_t)_InterlockedOr64((volatile __int64*)p, (__int64)v);
+}
+uint64_t rt_atomic_exchange_acqrel_u64(uint64_t* p, uint64_t v) {
+    return (uint64_t)_InterlockedExchange64((volatile __int64*)p, (__int64)v);
+}
+int32_t rt_atomic_cas_u64(uint64_t* p, uint64_t* expected, uint64_t desired) {
+    uint64_t exp = *expected;
+    uint64_t prev = (uint64_t)_InterlockedCompareExchange64((volatile __int64*)p, (__int64)desired, (__int64)exp);
+    if (prev == exp) return 1;
+    *expected = prev;
+    return 0;
+}
+int32_t rt_atomic_is_lock_free_u64(void) { return 1; }
+
+void rt_atomic_fence_acquire(void) { MemoryBarrier(); }
+void rt_atomic_fence_release(void) { MemoryBarrier(); }
+void rt_atomic_fence_seqcst(void)  { MemoryBarrier(); }
+
+#else
+  #error "atomic.c requires GCC/Clang __atomic builtins or MSVC intrinsics"
+#endif

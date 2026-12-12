@@ -21,6 +21,11 @@
     || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <xmmintrin.h>
 #define RT_DENORMAL_MXCSR 1
+#elif defined(_M_ARM64) && !defined(__aarch64__)
+#include <intrin.h>
+#ifndef ARM64_FPCR
+#define ARM64_FPCR ARM64_SYSREG(3, 3, 4, 4, 0)
+#endif
 #endif
 
 uint64_t rt_denormals_disable(void) {
@@ -32,9 +37,17 @@ uint64_t rt_denormals_disable(void) {
     return (uint64_t)csr;
 #elif defined(__aarch64__)
     uint64_t fpcr;
-    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr) : : "memory");
     if ((fpcr & (1ull << 24)) == 0) {
-        __asm__ __volatile__("msr fpcr, %0" : : "r"(fpcr | (1ull << 24)));
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(fpcr | (1ull << 24)) : "memory");
+    }
+    return fpcr;
+#elif defined(_M_ARM64)
+    uint64_t fpcr = (uint64_t)_ReadStatusReg(ARM64_FPCR);
+    if ((fpcr & (1ull << 24)) == 0) {
+        _ReadWriteBarrier();
+        _WriteStatusReg(ARM64_FPCR, (__int64)(fpcr | (1ull << 24)));
+        _ReadWriteBarrier();
     }
     return fpcr;
 #else
@@ -50,9 +63,16 @@ void rt_denormals_restore(uint64_t saved) {
     }
 #elif defined(__aarch64__)
     uint64_t fpcr;
-    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr) : : "memory");
     if (fpcr != saved) {
-        __asm__ __volatile__("msr fpcr, %0" : : "r"(saved));
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(saved) : "memory");
+    }
+#elif defined(_M_ARM64)
+    uint64_t fpcr = (uint64_t)_ReadStatusReg(ARM64_FPCR);
+    if (fpcr != saved) {
+        _ReadWriteBarrier();
+        _WriteStatusReg(ARM64_FPCR, (__int64)saved);
+        _ReadWriteBarrier();
     }
 #else
     (void)saved;

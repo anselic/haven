@@ -59,6 +59,7 @@
 //! can do that now, but the trait is not written yet. Until then, run one `Mono`
 //! chain per channel.
 
+import std/mem { copy_overlapping }
 import filters { Biquad, OnePole }
 import wavefront { biquad_series, biquad_series_into }
 
@@ -168,7 +169,6 @@ extend Biquad: Mono {
         biquad_series::<N>(stages, block)
 
     /// Fused out-of-place wavefront: reads `src` and writes `dst` directly.
-    @noalias
     fn process_series_into<const N: u64>(stages: *[Self; N], dst: *[f32], src: *[f32]) without Alloc =
         biquad_series_into::<N>(stages, dst, src)
 }
@@ -339,9 +339,26 @@ extend Cascade<B, N>: Mono where B: Mono {
 
     /// Fused out-of-place cascade: see `Mono::process_series_into`. For
     /// `Biquad` this reads `src` and writes `dst` directly in the wavefront
-    /// with no intermediate copy.
-    @noalias
+    /// with no intermediate copy when disjoint, or falls back safely if `dst`
+    /// and `src` overlap.
     fn process_into(*self, dst: *[f32], src: *[f32]) without Alloc {
+        let n: u64 = slice_len::<f32>(dst)
+        let m: u64 = slice_len::<f32>(src)
+        if m < n { n = m }
+        if n == 0u64 { return }
+        let d: [f32] = *dst
+        let s: [f32] = *src
+        let d_addr: u64 = ptr_addr::<f32>(&d[0])
+        let s_addr: u64 = ptr_addr::<f32>(&s[0])
+        let bytes: u64 = n * sizeof::<f32>()
+        if d_addr < s_addr + bytes && s_addr < d_addr + bytes {
+            if d_addr != s_addr {
+                copy_overlapping::<f32>(&d[0], &s[0], n)
+            }
+            let sub: [f32] = slice_slice::<f32>(dst, 0u64, n)
+            B::process_series::<N>(&self.stages, &sub)
+            return
+        }
         B::process_series_into::<N>(&self.stages, dst, src)
     }
 }

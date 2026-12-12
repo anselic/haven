@@ -27,14 +27,14 @@
 
 // --- process arguments ------------------------------------------------------
 // haven's `main` takes no argc/argv, so the runtime captures them out of band.
-// On glibc/musl and macOS, `.init_array` constructors are invoked with
-// (argc, argv, envp); on Windows the CRT exposes them as the __argc/__argv
-// globals. Either way the argv strings live for the whole program, so std/env
-// hands each one back as a borrowed `str`.
+// On glibc and macOS, `.init_array` constructors are invoked with
+// (argc, argv, envp). musl calls `.init_array` constructors with NO arguments,
+// so on non-glibc Linux we read `/proc/self/cmdline` instead. On Windows the
+// CRT exposes them as __argc/__argv.
 #ifdef _WIN32
 static int    rt_g_argc(void) { return __argc; }
 static char** rt_g_argv(void) { return __argv; }
-#else
+#elif defined(__GLIBC__) || defined(__APPLE__)
 static int    g_argc = 0;
 static char** g_argv = NULL;
 __attribute__((constructor))
@@ -45,6 +45,64 @@ static void rt_capture_args(int argc, char** argv, char** envp) {
 }
 static int    rt_g_argc(void) { return g_argc; }
 static char** rt_g_argv(void) { return g_argv; }
+#elif defined(__linux__)
+#include <fcntl.h>
+static int    g_argc = 0;
+static char** g_argv = NULL;
+static int    g_args_init = 0;
+
+static void rt_init_proc_cmdline(void) {
+    if (__atomic_load_n(&g_args_init, __ATOMIC_ACQUIRE)) return;
+    int fd = open("/proc/self/cmdline", O_RDONLY);
+    if (fd >= 0) {
+        size_t cap = 4096, len = 0;
+        char* buf = (char*)malloc(cap);
+        if (buf) {
+            for (;;) {
+                if (cap - len < 1025u) {
+                    if (cap > SIZE_MAX / 2u) { free(buf); buf = NULL; break; }
+                    size_t ncap = cap * 2u;
+                    char* nb = (char*)realloc(buf, ncap);
+                    if (!nb) { free(buf); buf = NULL; break; }
+                    buf = nb;
+                    cap = ncap;
+                }
+                ssize_t n;
+                do { n = read(fd, buf + len, 1024); } while (n < 0 && errno == EINTR);
+                if (n <= 0) break;
+                len += (size_t)n;
+            }
+            if (buf && len > 0) {
+                buf[len] = '\0';
+                int count = 0;
+                for (size_t i = 0; i < len; ) {
+                    count++;
+                    while (i < len && buf[i] != '\0') i++;
+                    i++;
+                }
+                char** v = (char**)malloc((size_t)(count + 1) * sizeof(char*));
+                if (v) {
+                    int idx = 0;
+                    for (size_t i = 0; i < len && idx < count; ) {
+                        v[idx++] = buf + i;
+                        while (i < len && buf[i] != '\0') i++;
+                        i++;
+                    }
+                    v[idx] = NULL;
+                    g_argv = v;
+                    g_argc = idx;
+                }
+            }
+        }
+        close(fd);
+    }
+    __atomic_store_n(&g_args_init, 1, __ATOMIC_RELEASE);
+}
+static int    rt_g_argc(void) { rt_init_proc_cmdline(); return g_argc; }
+static char** rt_g_argv(void) { rt_init_proc_cmdline(); return g_argv; }
+#else
+static int    rt_g_argc(void) { return 0; }
+static char** rt_g_argv(void) { return NULL; }
 #endif
 
 uint64_t rt_env_argc(void) {

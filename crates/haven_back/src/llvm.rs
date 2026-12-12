@@ -1003,8 +1003,12 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a, '_, '_>, func: Function<'a>) {
     // flags would ride along into every one emitted after it
     cx.current_fast_math_flags = FastMathFlags::default();
 
-    let attrs = func.attributes.iter()
-        .filter_map(|a| match (a.value.name, a.value.scalar()) {
+    // Emit asynchronous unwind tables on every defined function so native stack
+    // walkers (WinDbg, crashpad/minidumper, lldb, gdb, perf) can unwind through
+    // Haven frames even under `-O3` with frame pointers omitted.
+    let mut attrs: Vec<&str> = vec!["uwtable(async)"];
+    for a in &func.attributes {
+        match (a.value.name, a.value.scalar()) {
             // a list has no single scalar, so this arm reads every value
             ("fastmath", _) => {
                 for flag in a.value.values() {
@@ -1012,22 +1016,21 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a, '_, '_>, func: Function<'a>) {
                         .unwrap_or_else(|| unreachable!("`@fastmath({flag})` passed attribute validation"));
                     cx.current_fast_math_flags = cx.current_fast_math_flags.union(bits);
                 }
-                None
             }
             // the value sets below are the ones `ast::KNOWN_ATTRIBUTES` admits;
             // anything else was rejected as a diagnostic long before codegen
-            ("inline", Some("always")) => Some(String::from("alwaysinline")),
-            ("inline", Some("never"))  => Some(String::from("noinline")),
+            ("inline", Some("always")) => attrs.push("alwaysinline"),
+            ("inline", Some("never"))  => attrs.push("noinline"),
             ("inline", v) => unreachable!("`@inline({v:?})` passed attribute validation"),
 
-            ("export", None) => { export = true; None },
+            ("export", None) => { export = true; }
             ("export", v) => unreachable!("`@export({v:?})` passed attribute validation"),
 
-            _ => None,
-        }).collect::<Vec<_>>()
-        .join(" ");
+            _ => {}
+        }
+    }
     let linkage = if export { "dso_local dllexport" } else { "internal" };
-    let attrs_str = if attrs.is_empty() { String::new() } else { format!(" {attrs}") };
+    let attrs_str = format!(" {}", attrs.join(" "));
 
     // Build the parameter list, coercing by-value Direct structs into their
     // eightbyte registers. Each such struct also needs entry glue that rebuilds
@@ -1610,7 +1613,7 @@ mod tests {
         assert!(dwarf_ir.contains("distinct !DISubprogram(name: \"call_narrow\""));
         assert!(dwarf_ir.contains("!DILocation(line: 2, column: 5, scope:"));
         assert!(dwarf_ir.contains("define internal zeroext i1 @call_narrow(")
-            && dwarf_ir.contains(") !dbg !"));
+            && dwarf_ir.contains(") uwtable(async) !dbg !"));
 
         let win_msvc = TargetSpec::from_triple("x86_64-pc-windows-msvc").unwrap();
         let cv_ir = emit_with_options(m.clone(), EmitOptions {
@@ -1630,5 +1633,6 @@ mod tests {
         let no_dbg_ir = emit_for_target(m, linux);
         assert!(!no_dbg_ir.contains("!llvm.dbg.cu"));
         assert!(!no_dbg_ir.contains("!dbg"));
+        assert!(no_dbg_ir.contains(") uwtable(async) {"));
     }
 }

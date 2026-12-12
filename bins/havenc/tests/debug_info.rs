@@ -203,4 +203,17 @@ fn without_debug_flag_emits_no_debug_metadata() {
     let ir = std::fs::read_to_string(out.with_extension("ll")).expect("missing .ll");
     assert!(!ir.contains("!llvm.dbg.cu"));
     assert!(!ir.contains("!dbg"));
+    assert!(ir.contains("uwtable(async)"), "expected uwtable(async) even without -g:\n{ir}");
+    if tool_available("opt") {
+        let verify = Command::new("opt")
+            .args(["-passes=verify", "-disable-output"])
+            .arg(out.with_extension("ll"))
+            .output()
+            .expect("failed to spawn opt");
+        assert!(
+            verify.status.success(),
+            "LLVM IR verification failed:\n{}",
+            String::from_utf8_lossy(&verify.stderr),
+        );
+    }
 }

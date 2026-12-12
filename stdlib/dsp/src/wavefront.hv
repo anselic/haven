@@ -48,6 +48,7 @@
 //! x86-64 SSE2/AVX2. For `biquad_series_into`, the first tile reads `src` and
 //! writes `dst`, and any remaining tiles run in place on `dst`.
 
+import std/mem { copy_overlapping }
 import std/simd { simd_splat, select }
 import filters { Biquad }
 
@@ -268,14 +269,32 @@ pub fn biquad_series<const N: u64>(stages: *[Biquad; N], block: *[f32]) without 
 }
 
 /// `stages` in series, reading `src` and writing `dst` directly with no
-/// intermediate copy. Stops at the shorter of `dst` and `src`. `dst` and `src`
-/// must not overlap.
-@noalias
+/// intermediate copy when disjoint. Stops at the shorter of `dst` and `src`.
+/// Overlapping `dst` and `src` are handled safely via an in-place fallback.
 pub fn biquad_series_into<const N: u64>(stages: *[Biquad; N], dst: *[f32], src: *[f32]) without Alloc {
     let n = slice_len::<f32>(dst)
     let m = slice_len::<f32>(src)
     if m < n { n = m }
-    if n == 0u64 || N == 0u64 { return }
+    if n == 0u64 { return }
+    let d: [f32] = *dst
+    let s: [f32] = *src
+    let d_addr: u64 = ptr_addr::<f32>(&d[0])
+    let s_addr: u64 = ptr_addr::<f32>(&s[0])
+    if N == 0u64 {
+        if d_addr != s_addr {
+            copy_overlapping::<f32>(&d[0], &s[0], n)
+        }
+        return
+    }
+    let bytes: u64 = n * sizeof::<f32>()
+    if d_addr < s_addr + bytes && s_addr < d_addr + bytes {
+        if d_addr != s_addr {
+            copy_overlapping::<f32>(&d[0], &s[0], n)
+        }
+        let sub: [f32] = slice_slice::<f32>(dst, 0u64, n)
+        biquad_series::<N>(stages, &sub)
+        return
+    }
     if N < 8u64 {
         dispatch_into::<N>(stages, 0u64, N, dst, src, n)
         return

@@ -16,11 +16,16 @@ pub import core/numeric/f64 { INFINITY, NEG_INFINITY, NAN, MAX, MIN, MIN_POSITIV
 
 import core/parse { FromStr, ParseError }
 
-// snprintf may allocate for large precision, even with a static output buffer.
-extern rt_f64_to_str(d: f64, precision: i32) -> str with Alloc
+// snprintf may allocate for large precision, even with a caller-supplied buffer.
+extern rt_f64_to_str(d: f64, precision: i32, buf: *u8, cap: u64) -> u64 with Alloc
+extern rt_bytes_as_str(p: *u8) -> str with []
 
 extend f64: Display {
-    fn display(*self) -> String = String::from_str(rt_f64_to_str(*self, -1))
+    fn display(*self) -> String {
+        let buf: [u8; 64] = [0u8; 64]
+        let _ = rt_f64_to_str(*self, -1, &buf[0], 64u64)
+        return String::from_str(rt_bytes_as_str(&buf[0]))
+    }
 }
 
 extern rt_str_as_bytes(s: str) -> *u8 with []

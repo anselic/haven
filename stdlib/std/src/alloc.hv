@@ -35,14 +35,14 @@ pub fn alloc<T>(count: u64) -> Option<*T> {
 }
 
 /// Resize the allocation at `ptr` to hold `count` values of type `T`, preserving
-/// existing contents. Returns `some` new pointer on success, or `none` on
-/// failure or size overflow (in which case the original allocation is left
-/// untouched).
+/// existing contents. Returns `Some` new pointer on success, or `None` on
+/// failure, zero-byte resize, or size overflow (in which case the original
+/// allocation is left untouched). Use `dealloc` to release an allocation.
 @noalias
 pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
     let elem: u64 = sizeof::<T>()
     let size: u64 = count * elem
-    if elem != 0u64 && size / elem != count {
+    if size == 0u64 || (elem != 0u64 && size / elem != count) {
         return Option::None
     }
     let new_ptr: *opaque = rt_realloc(ptr_cast::<*opaque>(ptr), size)

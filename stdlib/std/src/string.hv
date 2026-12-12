@@ -35,7 +35,14 @@ pub struct String {
     pub fn new() -> String without Alloc = String { buf: Vec::<u8>::new() }
 
     /// An empty String with room for `cap` bytes already reserved.
-    pub fn with_capacity(cap: u64) -> String = String { buf: Vec::<u8>::with_capacity(cap) }
+    pub fn with_capacity(cap: u64) -> String {
+        if cap == 0u64 {
+            return String::new()
+        }
+        let buf: Vec<u8> = Vec::<u8>::with_capacity(cap + 1u64)
+        buf.set(0u64, 0u8)
+        return String { buf: buf }
+    }
 
     /// A String seeded with a copy of the bytes of the `str` `text`.
     pub fn from_str(text: str) -> String {
@@ -45,9 +52,17 @@ pub struct String {
     }
 
     /// A String that takes ownership of an existing `Vec<u8>` of bytes, with no
-    /// copy. No UTF-8 validation is done: the bytes are adopted as-is. Used to
-    /// wrap a buffer read from the outside world (e.g. `fs::read`).
-    pub fn from_bytes(bytes: Vec<u8>) -> String without Alloc = String { buf: bytes }
+    /// copy when `bytes` already has room for a trailing NUL. No UTF-8
+    /// validation is done: the bytes are adopted as-is. Used to wrap a buffer
+    /// read from the outside world (e.g. `fs::read`).
+    pub fn from_bytes(bytes: Vec<u8>) -> String {
+        let s: String = String { buf: bytes }
+        if s.buf.len() > 0u64 {
+            s.buf.reserve(s.buf.len() + 1u64)
+            s.buf.set(s.buf.len(), 0u8)
+        }
+        return s
+    }
 
     /// The number of bytes in the String (not counting any scratch NUL).
     @noalias
@@ -63,21 +78,25 @@ pub struct String {
     /// checking is done.
     @noalias
     pub fn push_byte(*self, b: u8) {
+        self.buf.reserve(self.len() + 2u64)
         self.buf.push(b)
+        self.buf.set(self.len(), 0u8)
     }
 
     /// Append a copy of the bytes of the `str` `text`.
     @noalias
     pub fn push_str(*self, text: str) {
         let n: u64 = strlen(text)
+        if n == 0u64 { return }
         let src: *u8 = rt_str_as_bytes(text)
-        // one reserve up front, then fill - avoids re-checking capacity per byte.
-        self.buf.reserve(self.len() + n)
+        // one reserve up front (including trailing NUL), then fill.
+        self.buf.reserve(self.len() + n + 1u64)
         let i: u64 = 0u64
         while i < n {
             self.buf.push(src[i])
             i += 1u64
         }
+        self.buf.set(self.len(), 0u8)
     }
 
     /// f-string desugaring helpers. `f"a {x} b"` lowers (in the parser) to
@@ -99,23 +118,32 @@ pub struct String {
         return self
     }
 
-    /// `self` and `other` must be distinct strings with disjoint storage.
-    @noalias
+    /// Append the bytes of `other`. Safe even when `self` and `other` alias
+    /// (e.g. `s.push_string(&s)`).
     pub fn push_string(*self, other: *String) {
         let n: u64 = other.len()
+        if n == 0u64 { return }
+        // Reserve before reading `other.buf.as_ptr()` so self-append does not
+        // hold a pointer invalidated by reallocation.
+        self.buf.reserve(self.len() + n + 1u64)
         let src: *u8 = other.buf.as_ptr()
-        self.buf.reserve(self.len() + n)
         let i: u64 = 0u64
         while i < n {
             self.buf.push(src[i])
             i += 1u64
         }
+        self.buf.set(self.len(), 0u8)
     }
 
     /// Logically empty the String without shrinking its buffer. The bytes own
     /// nothing, so this just resets the length.
     @noalias
-    pub fn clear(*self) without Alloc { self.buf.clear() }
+    pub fn clear(*self) without Alloc {
+        self.buf.clear()
+        if self.buf.cap() > 0u64 {
+            self.buf.set(0u64, 0u8)
+        }
+    }
 
     /// Split into segments on every occurrence of the byte `sep`, returning them
     /// as owned `String`s. Like Rust's `str::split`, the separators are consumed
@@ -157,13 +185,12 @@ pub struct String {
     pub fn as_bytes(*self) -> *u8 without Alloc = self.buf.as_ptr()
 
     /// A borrowable, NUL-terminated `str` view of the bytes, valid until the next
-    /// mutation or free. Writes a scratch NUL one past the last byte (growing the
-    /// buffer if needed) without changing the logical length, so the returned
-    /// `str` stops exactly where the String's bytes do.
+    /// mutation or free. Does not allocate or mutate the String.
     @noalias
-    pub fn as_str(*self) -> str {
-        self.buf.reserve(self.len() + 1u64)
-        self.buf.set(self.len(), 0u8)
+    pub fn as_str(*self) -> str without Alloc {
+        if self.buf.len() == 0u64 {
+            return ""
+        }
         return rt_bytes_as_str(self.buf.as_ptr())
     }
 }
@@ -207,12 +234,12 @@ extend String: Ord {
 
 extend String: Clone {
     @noalias
-    fn clone(*self) -> String = String { buf: self.buf.clone() }
+    fn clone(*self) -> String = String::from_bytes(self.buf.clone())
 }
 
 // a `String` renders as a copy of itself, so the result is independently owned.
 extend String: Display {
-    fn display(*self) -> String = String { buf: self.buf.clone() }
+    fn display(*self) -> String = String::from_bytes(self.buf.clone())
 }
 
 extend String {

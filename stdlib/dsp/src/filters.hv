@@ -10,7 +10,30 @@
 //! sample. The state is in the filter struct, so keep the struct between
 //! samples. Single precision only.
 
-import std/math { exp, exp2, cos, sin, tanf, sqrt }
+import std/math { exp, exp2, cos, sin, tan, sqrt, max, clamp }
+
+// coefficient setup widens `f32` inputs to `f64` before clamping and math, then
+// narrows the final coefficients back to `f32`:
+// - low cutoffs (e.g. 20 Hz at 96 kHz) make `cos(w)` and `exp(-w)` round close
+//   to 1.0 in `f32`, causing cancellation in `1 - cos(w)` and
+//   `1 - b1`
+// - near DC/Nyquist, biquad poles sit very close to the unit circle, so
+//   `f32` rounding during `1 / a0` normalization can shift cutoff/Q or push a
+//   pole unstable
+// - near Nyquist, `tan(pi * fc / sr)` in `StateVariable` is steep enough that
+//   small `f32` angle errors produce large coefficient errors.
+// - setup runs only on construction or retune, so `f64` adds zero cost to the
+//   per-sample `f32` `process` loop.
+fn clamp_sr(sr: f32) -> f64 without Alloc = max(numerical_cast::<f64>(sr), 1.0f64)
+
+fn clamp_cutoff(cutoff: f32, sr: f64) -> f64 without Alloc =
+    clamp(numerical_cast::<f64>(cutoff), 1.0e-6f64 * sr, 0.499f64 * sr)
+
+fn clamp_q(q: f32) -> f64 without Alloc =
+    clamp(numerical_cast::<f64>(q), 1.0e-4f64, 1.0e4f64)
+
+fn clamp_gain_db(gain_db: f32) -> f64 without Alloc =
+    clamp(numerical_cast::<f64>(gain_db), -120.0f64, 120.0f64)
 
 /// A one-pole lowpass. One multiply-add for each sample, which is the cheapest
 /// smoother that is still usable. Use it to de-zipper control signals and for
@@ -24,14 +47,23 @@ pub struct OnePole {
 
     /// A one-pole lowpass with corner frequency `cutoff` hertz at sample rate `sr`.
     pub fn lowpass(cutoff: f32, sr: f32) -> OnePole without Alloc {
-        let b1: f32 = exp(-f32::TAU * cutoff / sr)
-        return OnePole { a0: 1.0 - b1, b1: b1, z1: 0.0 }
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp(numerical_cast::<f64>(cutoff), 0.0f64, 0.499f64 * s)
+        let b1: f64 = exp(-f64::TAU * fc / s)
+        return OnePole {
+            a0: numerical_cast::<f32>(1.0f64 - b1),
+            b1: numerical_cast::<f32>(b1),
+            z1: 0.0,
+        }
     }
 
     /// Tune to corner frequency `cutoff` at sample rate `sr`.
     pub fn set_cutoff(*self, cutoff: f32, sr: f32) without Alloc {
-        self.b1 = exp(-f32::TAU * cutoff / sr)
-        self.a0 = 1.0 - self.b1
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp(numerical_cast::<f64>(cutoff), 0.0f64, 0.499f64 * s)
+        let b1: f64 = exp(-f64::TAU * fc / s)
+        self.b1 = numerical_cast::<f32>(b1)
+        self.a0 = numerical_cast::<f32>(1.0f64 - b1)
     }
 
     /// Filter one input sample `x` and return the output.
@@ -53,103 +85,146 @@ pub struct Biquad {
     a1: f32, a2: f32,
     s1: f32, s2: f32, // transposed DF-II state
 
-    /// Build a biquad from the raw coefficients `b0..a2`. Normalizes by `a0` and
-    /// starts with zero state. The response constructors below all use this.
-    pub fn from(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Biquad without Alloc {
-        let inv_a0: f32 = 1.0 / a0
+    fn from_f64(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Biquad without Alloc {
+        if a0 == 0.0f64 || a0 != a0 {
+            return Biquad {
+                b0: 1.0, b1: 0.0, b2: 0.0,
+                a1: 0.0, a2: 0.0,
+                s1: 0.0, s2: 0.0,
+            }
+        }
+        let inv_a0: f64 = 1.0f64 / a0
         return Biquad {
-            b0: b0 * inv_a0, b1: b1 * inv_a0, b2: b2 * inv_a0,
-            a1: a1 * inv_a0, a2: a2 * inv_a0,
+            b0: numerical_cast::<f32>(b0 * inv_a0),
+            b1: numerical_cast::<f32>(b1 * inv_a0),
+            b2: numerical_cast::<f32>(b2 * inv_a0),
+            a1: numerical_cast::<f32>(a1 * inv_a0),
+            a2: numerical_cast::<f32>(a2 * inv_a0),
             s1: 0.0, s2: 0.0,
         }
     }
 
+    /// Build a biquad from the raw coefficients `b0..a2`. Normalizes by `a0` and
+    /// starts with zero state. The response constructors below all use this.
+    pub fn from(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Biquad without Alloc {
+        return Biquad::from_f64(
+            numerical_cast::<f64>(b0), numerical_cast::<f64>(b1), numerical_cast::<f64>(b2),
+            numerical_cast::<f64>(a0), numerical_cast::<f64>(a1), numerical_cast::<f64>(a2))
+    }
+
     /// Lowpass at `cutoff` hertz with resonance `q`, for sample rate `sr`.
     pub fn lowpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
-        let w: f32 = f32::TAU * cutoff / sr
-        let cs: f32 = cos(w)
-        let alpha: f32 = sin(w) / (2.0 * q)
-        return Biquad::from(
-            (1.0 - cs) / 2.0, 1.0 - cs, (1.0 - cs) / 2.0,
-            1.0 + alpha, -2.0 * cs, 1.0 - alpha)
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let w: f64 = f64::TAU * fc / s
+        // 1 - cos(w) = 2 * sin^2(w / 2) avoids cancellation at low cutoffs.
+        let sh: f64 = sin(0.5f64 * w)
+        let one_minus_cs: f64 = 2.0f64 * sh * sh
+        let cs: f64 = 1.0f64 - one_minus_cs
+        let alpha: f64 = sin(w) / (2.0f64 * qv)
+        return Biquad::from_f64(
+            0.5f64 * one_minus_cs, one_minus_cs, 0.5f64 * one_minus_cs,
+            1.0f64 + alpha, -2.0f64 * cs, 1.0f64 - alpha)
     }
 
     /// Highpass at `cutoff` hertz with resonance `q`, for sample rate `sr`.
     pub fn highpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
-        let w: f32 = f32::TAU * cutoff / sr
-        let cs: f32 = cos(w)
-        let alpha: f32 = sin(w) / (2.0 * q)
-        return Biquad::from(
-            (1.0 + cs) / 2.0, -(1.0 + cs), (1.0 + cs) / 2.0,
-            1.0 + alpha, -2.0 * cs, 1.0 - alpha)
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let w: f64 = f64::TAU * fc / s
+        // 1 + cos(w) = 2 * cos^2(w / 2) avoids cancellation near Nyquist.
+        let ch: f64 = cos(0.5f64 * w)
+        let one_plus_cs: f64 = 2.0f64 * ch * ch
+        let cs: f64 = one_plus_cs - 1.0f64
+        let alpha: f64 = sin(w) / (2.0f64 * qv)
+        return Biquad::from_f64(
+            0.5f64 * one_plus_cs, -one_plus_cs, 0.5f64 * one_plus_cs,
+            1.0f64 + alpha, -2.0f64 * cs, 1.0f64 - alpha)
     }
 
     /// Bandpass with center at `cutoff` hertz. `q` sets the width. The peak gain
     /// is normalized to 0 dB. For sample rate `sr`.
     pub fn bandpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
-        let w: f32 = f32::TAU * cutoff / sr
-        let cs: f32 = cos(w)
-        let alpha: f32 = sin(w) / (2.0 * q)
-        return Biquad::from(
-            alpha, 0.0, -alpha,
-            1.0 + alpha, -2.0 * cs, 1.0 - alpha)
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let w: f64 = f64::TAU * fc / s
+        let cs: f64 = cos(w)
+        let alpha: f64 = sin(w) / (2.0f64 * qv)
+        return Biquad::from_f64(
+            alpha, 0.0f64, -alpha,
+            1.0f64 + alpha, -2.0f64 * cs, 1.0f64 - alpha)
     }
 
     /// Notch (band-reject) at `cutoff` hertz. `q` sets the width. For sample
     /// rate `sr`.
     pub fn notch(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
-        let w: f32 = f32::TAU * cutoff / sr
-        let cs: f32 = cos(w)
-        let alpha: f32 = sin(w) / (2.0 * q)
-        return Biquad::from(
-            1.0, -2.0 * cs, 1.0,
-            1.0 + alpha, -2.0 * cs, 1.0 - alpha)
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let w: f64 = f64::TAU * fc / s
+        let cs: f64 = cos(w)
+        let alpha: f64 = sin(w) / (2.0f64 * qv)
+        return Biquad::from_f64(
+            1.0f64, -2.0f64 * cs, 1.0f64,
+            1.0f64 + alpha, -2.0f64 * cs, 1.0f64 - alpha)
     }
 
     /// Peaking EQ. Boosts or cuts by `gain_db` at `cutoff` hertz. `q` sets the
     /// bandwidth. For sample rate `sr`.
     pub fn peak(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
-        let a: f32 = exp2(gain_db * 0.08304820237218406)
-        let w: f32 = f32::TAU * cutoff / sr
-        let cs: f32 = cos(w)
-        let alpha: f32 = sin(w) / (2.0 * q)
-        return Biquad::from(
-            1.0 + alpha * a, -2.0 * cs, 1.0 - alpha * a,
-            1.0 + alpha / a, -2.0 * cs, 1.0 - alpha / a)
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let a: f64 = exp2(clamp_gain_db(gain_db) * 0.08304820237218406f64)
+        let w: f64 = f64::TAU * fc / s
+        let cs: f64 = cos(w)
+        let alpha: f64 = sin(w) / (2.0f64 * qv)
+        return Biquad::from_f64(
+            1.0f64 + alpha * a, -2.0f64 * cs, 1.0f64 - alpha * a,
+            1.0f64 + alpha / a, -2.0f64 * cs, 1.0f64 - alpha / a)
     }
 
     /// Low shelf. Boosts or cuts by `gain_db` below `cutoff` hertz. `q` sets the
     /// slope. For sample rate `sr`.
     pub fn lowshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
-        let a: f32 = exp2(gain_db * 0.08304820237218406)
-        let w: f32 = f32::TAU * cutoff / sr
-        let cs: f32 = cos(w)
-        let alpha: f32 = sin(w) / (2.0 * q)
-        let ta: f32 = 2.0 * sqrt(a) * alpha
-        return Biquad::from(
-            a * ((a + 1.0) - (a - 1.0) * cs + ta),
-            2.0 * a * ((a - 1.0) - (a + 1.0) * cs),
-            a * ((a + 1.0) - (a - 1.0) * cs - ta),
-            (a + 1.0) + (a - 1.0) * cs + ta,
-            -2.0 * ((a - 1.0) + (a + 1.0) * cs),
-            (a + 1.0) + (a - 1.0) * cs - ta)
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let a: f64 = exp2(clamp_gain_db(gain_db) * 0.08304820237218406f64)
+        let w: f64 = f64::TAU * fc / s
+        let cs: f64 = cos(w)
+        let alpha: f64 = sin(w) / (2.0f64 * qv)
+        let ta: f64 = 2.0f64 * sqrt(a) * alpha
+        return Biquad::from_f64(
+            a * ((a + 1.0f64) - (a - 1.0f64) * cs + ta),
+            2.0f64 * a * ((a - 1.0f64) - (a + 1.0f64) * cs),
+            a * ((a + 1.0f64) - (a - 1.0f64) * cs - ta),
+            (a + 1.0f64) + (a - 1.0f64) * cs + ta,
+            -2.0f64 * ((a - 1.0f64) + (a + 1.0f64) * cs),
+            (a + 1.0f64) + (a - 1.0f64) * cs - ta)
     }
 
     /// High shelf. Boosts or cuts by `gain_db` above `cutoff` hertz. `q` sets
     /// the slope. For sample rate `sr`.
     pub fn highshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
-        let a: f32 = exp2(gain_db * 0.08304820237218406)
-        let w: f32 = f32::TAU * cutoff / sr
-        let cs: f32 = cos(w)
-        let alpha: f32 = sin(w) / (2.0 * q)
-        let ta: f32 = 2.0 * sqrt(a) * alpha
-        return Biquad::from(
-            a * ((a + 1.0) + (a - 1.0) * cs + ta),
-            -2.0 * a * ((a - 1.0) + (a + 1.0) * cs),
-            a * ((a + 1.0) + (a - 1.0) * cs - ta),
-            (a + 1.0) - (a - 1.0) * cs + ta,
-            2.0 * ((a - 1.0) - (a + 1.0) * cs),
-            (a + 1.0) - (a - 1.0) * cs - ta)
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let a: f64 = exp2(clamp_gain_db(gain_db) * 0.08304820237218406f64)
+        let w: f64 = f64::TAU * fc / s
+        let cs: f64 = cos(w)
+        let alpha: f64 = sin(w) / (2.0f64 * qv)
+        let ta: f64 = 2.0f64 * sqrt(a) * alpha
+        return Biquad::from_f64(
+            a * ((a + 1.0f64) + (a - 1.0f64) * cs + ta),
+            -2.0f64 * a * ((a - 1.0f64) + (a + 1.0f64) * cs),
+            a * ((a + 1.0f64) + (a - 1.0f64) * cs - ta),
+            (a + 1.0f64) - (a - 1.0f64) * cs + ta,
+            2.0f64 * ((a - 1.0f64) - (a + 1.0f64) * cs),
+            (a + 1.0f64) - (a - 1.0f64) * cs - ta)
     }
 
     /// Take the response of `other` and keep the running state. This lets you
@@ -196,22 +271,40 @@ pub struct StateVariable {
     /// A state-variable filter at `cutoff` hertz with resonance `q`, for sample
     /// rate `sr`.
     pub fn new(cutoff: f32, q: f32, sr: f32) -> StateVariable without Alloc {
-        let g: f32 = tanf(f32::PI * cutoff / sr)
-        let k: f32 = 1.0 / q
-        let a1: f32 = 1.0 / (1.0 + g * (g + k))
-        let a2: f32 = g * a1
-        let a3: f32 = g * a2
-        return StateVariable { g: g, k: k, a1: a1, a2: a2, a3: a3, ic1eq: 0.0, ic2eq: 0.0 }
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let g: f64 = tan(f64::PI * fc / s)
+        let k: f64 = 1.0f64 / qv
+        let a1: f64 = 1.0f64 / (1.0f64 + g * (g + k))
+        let a2: f64 = g * a1
+        let a3: f64 = g * a2
+        return StateVariable {
+            g: numerical_cast::<f32>(g),
+            k: numerical_cast::<f32>(k),
+            a1: numerical_cast::<f32>(a1),
+            a2: numerical_cast::<f32>(a2),
+            a3: numerical_cast::<f32>(a3),
+            ic1eq: 0.0, ic2eq: 0.0,
+        }
     }
 
     /// Tune to `cutoff` hertz and resonance `q`, for sample rate `sr`. Keeps the
     /// running state.
     pub fn set(*self, cutoff: f32, q: f32, sr: f32) without Alloc {
-        self.g = tanf(f32::PI * cutoff / sr)
-        self.k = 1.0 / q
-        self.a1 = 1.0 / (1.0 + self.g * (self.g + self.k))
-        self.a2 = self.g * self.a1
-        self.a3 = self.g * self.a2
+        let s: f64 = clamp_sr(sr)
+        let fc: f64 = clamp_cutoff(cutoff, s)
+        let qv: f64 = clamp_q(q)
+        let g: f64 = tan(f64::PI * fc / s)
+        let k: f64 = 1.0f64 / qv
+        let a1: f64 = 1.0f64 / (1.0f64 + g * (g + k))
+        let a2: f64 = g * a1
+        let a3: f64 = g * a2
+        self.g = numerical_cast::<f32>(g)
+        self.k = numerical_cast::<f32>(k)
+        self.a1 = numerical_cast::<f32>(a1)
+        self.a2 = numerical_cast::<f32>(a2)
+        self.a3 = numerical_cast::<f32>(a3)
     }
 
     /// Filter one input sample `x` and return all four responses in an `SvfOut`.

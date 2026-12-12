@@ -92,19 +92,16 @@ pub struct Ring<T> {
         return false
     }
 
-    /// Remove the front element and return a pointer to its slot, or `None`
-    /// if empty. Read it before the next push, which may reuse the slot.
-    /// The removed value is not destroyed or tracked by the ring anymore; for an
-    /// owning `T`, the caller must handle its cleanup before the slot is reused.
+    /// Remove and return the front element by value, or `None` if empty.
     @noalias
-    pub fn pop(*self) -> Option<*T> without Alloc {
+    pub fn pop(*self) -> Option<T> without Alloc {
         if self.len == 0u64 {
             return Option::None
         }
-        let p: *T = self.slot(0u64)
+        let value: T = ptr_read::<T>(&self.data[self.head])
         self.head = (self.head + 1u64) & self.mask
         self.len -= 1u64
-        return Option::Some(p)
+        return Option::Some(value)
     }
 
     /// A pointer to the front element without removing it, or `none` when empty.

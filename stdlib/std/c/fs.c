@@ -12,6 +12,9 @@
 // std/fs uses fopen/strerror; MSVC deprecates them in favor of _s variants that
 // don't exist elsewhere. We use them portably and correctly, so opt out of the nag.
 #define _CRT_SECURE_NO_WARNINGS
+#ifndef _WIN32
+  #define _FILE_OFFSET_BITS 64
+#endif
 
 #include <errno.h>
 #include <stdint.h>
@@ -24,6 +27,11 @@
   #include <direct.h>            // _mkdir, _rmdir
   #define RT_MKDIR(p) _mkdir(p)
   #define RT_RMDIR(p) _rmdir(p)
+  #define RT_STAT     struct _stat64
+  #define RT_STAT_FN  _stat64
+  #define RT_FSEEK    _fseeki64
+  #define RT_FTELL    _ftelli64
+  #define RT_OFF_T    int64_t
   #ifndef S_ISDIR
     #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
   #endif
@@ -32,6 +40,11 @@
   #include <unistd.h>            // rmdir
   #define RT_MKDIR(p) mkdir((p), 0777)
   #define RT_RMDIR(p) rmdir(p)
+  #define RT_STAT     struct stat
+  #define RT_STAT_FN  stat
+  #define RT_FSEEK    fseeko
+  #define RT_FTELL    ftello
+  #define RT_OFF_T    off_t
 #endif
 
 #define ERRNO_OR_1 (errno ? errno : 1)
@@ -52,8 +65,8 @@ int32_t rt_fs_rename(const char* src, const char* dst) {
 int32_t rt_fs_remove(const char* path) {
     errno = 0;
     if (remove(path) == 0) return 0;
-    struct stat s;
-    if (stat(path, &s) == 0 && S_ISDIR(s.st_mode)) {
+    RT_STAT s;
+    if (RT_STAT_FN(path, &s) == 0 && S_ISDIR(s.st_mode)) {
         errno = 0;
         if (RT_RMDIR(path) == 0) return 0;
     }
@@ -67,14 +80,14 @@ uint8_t* rt_fs_read(const char* path, uint64_t* out_len, int32_t* out_err) {
         *out_err = ERRNO_OR_1;
         return NULL;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
+    if (RT_FSEEK(f, 0, SEEK_END) != 0) {
         *out_err = ERRNO_OR_1;
         fclose(f);
         return NULL;
     }
-    long n = ftell(f);
-    if (n < 0) {
-        *out_err = ERRNO_OR_1;
+    RT_OFF_T n = RT_FTELL(f);
+    if (n < 0 || (uint64_t)n >= (uint64_t)SIZE_MAX) {
+        *out_err = n < 0 ? ERRNO_OR_1 : ENOMEM;
         fclose(f);
         return NULL;
     }
@@ -144,13 +157,13 @@ int32_t rt_fs_copy(const char* src, const char* dst, uint64_t* out_bytes) {
 }
 
 int32_t rt_fs_exists(const char* path) {
-    struct stat s;
-    return stat(path, &s) == 0 ? 1 : 0;
+    RT_STAT s;
+    return RT_STAT_FN(path, &s) == 0 ? 1 : 0;
 }
 
 int32_t rt_fs_is_dir(const char* path) {
-    struct stat s;
-    if (stat(path, &s) != 0) return 0;
+    RT_STAT s;
+    if (RT_STAT_FN(path, &s) != 0) return 0;
     return S_ISDIR(s.st_mode) ? 1 : 0;
 }
 

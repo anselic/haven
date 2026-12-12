@@ -164,16 +164,15 @@ pub struct Vec<T> {
         ptr_write::<T>(&self.data[i], value)
     }
 
-    /// Remove and return the last element. Returns `Option<*T>`: `some` pointing
-    /// at the (now logically dead but still resident) slot, or `none` when empty.
-    /// The pointer is valid until the next push or free.
+    /// Remove and return the last element by value, or `None` when empty.
     @noalias
-    pub fn pop(*self) -> Option<*T> without Alloc {
+    pub fn pop(*self) -> Option<T> without Alloc {
         if self.len == 0u64 {
             return Option::None
         }
         self.len -= 1u64
-        return Option::Some(&self.data[self.len])
+        let value: T = ptr_read::<T>(&self.data[self.len])
+        return Option::Some(value)
     }
 
     /// Empty the Vec, destroying its elements but keeping the buffer and capacity.

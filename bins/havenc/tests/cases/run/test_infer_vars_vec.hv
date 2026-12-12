@@ -8,14 +8,14 @@ fn main() -> i32 with Alloc, IO {
     let wide = Vec::new()
     wide.push(1.5f64)
     wide.push(2.0)
-    let x: f64 = *wide.pop().unwrap()
+    let x: f64 = wide.pop().unwrap()
     if x != 2.0 { return 1 }
 
     let stack = Vec::new()
     stack.push(3.0)
     stack.push(4.5)
-    let b = *stack.pop().unwrap()
-    let a = *stack.pop().unwrap()
+    let b = stack.pop().unwrap()
+    let a = stack.pop().unwrap()
     let sum: f32 = a + b
     if sum != 7.5 { return 2 }
 

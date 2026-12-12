@@ -39,7 +39,12 @@ pub fn lld_available(target: TargetSpec) -> bool {
 
 /// Compiler flags for `.c` sources (dependency C runtimes and `--c-file`).
 pub fn compile_c_flags<'a>(args: &'a Args) -> Vec<&'a str> {
-    let mut flags = vec!["-O3", "-ffunction-sections", "-fdata-sections"];
+    let mut flags = vec![
+        "-O3",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-fasynchronous-unwind-tables",
+    ];
     if args.debug {
         flags.push("-g");
     }
@@ -172,7 +177,10 @@ mod tests {
     fn linux_release_exe_enables_gc_and_strip_all() {
         let args = parse(&["havenc", "main.hv"]);
         let target = TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
-        assert_eq!(compile_c_flags(&args), vec!["-O3", "-ffunction-sections", "-fdata-sections"]);
+        assert_eq!(
+            compile_c_flags(&args),
+            vec!["-O3", "-ffunction-sections", "-fdata-sections", "-fasynchronous-unwind-tables"],
+        );
         assert_eq!(
             compile_ir_flags(&args),
             vec!["-O3", "-Wno-override-module", "-ffunction-sections", "-fdata-sections"],
