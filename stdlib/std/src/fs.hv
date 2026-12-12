@@ -1,22 +1,19 @@
-//! Portable file and directory operations. Paths are plain `str`s.
-//! Fallible calls return an `FsError` containing the underlying C `errno`.
+//! Portable file and directory operations.
 //!
 //! ```hv
-//! import fs
-//! import result { Result }
+//! import std/fs
 //!
-//! match fs::read("config.txt") {
-//!     Result::Ok(text) -> { /* use text */ }
-//!     Result::Err(e)   -> { println(e.message()); }
+//! match fs::read("input.txt") {
+//!     Result::Ok(text) -> { println(text.as_str()) }
+//!     Result::Err(e)   -> { println(e.message()) }
 //! }
 //! ```
-
-// Every operation is a thin wrapper over a platform-normalized `rt_fs_*` shim in
-// std/c/fs.c (see there for the Windows/POSIX differences it papers over). The
-// shims report failure as a nonzero `errno`; the wrappers turn that into an
-// `Err(FsError)`. `read_bytes` adopts the shim's malloc'd buffer straight into a
-// `Vec<u8>` via `from_raw_parts` (no copy), since rt_alloc and libc malloc are
-// the same allocator.
+//!
+//! ## Notes
+//! - Paths are NUL-terminated `str`s; failures return `FsError` with the C `errno`.
+//! - `read` and `read_bytes` read the whole file into an owned buffer with no
+//!   UTF-8 validation (using 64-bit file offsets on Windows and POSIX).
+//! - `mkdir_all` splits on `/`; `join` handles both `/` and `\`.
 
 import core/result { Result }
 import string { String }
@@ -34,20 +31,19 @@ extern rt_fs_is_dir(path: str) -> i32 with IO
 // strerror may allocate storage for unknown error numbers (including on glibc).
 extern rt_fs_strerror(code: i32) -> str with Alloc
 
-/// A filesystem error, wrapping the C `errno` captured where the call failed.
+/// Filesystem error wrapping a C `errno`.
 pub struct FsError {
     code: i32,
 
-    /// The raw C `errno` for this error (e.g. `2` for "no such file").
+    /// Raw C `errno` value.
     pub fn errno(*self) -> i32 = self.code
 
-    /// A borrowable, human-readable description of the error, from `strerror`.
-    /// Valid until the next `strerror` call; copy it into a `String` to keep it.
+    /// Error description from `strerror`. Valid until the next `strerror` call.
     pub fn message(*self) -> str = rt_fs_strerror(self.code)
 }
 
-/// Read the entire contents of the file at `path` into an owned `String` (with
-/// no UTF-8 validation - treat the bytes as raw unless you know they are text).
+/// Read the entire file at `path` into a `String` (no UTF-8 validation), or
+/// return `Err(FsError)` if opening or reading fails.
 pub fn read(path: str) -> Result<String, FsError> {
     match read_bytes(path) {
         .Ok(bytes) -> { return Result::Ok(String::from_bytes(bytes)) }
@@ -55,18 +51,8 @@ pub fn read(path: str) -> Result<String, FsError> {
     }
 }
 
-/// Read the entire file into an owned byte buffer. Preserves every byte,
-/// including embedded NULs and invalid UTF-8. The trailing NUL reserved by the
-/// runtime is capacity only, not part of the returned length.
-///
-/// Borrow a slice for a binary decoder taking `*[u8]`:
-/// ```hv
-/// let bytes: Vec<u8> = fs::read_bytes("audio.wav").unwrap();
-/// let view: [u8] = bytes.as_slice();
-/// let decoded = your_decode_proc(&view);
-/// ```
-/// Keep `bytes` alive and do not reallocate or destroy its buffer while using
-/// the view. Haven pointers do not enforce this lifetime restriction.
+/// Read the entire file at `path` into a `Vec<u8>`, or return `Err(FsError)`
+/// if opening or reading fails.
 pub fn read_bytes(path: str) -> Result<Vec<u8>, FsError> {
     let len: u64 = 0u64
     let err: i32 = 0i32
@@ -74,14 +60,12 @@ pub fn read_bytes(path: str) -> Result<Vec<u8>, FsError> {
     if buf == null::<*u8>() {
         return Result::Err(FsError { code: err })
     }
-    // adopt the malloc'd buffer directly: `len` bytes are live, and the shim over-
-    // allocated one byte for the NUL, so the true capacity is at least `len + 1`.
     let bytes: Vec<u8> = Vec::<u8>::from_raw_parts(buf, len, len + 1u64)
     return Result::Ok(bytes)
 }
 
-/// Write the bytes of `contents` to `path`, creating it or truncating an existing
-/// file. On success yields the number of bytes written. Borrows `contents`.
+/// Write `contents` to `path`, creating or truncating it. Returns bytes written,
+/// or `Err(FsError)` if opening, writing, or closing fails.
 pub fn write(path: str, contents: *String) -> Result<u64, FsError> {
     let written: u64 = 0u64
     let data: *u8 = contents.as_bytes()
@@ -92,8 +76,8 @@ pub fn write(path: str, contents: *String) -> Result<u64, FsError> {
     return Result::Ok(written)
 }
 
-/// Copy the file `src` to `dst`, creating or truncating `dst`. On success yields
-/// the number of bytes copied.
+/// Copy `src` to `dst`, creating or truncating `dst`. Returns bytes copied,
+/// or `Err(FsError)` on I/O failure.
 pub fn copy(src: str, dst: str) -> Result<u64, FsError> {
     let bytes: u64 = 0u64
     let e: i32 = rt_fs_copy(src, dst, &bytes)
@@ -103,8 +87,7 @@ pub fn copy(src: str, dst: str) -> Result<u64, FsError> {
     return Result::Ok(bytes)
 }
 
-/// Create the directory `path`. Fails if it already exists or a parent is
-/// missing (this creates a single level, not the whole chain).
+/// Create a single directory at `path`. Fails if it exists or a parent is missing.
 pub fn mkdir(path: str) -> Result<(), FsError> {
     let e: i32 = rt_fs_mkdir(path)
     if e != 0i32 {
@@ -113,26 +96,18 @@ pub fn mkdir(path: str) -> Result<(), FsError> {
     return Result::Ok(())
 }
 
-/// Create the directory `path` and any missing parents, like Rust's
-/// `fs::create_dir_all`. Components are split on `/` (the separator this project
-/// uses throughout), and each prefix is created in turn; a level that already
-/// exists as a directory is not an error, so calling it on an existing tree is a
-/// no-op. Only a genuine failure - a missing permission, a parent that is a file,
-/// etc. - yields `Err`. A leading `/` is kept (absolute paths), and repeated or
-/// trailing separators collapse away.
+/// Create directory `path` and any missing parents (split on `/`).
+/// Succeeds if `path` already exists as a directory.
 pub fn mkdir_all(path: str) -> Result<(), FsError> {
     let full: String = String::from_str(path)
-    let parts: Vec<String> = full.split(47u8)  // '/'
-    let acc: String = String::new()            // the prefix built up so far
-    let ends_sep: bool = false                 // does `acc` already end with '/'?
+    let parts: Vec<String> = full.split(47u8)
+    let acc: String = String::new()
+    let ends_sep: bool = false
     let n: u64 = parts.len()
     let i: u64 = 0u64
     while i < n {
         let part: *String = parts.get_ptr(i).unwrap()
         if part.is_empty() {
-            // a leading empty component means an absolute path ("/..."): keep the
-            // root slash. Interior/trailing empties come from "//" or a trailing
-            // "/", and collapse away.
             if i == 0u64 {
                 acc.push_byte(47u8)
                 ends_sep = true
@@ -140,15 +115,11 @@ pub fn mkdir_all(path: str) -> Result<(), FsError> {
             i += 1u64
             continue
         }
-        // join onto the prefix with a separator, unless there is nothing to join
-        // to yet or one is already there.
         if !acc.is_empty() && !ends_sep {
             acc.push_byte(47u8)
         }
         acc.push_string(part)
         ends_sep = false
-        // create this prefix; an already-present directory is fine, anything else
-        // (checked via `is_dir` so we don't depend on a specific errno) is fatal.
         match mkdir(acc.as_str()) {
             .Ok(_)  -> {}
             .Err(e) -> {
@@ -162,7 +133,8 @@ pub fn mkdir_all(path: str) -> Result<(), FsError> {
     return Result::Ok(())
 }
 
-/// Remove the file or empty directory at `path`.
+/// Remove the file or empty directory at `path`, or return `Err(FsError)` if
+/// missing, non-empty, or lacking permission.
 pub fn remove(path: str) -> Result<(), FsError> {
     let e: i32 = rt_fs_remove(path)
     if e != 0i32 {
@@ -171,7 +143,7 @@ pub fn remove(path: str) -> Result<(), FsError> {
     return Result::Ok(())
 }
 
-/// Rename (or move) `src` to `dst`.
+/// Rename or move `src` to `dst`, or return `Err(FsError)` on OS failure.
 pub fn rename(src: str, dst: str) -> Result<(), FsError> {
     let e: i32 = rt_fs_rename(src, dst)
     if e != 0i32 {
@@ -180,38 +152,29 @@ pub fn rename(src: str, dst: str) -> Result<(), FsError> {
     return Result::Ok(())
 }
 
-/// Whether anything (file or directory) exists at `path`.
+/// Return `true` if a file or directory exists at `path`.
 pub fn exists(path: str) -> bool = rt_fs_exists(path) == 1i32
 
-/// Whether `path` exists and is a directory.
+/// Return `true` if `path` exists and is a directory.
 pub fn is_dir(path: str) -> bool = rt_fs_is_dir(path) == 1i32
 
-/// Whether `b` is a path separator. Both spellings count: a path handed to a
-/// build script on Windows arrives with `\`, and one this module built has `/`.
 fn is_sep(b: u8) -> bool {
-    return b == 47u8 || b == 92u8   // '/', '\'
+    return b == 47u8 || b == 92u8
 }
 
-/// Join `leaf` onto `base`, with exactly one separator between them.
-/// ```hv
-/// fs::join("dist", "VERSION")     // "dist/VERSION"
-/// fs::join("dist/", "VERSION")    // "dist/VERSION" - not "dist//VERSION"
-/// fs::join("", "VERSION")         // "VERSION"      - no leading separator
-/// ```
-/// The result is owned. Existing separators are preserved, including backslashes
-/// and Windows verbatim paths. Empty inputs add no separator.
+/// Join `base` and `leaf` with a single `/` if neither side already has a
+/// separator (`/` or `\`).
 pub fn join(base: str, leaf: str) -> String {
     let head: String = String::from_str(base)
     let tail: String = String::from_str(leaf)
     if head.is_empty() { return tail }
     if tail.is_empty() { return head }
 
-    // exactly one separator: skip inserting when either side supplies it.
     let head_bytes: *u8 = head.as_bytes()
     let tail_bytes: *u8 = tail.as_bytes()
     let joined: bool = is_sep(head_bytes[head.len() - 1u64]) || is_sep(tail_bytes[0u64])
     if !joined {
-        head.push_byte(47u8)   // '/'
+        head.push_byte(47u8)
     }
     head.push_string(&tail)
     return head

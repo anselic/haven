@@ -1,0 +1,14 @@
+//@ error: empty byte literal
+//@ error: byte literal must contain exactly one byte
+//@ error: non-ASCII character in byte literal
+//@ error: unknown escape sequence `\q` in byte literal
+//@ error: invalid hex escape in byte literal
+
+fn main() -> i32 {
+    let a = b''
+    let b = b'ab'
+    let c = b'λ'
+    let d = b'\q'
+    let e = b'\x1'
+    return 0
+}

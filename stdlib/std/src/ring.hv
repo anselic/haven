@@ -1,68 +1,75 @@
-//! A fixed-capacity circular queue. Capacity is rounded up to a power of two.
+//! Fixed-capacity circular FIFO queue (`Ring<T>`).
 //!
-//! A full queue rejects `push`; `push_overwrite` drops the oldest item instead.
-//! `try_push` returns a rejected value without destroying it. This type is not
-//! synchronized; use `std/spsc` between threads.
+//! ```hv
+//! let r = Ring::<i32>::with_capacity(8u64)
+//! r.push(1)
+//! r.push(2)
+//! let front = r.pop().unwrap() // 1
+//! ```
+//!
+//! ## Behavior & Layout
+//! - Capacity is rounded up to a power of two (so index wrap is a bitmask).
+//! - `push` drops the item and returns `false` when full; `try_push` returns
+//!   `Some(value)` (`without Alloc`); `push_overwrite` drops the oldest item
+//!   to make room (useful for rolling windows and delay lines).
+//! - Single-threaded only. For cross-thread queues, use `std/spsc`.
 
 import alloc { alloc, dealloc }
 import numeric/u64
 import core/option { Option }
 import core/iter { IntoIterator, Iterator }
 
-/// A queue whose indices wrap around a fixed buffer.
+/// Fixed-capacity circular buffer.
 pub struct Ring<T> {
-    data: *T,  /// storage for `cap` elements; null when capacity is zero
-    head: u64, /// buffer index of the front element
-    len: u64,  /// number of live elements starting at `head`
-    mask: u64, /// mask used to wrap buffer indices
-    cap: u64,  /// slot count; zero or a power of two
+    data: *T,
+    head: u64,
+    len: u64,
+    mask: u64,
+    cap: u64,
 
-    /// Create an empty ring, rounding `cap` up to a power of two.
-    /// Allocates the buffer. A capacity of 0 allocates nothing and accepts nothing.
+    /// Allocate a ring with capacity rounded up to a power of two.
+    /// `cap == 0` allocates nothing. Aborts if `cap > 2^63`.
     pub fn with_capacity(cap: u64) -> Ring<T> {
         if cap == 0u64 {
             return Ring::<T> {
                 data: null::<*T>(), head: 0u64, len: 0u64, mask: 0u64, cap: 0u64 }
+        }
+        if cap > 0x8000000000000000u64 {
+            abort("Ring::with_capacity: capacity overflow")
         }
         let n: u64 = cap.next_power_of_two()
         return Ring::<T> {
             data: alloc::<T>(n).unwrap(), head: 0u64, len: 0u64, mask: n - 1u64, cap: n }
     }
 
-    /// The number of live elements.
+    /// Number of live elements.
     @noalias
     pub fn len(*self) -> u64 without Alloc = self.len
-    /// The allocated slot count: zero or a power of two.
+    /// Allocated slot count (0 or power of two).
     @noalias
     pub fn cap(*self) -> u64 without Alloc = self.cap
-    /// Whether the ring is empty.
+    /// Return `true` if empty.
     @noalias
     pub fn is_empty(*self) -> bool without Alloc = self.len == 0u64
-    /// Whether the next `push` will fail.
+    /// Return `true` if full.
     @noalias
     pub fn is_full(*self) -> bool without Alloc = self.len >= self.cap
 
-    /// Return the slot `i` elements after the front, wrapping at the buffer end.
-    /// Does not check bounds.
     @noalias
     fn slot(*self, i: u64) -> *T without Alloc = &self.data[(self.head + i) & self.mask]
 
-    /// Append `value`. Return `true` on success, or destroy it and return `false`
-    /// if full. There is no `without Alloc` clause because destroying `T`
-    /// may call the allocator.
+    /// Append `value`. Returns `true` on success, or drops `value` and returns
+    /// `false` if full.
     pub fn push(*self, value: T) -> bool {
         if self.len >= self.cap {
             return false
         }
-        // This slot is unused or was removed by `pop`. Initialize it without
-        // trying to destroy its old contents.
         ptr_write::<T>(self.slot(self.len), value)
         self.len += 1u64
         return true
     }
 
-    /// Append `value`, returning `None` on success or `Some(value)` if full.
-    /// Does not destroy the value, so it is `without Alloc` for every `T`.
+    /// Append `value`. Returns `None` on success, or `Some(value)` if full.
     @noalias
     pub fn try_push(*self, value: T) -> Option<T> without Alloc {
         if self.len >= self.cap {
@@ -73,9 +80,8 @@ pub struct Ring<T> {
         return Option::None
     }
 
-    /// Append `value`, dropping the oldest element if full. Return `true` if no
-    /// element was dropped, or `false` otherwise. Useful for a rolling history.
-    /// Dropping an element may call the allocator.
+    /// Append `value`, dropping the oldest element if full. Returns `true` if
+    /// nothing was dropped, `false` if full or zero-capacity.
     pub fn push_overwrite(*self, value: T) -> bool {
         if self.cap == 0u64 {
             return false
@@ -85,14 +91,13 @@ pub struct Ring<T> {
             self.len += 1u64
             return true
         }
-        // Drop the front, then advance `head` so its old slot becomes the back.
         drop_in_place::<T>(self.slot(0u64), 1u64)
         self.head = (self.head + 1u64) & self.mask
         ptr_write::<T>(self.slot(self.len - 1u64), value)
         return false
     }
 
-    /// Remove and return the front element by value, or `None` if empty.
+    /// Remove and return the front element, or `None` if empty.
     @noalias
     pub fn pop(*self) -> Option<T> without Alloc {
         if self.len == 0u64 {
@@ -104,7 +109,7 @@ pub struct Ring<T> {
         return Option::Some(value)
     }
 
-    /// A pointer to the front element without removing it, or `none` when empty.
+    /// Return a pointer to the front element, or `None` if empty.
     @noalias
     pub fn peek(*self) -> Option<*T> without Alloc {
         if self.len == 0u64 {
@@ -113,9 +118,7 @@ pub struct Ring<T> {
         return Option::Some(self.slot(0u64))
     }
 
-    /// Return a pointer to element `i`, counting from the front, or `None`
-    /// if out of bounds. The back is `len - 1`. For a sample history maintained
-    /// by `push_overwrite`, `get_ptr(len - 1 - d)` reads `d` samples back.
+    /// Return a pointer to element `i` from the front, or `None` if out of bounds.
     @noalias
     pub fn get_ptr(*self, i: u64) -> Option<*T> without Alloc {
         if i >= self.len {
@@ -124,8 +127,7 @@ pub struct Ring<T> {
         return Option::Some(self.slot(i))
     }
 
-    /// Copy element `i`, counting from the front, or return `None` if out of bounds.
-    /// Requires a `Copy` element type because it reads through a pointer.
+    /// Copy element `i` from the front, or return `None` if out of bounds. Requires `Copy` `T`.
     @noalias
     pub fn get(*self, i: u64) -> Option<T> without Alloc {
         if i >= self.len {
@@ -134,13 +136,10 @@ pub struct Ring<T> {
         return Option::Some(*self.slot(i))
     }
 
-    /// Destroy all live elements and empty the ring, keeping its buffer.
-    /// Has no `without Alloc` clause because element cleanup may allocate.
+    /// Drop all elements and reset `len` to 0, keeping the buffer.
     pub fn clear(*self) {
         let i: u64 = 0u64
         while i < self.len {
-            // The live elements may wrap past the buffer end, so drop them
-            // individually instead of treating them as one contiguous range.
             drop_in_place::<T>(self.slot(i), 1u64)
             i += 1u64
         }
@@ -148,17 +147,15 @@ pub struct Ring<T> {
         self.len = 0u64
     }
 
-    /// Iterate the live elements by pointer, front to back:
-    /// `for p in r.iter() { ... *p ... }`.
+    /// Return a borrowing iterator yielding `*T` front to back.
     @noalias
     pub fn iter(*self) -> RingIter<T> without Alloc = RingIter::<T> { ring: self, pos: 0u64 }
 }
 
-/// Walk a ring from front to back by pointer. The ring must outlive this
-/// iterator. Do not push, pop, or clear the ring while iterating.
+/// Borrowing iterator over `Ring<T>`. Do not mutate the ring while iterating.
 pub struct RingIter<T> {
-    ring: *Ring<T>,  /// ring being iterated
-    pos: u64,        /// next element, counted from the front
+    ring: *Ring<T>,
+    pos: u64,
 }
 
 extend RingIter<T>: Iterator {
@@ -174,8 +171,7 @@ extend RingIter<T>: Iterator {
     }
 }
 
-/// An owning iterator over a Ring's allocation. `head` and `len` describe the
-/// live, potentially wrapped region that has not yet been moved out.
+/// Owning iterator over `Ring<T>`.
 pub struct RingIntoIter<T> {
     data: *T,
     head: u64,
@@ -234,8 +230,6 @@ extend Ring<T>: IntoIterator {
     }
 }
 
-/// Destroy the remaining elements and free the buffer.
-/// Drop each element separately because the live region may wrap.
 extend Ring<T>: Delete {
     fn delete(*self) {
         let i: u64 = 0u64
@@ -249,8 +243,6 @@ extend Ring<T>: Delete {
     }
 }
 
-/// Clone the elements into a new ring with the same capacity and order.
-/// The new ring starts at slot 0. Requires `T: Clone`.
 extend Ring<T>: Clone where T: Clone {
     fn clone(*self) -> Ring<T> {
         let out: Ring<T> = Ring::<T>::with_capacity(self.cap())
@@ -263,7 +255,7 @@ extend Ring<T>: Clone where T: Clone {
     }
 }
 
-/// Format as `[front, .., back]`, following queue order.
+/// Format as `[a, b, c]` in queue order.
 extend Ring<T>: Display where T: Display {
     fn display(*self) -> String {
         let s: String = String::from_str("[")

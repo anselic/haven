@@ -1,6 +1,4 @@
-//! Parsing values from [`std/string::String`]. `FromStr`, `ParseError` and the integer
-//! parser live in [`core/parse`] (see there for the accepted syntax) and are
-//! re-exported here; this module adds what needs an allocator.
+//! Re-exports `FromStr` and `ParseError` from `core/parse`, plus `Display` for `ParseError`.
 
 pub import core/parse { FromStr, ParseError }
 

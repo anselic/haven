@@ -1,0 +1,46 @@
+// Byte literals `b'...'` produce `u8` values and work in expressions,
+// constants, match patterns, and byte-oriented String APIs.
+//@ exit: 0
+
+const NL: u8 = b'\n'
+const MAX_BYTE: u8 = b'\xff'
+
+fn classify(ch: u8) -> i32 {
+    match ch {
+        b'0' -> { return 0 }
+        b'\n' -> { return 1 }
+        b'\'' -> { return 2 }
+        b'\\' -> { return 3 }
+        b'\x7F' -> { return 4 }
+        _ -> { return 99 }
+    }
+}
+
+@export
+fn main() -> i32 {
+    // Identifier `b` still works next to `b'...'`.
+    let b: u8 = b'A'
+    if b != 65u8 { return 1 }
+    if b' ' != 32u8 { return 2 }
+    if b'\r' != 13u8 { return 3 }
+    if b'\t' != 9u8 { return 4 }
+    if b'\0' != 0u8 { return 5 }
+    if b'\"' != 34u8 { return 6 }
+    if NL != 10u8 { return 7 }
+    if MAX_BYTE != 255u8 { return 8 }
+
+    if classify(b'0') != 0 { return 9 }
+    if classify(b'\n') != 1 { return 10 }
+    if classify(b'\'') != 2 { return 11 }
+    if classify(b'\\') != 3 { return 12 }
+    if classify(b'\x7f') != 4 { return 13 }
+    if classify(b'z') != 99 { return 14 }
+
+    let s: String = String::from_str("ab\ncd")
+    s.push_byte(b'!')
+    let lines: Vec<String> = s.split(b'\n')
+    if lines.len() != 2u64 { return 15 }
+    if lines.get_ptr(1u64).unwrap().as_str() != "cd!" { return 16 }
+
+    return 0
+}

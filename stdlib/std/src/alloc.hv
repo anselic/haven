@@ -1,14 +1,22 @@
-//! Typed heap allocation.
+//! Typed, alignment-aware heap allocation (`alloc`, `realloc`, `dealloc`).
 //!
-//! `alloc`, `realloc` and `dealloc` manage raw heap buffers of `count` values of
-//! a type `T`, sized automatically from `sizeof::<T>()`. Allocation can fail, so
-//! each returns an `Option<*T>` that is `none` on failure; take the pointer out
-//! with `.unwrap()` (or `.unwrap_or(...)`) before dereferencing. Memory is not
-//! freed for you; pass every buffer you allocate to `dealloc` when done. These
-//! are the primitives higher level containers like `Vec<T>` are built on.
-
-// backed by rt_*_aligned in std/c/rt.c (always linked in). the raw externs deal
-// in untyped `*opaque`; the generic wrappers add typing, sizing, and alignment.
+//! ```hv
+//! import std/alloc { alloc, realloc, dealloc }
+//!
+//! let p = alloc::<f32>(64u64).unwrap()
+//! p[0] = 1.0f32
+//! let p2 = realloc::<f32>(p, 128u64).unwrap()
+//! dealloc::<f32>(p2)
+//! ```
+//!
+//! ## Behavior & Alignment
+//! - Sizing uses `sizeof::<T>()` and alignment uses `alignof::<T>()`, including
+//!   over-aligned types such as `simd<f32, 8>` (32B) and `simd<f64, 8>` (64B).
+//! - Types with `alignof::<T>() <= alignof(max_align_t)` go straight to
+//!   `malloc`/`realloc`/`free`.
+//! - All allocations are uninitialized and must be released manually with
+//!   `dealloc`. `realloc` returns `None` on failure, overflow, or zero-byte
+//!   resize without freeing the original pointer.
 
 import core/option { Option }
 
@@ -16,14 +24,11 @@ extern rt_alloc_aligned(size: u64, align: u64) -> *opaque with Alloc
 extern rt_realloc_aligned(ptr: *opaque, size: u64, align: u64) -> *opaque with Alloc
 extern rt_free_aligned(ptr: *opaque, align: u64) with Alloc
 
-/// Allocate uninitialized room for `count` values of type `T`, respecting
-/// `alignof::<T>()`. Returns `Some(*T)` on success, or `None` if the allocation
-/// failed or the byte size `count * sizeof::<T>()` does not fit in a `u64`.
+/// Allocate uninitialized storage for `count` values of `T`, aligned to
+/// `alignof::<T>()`. Returns `None` on OOM or byte-size overflow.
 pub fn alloc<T>(count: u64) -> Option<*T> {
     let elem: u64 = sizeof::<T>()
     let size: u64 = count * elem
-    // nobody really allocates 2^61 or more bytes (i hope so), but if they do,
-    // we handle that for them :)
     if elem != 0u64 && size / elem != count {
         return Option::None
     }
@@ -34,10 +39,9 @@ pub fn alloc<T>(count: u64) -> Option<*T> {
     return Option::Some(ptr_cast::<*T>(ptr))
 }
 
-/// Resize the allocation at `ptr` to hold `count` values of type `T`, preserving
-/// existing contents and `alignof::<T>()`. Returns `Some` new pointer on success,
-/// or `None` on failure, zero-byte resize, or size overflow (in which case the
-/// original allocation is left untouched). Use `dealloc` to release an allocation.
+/// Resize `ptr` to hold `count` values of `T`, preserving contents and
+/// `alignof::<T>()`. Returns `None` on failure, zero-byte resize, or overflow
+/// (leaving `ptr` untouched). Use `dealloc` to free.
 @noalias
 pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
     let elem: u64 = sizeof::<T>()
@@ -52,8 +56,7 @@ pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
     return Option::Some(ptr_cast::<*T>(new_ptr))
 }
 
-/// Release an allocation obtained from `alloc`/`realloc`. Using `ptr` afterward
-/// is undefined.
+/// Free a pointer returned by `alloc` or `realloc`.
 @noalias
 pub fn dealloc<T>(ptr: *T) {
     rt_free_aligned(ptr_cast::<*opaque>(ptr), alignof::<T>())

@@ -62,6 +62,9 @@ pub fn tokenize<'a>(file: FileId, src: &'a str) -> (Vec<Metadata<Token<'a>>>, Ve
             // `f"..."` is an interpolated string only with the quote touching
             // the `f`; otherwise `f` starts an identifier.
             b'f' if lx.peek_at(1) == Some(b'"') => lx.string(start, 2, Token::FStr),
+            // `b'...'` is a byte literal (`u8`) only with the quote touching
+            // the `b`; otherwise `b` starts an identifier.
+            b'b' if lx.peek_at(1) == Some(b'\'') => lx.byte_lit(start),
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => lx.ident(start),
             _ => match lx.punct(b) {
                 Some(tok) => tok,
@@ -143,7 +146,7 @@ impl<'a> Lexer<'a> {
         let text = &self.src[start..self.pos];
         let msg = match text {
             "'" => "unexpected character `'`: haven has no character literals; \
-                    write a string `\"...\"` instead".to_string(),
+                    write a byte literal `b'...'` or a string `\"...\"` instead".to_string(),
             _ if chars == 1 => format!("unexpected character `{text}`"),
             _ => format!("unexpected characters `{text}`"),
         };
@@ -206,6 +209,129 @@ impl<'a> Lexer<'a> {
                 // the bytes of a multi-byte character are never `\` or `"`, so
                 // stepping through them a byte at a time is fine.
                 Some(_) => self.pos += 1,
+            }
+        }
+    }
+
+    /// Recover from a malformed byte literal by scanning to its closing `'`
+    /// (if on the same line) so downstream tokens stay synchronized.
+    fn skip_to_byte_lit_end(&mut self) -> bool {
+        while let Some(b) = self.peek() {
+            match b {
+                b'\'' => {
+                    self.pos += 1;
+                    return true;
+                }
+                b'\n' | b'\r' => return false,
+                b'\\' => {
+                    self.pos += 1;
+                    if let Some(c) = self.src[self.pos..].chars().next() {
+                        if c != '\n' && c != '\r' {
+                            self.pos += c.len_utf8();
+                        }
+                    }
+                }
+                _ => {
+                    let c = self.src[self.pos..].chars().next().unwrap();
+                    self.pos += c.len_utf8();
+                }
+            }
+        }
+        false
+    }
+
+    /// A byte literal `b'...'`, producing a `Token::Uint8`. Supports single
+    /// ASCII bytes and escapes (`\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\"`,
+    /// `\xNN`).
+    fn byte_lit(&mut self, start: usize) -> Token<'a> {
+        self.pos = start + 2; // skip `b'`
+        let byte = match self.peek() {
+            None | Some(b'\n' | b'\r') => {
+                self.error(start, self.pos,
+                    "unterminated byte literal: it needs a closing `'`");
+                return Token::Uint8(0);
+            }
+            Some(b'\'') => {
+                self.pos += 1;
+                self.error(start, self.pos, "empty byte literal");
+                return Token::Uint8(0);
+            }
+            Some(b'\\') => {
+                self.pos += 1;
+                match self.peek() {
+                    Some(b'\\') => { self.pos += 1; b'\\' }
+                    Some(b'\'') => { self.pos += 1; b'\'' }
+                    Some(b'"')  => { self.pos += 1; b'"' }
+                    Some(b'n')  => { self.pos += 1; b'\n' }
+                    Some(b'r')  => { self.pos += 1; b'\r' }
+                    Some(b't')  => { self.pos += 1; b'\t' }
+                    Some(b'0')  => { self.pos += 1; b'\0' }
+                    Some(b'x')  => {
+                        self.pos += 1;
+                        let hi = self.peek().and_then(|b| (b as char).to_digit(16));
+                        let lo = self.peek_at(1).and_then(|b| (b as char).to_digit(16));
+                        match (hi, lo) {
+                            (Some(h), Some(l)) => {
+                                self.pos += 2;
+                                ((h << 4) | l) as u8
+                            }
+                            _ => {
+                                self.skip_to_byte_lit_end();
+                                self.error(start, self.pos,
+                                    "invalid hex escape in byte literal: expected two hex digits after `\\x`");
+                                return Token::Uint8(0);
+                            }
+                        }
+                    }
+                    None | Some(b'\n' | b'\r') => {
+                        self.error(start, self.pos,
+                            "unterminated byte literal: it needs a closing `'`");
+                        return Token::Uint8(0);
+                    }
+                    Some(_) => {
+                        let c = self.src[self.pos..].chars().next().unwrap();
+                        self.pos += c.len_utf8();
+                        self.skip_to_byte_lit_end();
+                        self.error(start, self.pos,
+                            format!("unknown escape sequence `\\{c}` in byte literal"));
+                        return Token::Uint8(0);
+                    }
+                }
+            }
+            Some(b) if b < 0x80 => {
+                self.pos += 1;
+                b
+            }
+            Some(_) => {
+                let c = self.src[self.pos..].chars().next().unwrap();
+                self.pos += c.len_utf8();
+                self.skip_to_byte_lit_end();
+                self.error(start, self.pos,
+                    "non-ASCII character in byte literal: use `\\xNN` for raw bytes");
+                return Token::Uint8(0);
+            }
+        };
+
+        match self.peek() {
+            Some(b'\'') => {
+                self.pos += 1;
+                Token::Uint8(byte)
+            }
+            None | Some(b'\n' | b'\r') => {
+                self.error(start, self.pos,
+                    "unterminated byte literal: it needs a closing `'`");
+                Token::Uint8(byte)
+            }
+            Some(_) => {
+                let closed = self.skip_to_byte_lit_end();
+                if closed {
+                    self.error(start, self.pos,
+                        "byte literal must contain exactly one byte");
+                } else {
+                    self.error(start, self.pos,
+                        "unterminated byte literal: it needs a closing `'`");
+                }
+                Token::Uint8(byte)
             }
         }
     }

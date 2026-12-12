@@ -1,20 +1,16 @@
-//! Render a value as an owned `String`.
+//! String formatting (`Display`) and stdout printing (`print`, `println`).
 //!
-//! Implement `Display` for custom printable types:
 //! ```hv
 //! extend Point: Display {
-//!     fn display(*self) -> String {
-//!         let s: String = String::from_str("(");
-//!         let x: String = self.x.display();
-//!         s.push_str(x.as_str());
-//!         ...
-//!         return s;
-//!     }
+//!     fn display(*self) -> String = f"({self.x}, {self.y})"
 //! }
 //! ```
 //!
-//! Implementations are provided for integers, `bool`, `str`, `String`, and
-//! `Vec<T>` when `T: Display`.
+//! ## Notes
+//! - Built-in `Display` impls cover all numeric types, `bool`, `str`, `String`,
+//!   `Vec<T>`, `Ring<T>`, and `*T` (where `T: Display`).
+//! - `print` / `println` take values by value; use `display_print` /
+//!   `display_println` when you want to borrow an owning value via `*T`.
 
 import string { String }
 import vec { Vec }
@@ -23,42 +19,32 @@ pub trait Display {
     fn display(*self) -> String
 }
 
-/// Print `x.display()`, no trailing newline. Takes the value by borrow so it is
-/// only rendered, never moved out (and so an owning `x` survives the call).
+/// Print `x.display()` to stdout without a trailing newline (borrows `x`).
 pub fn display_print<T: Display>(x: *T) {
     let s: String = x.display()
     print(s.as_str())
 }
 
-/// Print `x.display()` followed by a newline.
+/// Print `x.display()` to stdout followed by a newline (borrows `x`).
 pub fn display_println<T: Display>(x: *T) {
     let s: String = x.display()
     println(s.as_str())
 }
 
-// `bool`, `str` and the numbers implement `Display` in their own files.
-
-// --- containers
-
-// A pointer to a displayable value is itself displayable, by rendering its
-// pointee. `self` is `**T` here, so `*self` is the `*T` receiver and `**self` is
-// the `T`; `(**self).display()` dispatches on `T`'s own head to reach `T`'s impl.
-// Writing `(*self).display()` instead would re-select this very blanket (a `*T`
-// receiver dispatches on the pointer head first) and recurse forever.
+// `**self` dispatches to `T`'s impl instead of recursing on `*T`.
 extend *T: Display where T: Display {
     fn display(*self) -> String = (**self).display()
 }
 
-// --- printing functions
-
 // glibc mallocs the stdout buffer on the first write.
 extern rt_puts(s: str) with Alloc, IO
 
-/// Write `s` to stdout with no trailing newline.
+/// Print `x` to stdout without a trailing newline.
 pub fn print<T: Display>(x: T) {
     rt_puts(x.display().as_str())
 }
-/// Write `s` to stdout followed by a newline.
+
+/// Print `x` to stdout followed by a newline.
 pub fn println<T: Display>(x: T) {
     print(x); print("\n")
 }

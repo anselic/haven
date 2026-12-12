@@ -1,0 +1,45 @@
+// Exercises String::trim / trim_start / trim_end, Spsc<T> owning pop, and
+// 128-byte cursor spacing in Spsc<T>.
+//@ exit: 0
+
+import std/spsc { Spsc }
+import std/atomic { AtomicU64 }
+
+@export
+fn main() -> i32 {
+    // String trim variants
+    let s: String = String::from_str("  \t\r\nhello world\n\t  ")
+    if s.trim().as_str() != "hello world" { return 1 }
+    if s.trim_start().as_str() != "hello world\n\t  " { return 2 }
+    if s.trim_end().as_str() != "  \t\r\nhello world" { return 3 }
+
+    let ws: String = String::from_str(" \t\n\r ")
+    if ws.trim().as_str() != "" { return 4 }
+    if ws.trim_start().len() != 0u64 { return 5 }
+    if ws.trim_end().len() != 0u64 { return 6 }
+
+    let empty: String = String::new()
+    if empty.trim().as_str() != "" { return 7 }
+
+    let clean: String = String::from_str("aoc2026")
+    if clean.trim().as_str() != "aoc2026" { return 8 }
+
+    // Spsc<String> owning push/pop + 128B cursor spacing
+    let q: Spsc<String> = Spsc::<String>::with_capacity(4u64)
+    let head_addr: u64 = ptr_addr::<AtomicU64>(&q.head)
+    let tail_addr: u64 = ptr_addr::<AtomicU64>(&q.tail)
+    if tail_addr - head_addr < 128u64 { return 9 }
+
+    if !q.push(String::from_str("first")) { return 10 }
+    if !q.push(String::from_str("second")) { return 11 }
+    let a: String = q.pop().unwrap()
+    let b: String = q.pop().unwrap()
+    if a.as_str() != "first" { return 12 }
+    if b.as_str() != "second" { return 13 }
+    if q.pop().is_some() { return 14 }
+
+    // Leave one owned String in the queue to exercise Spsc::delete
+    if !q.push(String::from_str("leftover")) { return 15 }
+
+    return 0
+}
