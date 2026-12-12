@@ -7,18 +7,18 @@
 //! freed for you; pass every buffer you allocate to `dealloc` when done. These
 //! are the primitives higher level containers like `Vec<T>` are built on.
 
-// backed by rt_alloc/rt_realloc/rt_free in std/c/rt.c (always linked in). the raw
-// externs deal in untyped `*opaque`; the generic wrappers add the typing + sizing.
+// backed by rt_*_aligned in std/c/rt.c (always linked in). the raw externs deal
+// in untyped `*opaque`; the generic wrappers add typing, sizing, and alignment.
 
 import core/option { Option }
 
-extern rt_alloc(size: u64) -> *opaque with Alloc
-extern rt_realloc(ptr: *opaque, size: u64) -> *opaque with Alloc
-extern rt_free(ptr: *opaque) with Alloc
+extern rt_alloc_aligned(size: u64, align: u64) -> *opaque with Alloc
+extern rt_realloc_aligned(ptr: *opaque, size: u64, align: u64) -> *opaque with Alloc
+extern rt_free_aligned(ptr: *opaque, align: u64) with Alloc
 
-/// Allocate uninitialized room for `count` values of type `T`. Returns `Some(*T)`
-/// pointer on success, or `None` if the allocation failed or the byte size
-/// `count * sizeof::<T>()` does not fit in a `u64`.
+/// Allocate uninitialized room for `count` values of type `T`, respecting
+/// `alignof::<T>()`. Returns `Some(*T)` on success, or `None` if the allocation
+/// failed or the byte size `count * sizeof::<T>()` does not fit in a `u64`.
 pub fn alloc<T>(count: u64) -> Option<*T> {
     let elem: u64 = sizeof::<T>()
     let size: u64 = count * elem
@@ -27,7 +27,7 @@ pub fn alloc<T>(count: u64) -> Option<*T> {
     if elem != 0u64 && size / elem != count {
         return Option::None
     }
-    let ptr: *opaque = rt_alloc(size)
+    let ptr: *opaque = rt_alloc_aligned(size, alignof::<T>())
     if ptr == null::<*opaque>() {
         return Option::None
     }
@@ -35,9 +35,9 @@ pub fn alloc<T>(count: u64) -> Option<*T> {
 }
 
 /// Resize the allocation at `ptr` to hold `count` values of type `T`, preserving
-/// existing contents. Returns `Some` new pointer on success, or `None` on
-/// failure, zero-byte resize, or size overflow (in which case the original
-/// allocation is left untouched). Use `dealloc` to release an allocation.
+/// existing contents and `alignof::<T>()`. Returns `Some` new pointer on success,
+/// or `None` on failure, zero-byte resize, or size overflow (in which case the
+/// original allocation is left untouched). Use `dealloc` to release an allocation.
 @noalias
 pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
     let elem: u64 = sizeof::<T>()
@@ -45,7 +45,7 @@ pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
     if size == 0u64 || (elem != 0u64 && size / elem != count) {
         return Option::None
     }
-    let new_ptr: *opaque = rt_realloc(ptr_cast::<*opaque>(ptr), size)
+    let new_ptr: *opaque = rt_realloc_aligned(ptr_cast::<*opaque>(ptr), size, alignof::<T>())
     if new_ptr == null::<*opaque>() {
         return Option::None
     }
@@ -56,5 +56,5 @@ pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
 /// is undefined.
 @noalias
 pub fn dealloc<T>(ptr: *T) {
-    rt_free(ptr_cast::<*opaque>(ptr))
+    rt_free_aligned(ptr_cast::<*opaque>(ptr), alignof::<T>())
 }

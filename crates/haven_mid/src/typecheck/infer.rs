@@ -454,6 +454,14 @@ fn typecheck_intrinsic<'a>(
             cx.node_types.insert(expr_id, Type::Uint64);
             Ok(Type::Uint64)
         }
+        Intrinsic::Alignof => {
+            // alignof::<T>() -> u64. The type argument is validated by bind_generics.
+            if tys[0] == Type::Opaque {
+                return Err(Error::new(span, "cannot take the alignment of `opaque`"));
+            }
+            cx.node_types.insert(expr_id, Type::Uint64);
+            Ok(Type::Uint64)
+        }
         Intrinsic::PtrCast => {
             // ptr_cast::<*T>(p: *U) -> *T. The turbofish (validated as a pointer
             // by bind_generics) is the result type, the argument must be a pointer

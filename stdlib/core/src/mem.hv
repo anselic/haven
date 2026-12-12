@@ -110,3 +110,6 @@ pub fn address<T>(ptr: *T) -> u64 without Alloc = ptr_addr::<T>(ptr)
 /// Return the size of `T` in bytes, including padding. This is also the
 /// distance between consecutive array elements. Wraps the `sizeof` intrinsic.
 pub fn size_of<T>() -> u64 without Alloc = sizeof::<T>()
+
+/// Return the ABI alignment of `T` in bytes. Wraps the `alignof` intrinsic.
+pub fn align_of<T>() -> u64 without Alloc = alignof::<T>()

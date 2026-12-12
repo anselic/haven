@@ -91,7 +91,7 @@ fn infer_pointer_params(function: &mut Function<'_>) {
                 stores.entry(*ptr).or_default().push(val);
                 expose_value(&mut exposed, val);
             }
-            Inst::Load { .. } | Inst::Comment(_) | Inst::Sizeof { .. }
+            Inst::Load { .. } | Inst::Comment(_) | Inst::Sizeof { .. } | Inst::Alignof { .. }
             | Inst::GlobalPtr { .. } => {}
             Inst::FieldPtr { base, .. } | Inst::TupleFieldPtr { base, .. } => { exposed.insert(*base); }
             Inst::IndexArray { array, .. } => { exposed.insert(*array); }

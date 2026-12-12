@@ -8,6 +8,9 @@ pub enum Intrinsic {
     /// Size in bytes of a type, respecting the target ABI layout.
     /// `sizeof(T) -> u64`
     Sizeof,
+    /// ABI alignment in bytes of a type, respecting the target ABI layout.
+    /// `alignof(T) -> u64`
+    Alignof,
     /// Reinterpret a pointer as a pointer of another type.
     /// `ptr_cast::<*T>(p: *U) -> *T`. A no-op at the machine level (LLVM
     /// pointers are opaque); it only changes the static pointee type. Used to
@@ -78,6 +81,7 @@ impl Intrinsic {
             "null" => Some(Self::Null),
             "numerical_cast" => Some(Self::NumericalCast),
             "sizeof" => Some(Self::Sizeof),
+            "alignof" => Some(Self::Alignof),
             "ptr_cast" => Some(Self::PtrCast),
             "ptr_addr" => Some(Self::PtrAddr),
             "ptr_write" => Some(Self::PtrWrite),
@@ -103,6 +107,7 @@ impl std::fmt::Display for Intrinsic {
             Self::Null => "null",
             Self::NumericalCast => "numerical_cast",
             Self::Sizeof => "sizeof",
+            Self::Alignof => "alignof",
             Self::PtrCast => "ptr_cast",
             Self::PtrAddr => "ptr_addr",
             Self::PtrWrite => "ptr_write",
@@ -178,6 +183,7 @@ impl Intrinsic {
             Self::Null          => (&[Pointer], &[],           0),
             Self::NumericalCast => (&[NumericOrVector], &[],   1),
             Self::Sizeof        => (&[Any],     &[],           0),
+            Self::Alignof       => (&[Any],     &[],           0),
             Self::PtrCast       => (&[Pointer], &[],           1),
             Self::PtrAddr       => (&[Any],     &[],           1),
             // the turbofish names the pointee, not the pointer, so the element

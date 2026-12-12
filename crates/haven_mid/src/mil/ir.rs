@@ -140,6 +140,8 @@ pub enum Inst<'a> {
     // Intrinsic/SIMD related instructions
     // %dst = ptrtoint of `getelementptr ty, ptr null, i32 1` -> size of `ty` in bytes (u64)
     Sizeof { dst: Register, ty: Type<'a> },
+    // %dst = ptrtoint of `getelementptr { i8, ty }, ptr null, i32 0, i32 1` -> ABI alignment of `ty` in bytes (u64)
+    Alignof { dst: Register, ty: Type<'a> },
     // %dst = ptrtoint ptr %ptr to i64
     PtrToInt { dst: Register, ptr: Value },
     Extend { dst: Register, val: Value, from_ty: Type<'a>, to_ty: Type<'a> },

@@ -1,0 +1,51 @@
+// Over-aligned heap allocations (alignment > max_align_t) respect `alignof::<T>()`
+// across `alloc`, `realloc` (grow and shrink), `dealloc`, and `Vec<T>`.
+//@ exit: 0
+
+import std/alloc { alloc, realloc, dealloc }
+import std/mem { align_of }
+import std/simd { simd_splat }
+import std/vec { Vec }
+
+@export
+fn main() -> i32 {
+    if alignof::<u8>() != 1u64 { return 1 }
+    if alignof::<u64>() != 8u64 { return 2 }
+    if align_of::<simd<f32, 8>>() != 32u64 { return 3 }
+    if align_of::<simd<f64, 8>>() != 64u64 { return 4 }
+
+    // Direct alloc -> write -> grow realloc -> shrink realloc -> dealloc (32B aligned)
+    let p: *simd<f32, 8> = alloc::<simd<f32, 8>>(2u64).unwrap()
+    if (ptr_addr::<simd<f32, 8>>(p) & 31u64) != 0u64 { return 5 }
+    p[0] = simd_splat::<f32, 8>(1.5f32)
+    p[1] = simd_splat::<f32, 8>(2.5f32)
+
+    let p2: *simd<f32, 8> = realloc::<simd<f32, 8>>(p, 8u64).unwrap()
+    if (ptr_addr::<simd<f32, 8>>(p2) & 31u64) != 0u64 { return 6 }
+    if p2[0][0] != 1.5f32 || p2[1][7] != 2.5f32 { return 7 }
+    p2[7] = simd_splat::<f32, 8>(9.0f32)
+
+    let p3: *simd<f32, 8> = realloc::<simd<f32, 8>>(p2, 2u64).unwrap()
+    if (ptr_addr::<simd<f32, 8>>(p3) & 31u64) != 0u64 { return 8 }
+    if p3[0][3] != 1.5f32 || p3[1][4] != 2.5f32 { return 9 }
+    dealloc::<simd<f32, 8>>(p3)
+
+    // Vec of 64-byte-aligned SIMD vectors growing across multiple reallocs
+    let v: Vec<simd<f64, 8>> = Vec::<simd<f64, 8>>::new()
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let val: f64 = numerical_cast::<f64>(i) + 0.25f64
+        v.push(simd_splat::<f64, 8>(val))
+        if (ptr_addr::<simd<f64, 8>>(v.as_ptr()) & 63u64) != 0u64 { return 10 }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 16u64 {
+        let expected: f64 = numerical_cast::<f64>(j) + 0.25f64
+        let elem: simd<f64, 8> = v.get(j).unwrap()
+        if elem[0] != expected || elem[7] != expected { return 11 }
+        j += 1u64
+    }
+
+    return 0
+}

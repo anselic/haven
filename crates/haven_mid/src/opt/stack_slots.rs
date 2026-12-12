@@ -82,7 +82,8 @@ fn escapes(function: &Function<'_>, root: Register) -> bool {
                 | Inst::Alloca { .. }
                 | Inst::AllocaArray { .. }
                 | Inst::AllocaStruct { .. }
-                | Inst::Sizeof { .. } => false,
+                | Inst::Sizeof { .. }
+                | Inst::Alignof { .. } => false,
             };
             if leaked {
                 return true;

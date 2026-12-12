@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdarg.h>
+#include <string.h>
 #include <locale.h>
 
 #ifdef _WIN32
@@ -176,3 +178,63 @@ void* rt_realloc(void* ptr, uint64_t size) {
     return realloc(ptr, (size_t)size);
 }
 void rt_free(void* ptr) { free(ptr); }
+
+// Alignment-aware heap allocation for `std/alloc`.
+// Types with alignment <= _Alignof(max_align_t) go straight to malloc/realloc/free
+// with zero overhead (and stay compatible with `Vec::from_raw_parts` over raw
+// malloc buffers from `fs::read`/`env::get`/`process::capture`). Over-aligned
+// types (e.g. `simd<f32, 8>` = 32B) store a small header right before the
+// aligned pointer so realloc and free work portably across Windows/macOS/Linux.
+typedef struct {
+    void*  base;
+    size_t size;
+} rt_aligned_hdr;
+
+void* rt_alloc_aligned(uint64_t size, uint64_t align) {
+    if (size > (uint64_t)SIZE_MAX) return NULL;
+    if (align <= (uint64_t)_Alignof(max_align_t)) {
+        return malloc((size_t)size);
+    }
+    if (align > (uint64_t)SIZE_MAX || (align & (align - 1u)) != 0u) return NULL;
+    size_t a = (size_t)align;
+    size_t s = (size_t)size;
+    size_t extra = sizeof(rt_aligned_hdr) + (a - 1u);
+    if (s > SIZE_MAX - extra) return NULL;
+    void* base = malloc(s + extra);
+    if (!base) return NULL;
+    uintptr_t raw = (uintptr_t)base + sizeof(rt_aligned_hdr);
+    uintptr_t aligned = (raw + (uintptr_t)(a - 1u)) & ~(uintptr_t)(a - 1u);
+    rt_aligned_hdr* hdr = ((rt_aligned_hdr*)aligned) - 1;
+    hdr->base = base;
+    hdr->size = s;
+    return (void*)aligned;
+}
+
+void* rt_realloc_aligned(void* ptr, uint64_t size, uint64_t align) {
+    if (size > (uint64_t)SIZE_MAX) return NULL;
+    if (align <= (uint64_t)_Alignof(max_align_t)) {
+        return realloc(ptr, (size_t)size);
+    }
+    if (!ptr) {
+        return rt_alloc_aligned(size, align);
+    }
+    rt_aligned_hdr* old_hdr = ((rt_aligned_hdr*)ptr) - 1;
+    void* next = rt_alloc_aligned(size, align);
+    if (!next) return NULL;
+    size_t copy_n = old_hdr->size < (size_t)size ? old_hdr->size : (size_t)size;
+    if (copy_n > 0) {
+        memcpy(next, ptr, copy_n);
+    }
+    free(old_hdr->base);
+    return next;
+}
+
+void rt_free_aligned(void* ptr, uint64_t align) {
+    if (!ptr) return;
+    if (align <= (uint64_t)_Alignof(max_align_t)) {
+        free(ptr);
+        return;
+    }
+    rt_aligned_hdr* hdr = ((rt_aligned_hdr*)ptr) - 1;
+    free(hdr->base);
+}

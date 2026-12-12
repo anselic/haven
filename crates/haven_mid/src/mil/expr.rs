@@ -65,6 +65,13 @@ fn lower_intrinsic<'a>(
             cx.emit(Inst::Sizeof { dst, ty });
             Value::Reg(dst)
         }
+        Intrinsic::Alignof => {
+            // alignof::<T>(); the type is taken directly from the turbofish.
+            let ty = ta_type(type_args, 0);
+            let dst = cx.fresh_reg();
+            cx.emit(Inst::Alignof { dst, ty });
+            Value::Reg(dst)
+        }
         Intrinsic::PtrCast => {
             // ptr_cast::<*T>(p) is a no-op under opaque pointers: the value is
             // already a `ptr`, only its static pointee type changes. Pass it

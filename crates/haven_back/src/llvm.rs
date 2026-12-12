@@ -646,6 +646,13 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a, '_, '_>, inst: Inst<'a>) {
             emitln!(cx, "    {dst}.szp = getelementptr {elem}, ptr null, i32 1");
             emitln!(cx, "    {dst} = ptrtoint ptr {dst}.szp to i64");
         }
+        Alignof { dst, ty } => {
+            // classic LLVM alignof: offset of field 1 in `{ i8, T }` off a null
+            // base, so the target data layout decides ABI alignment exactly.
+            let elem = emit_field_type(&ty, &cx.types, &cx.symbols);
+            emitln!(cx, "    {dst}.alp = getelementptr {{ i8, {elem} }}, ptr null, i32 0, i32 1");
+            emitln!(cx, "    {dst} = ptrtoint ptr {dst}.alp to i64");
+        }
         PtrToInt { dst, ptr } =>
             emitln!(cx, "    {dst} = ptrtoint ptr {} to i64", emit_value(ptr)),
         // a vector converts lane by lane, with the scalar rules below
