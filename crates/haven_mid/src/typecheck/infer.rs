@@ -61,6 +61,23 @@ fn method_signature<'a>(
     infer_from: Option<&[Expr<'a>]>,
     span: &Span,
 ) -> Result<Option<(MethodSig<'a>, Option<Vec<GenericArg<'a>>>)>, Error> {
+    // Check value argument count before `where` bounds so calling e.g.
+    // `v.sort(cmp)` on a non-`Ord` element reports the arity mismatch first.
+    if let Some(args) = infer_from {
+        let expected = if let Some(sig) = cx.generic_fns.get(m.name) {
+            Some(sig.params.len().saturating_sub(1))
+        } else if let Some((_, Type::Function { params, .. })) = cx.lookup(m.name) {
+            Some(params.len().saturating_sub(1))
+        } else {
+            None
+        };
+        if let Some(expected) = expected && args.len() != expected {
+            return Err(Error::new(*span, format!(
+                "method '{}' expects {} argument(s), got {}",
+                field, expected, args.len())));
+        }
+    }
+
     // the impl's parameters were bound by unifying its target against the
     // receiver, so its `where` clause is checked here rather than by
     // `bind_turbofish` - nothing was written at the call site for that to look at.

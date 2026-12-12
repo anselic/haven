@@ -22,6 +22,8 @@ import alloc { alloc, realloc, dealloc }
 import core { slice_from_raw }
 import core/option { Option }
 import core/iter { IntoIterator, Iterator }
+import core/cmp { Ord, Ordering }
+import core/sort
 
 pub struct Vec<T> {
     data: *T,  /// heap buffer (null when `cap == 0`)
@@ -172,6 +174,12 @@ pub struct Vec<T> {
         return result
     }
 
+    /// Sort elements in place using `cmp` (unstable, in-place, O(n log n)).
+    pub fn sort_by(*self, cmp: fn(*T, *T) -> Ordering) {
+        let s: [T] = self.as_slice()
+        sort::sort_by::<T>(&s, cmp)
+    }
+
     /// Return a borrowing iterator yielding `*T` front to back.
     @noalias
     pub fn iter(*self) -> VecIter<T> without Alloc = VecIter::<T> { vec: self, pos: 0u64 }
@@ -255,6 +263,14 @@ extend Vec<T>: Clone where T: Clone {
             i += 1u64
         }
         return out
+    }
+}
+
+extend Vec<T> where T: Ord {
+    /// Sort elements in place in ascending order (unstable, in-place, O(n log n)).
+    pub fn sort(*self) {
+        let s: [T] = self.as_slice()
+        sort::sort::<T>(&s)
     }
 }
 

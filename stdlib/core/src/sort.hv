@@ -1,0 +1,144 @@
+//! In-place unstable sorting (`sort`, `sort_by`) using introsort.
+//!
+//! ```hv
+//! import std/sort
+//!
+//! let xs: [i32] = [3, 1, 4, 1, 5]
+//! sort::sort::<i32>(&xs)
+//! ```
+//!
+//! ## Algorithm & Complexity
+//! - Introsort: median-of-three quicksort with insertion sort for partitions
+//!   `<= 16` elements and heapsort fallback at depth `2 * floor(log2(n))`.
+//! - Guaranteed O(n log n) worst-case time and O(log n) stack space.
+//! - Runs completely in-place (no heap allocation) and works on owning types
+//!   via `core/mem::swap`.
+
+import self/cmp { Ord, Ordering }
+import self/mem { swap }
+
+fn is_less<T>(a: *T, b: *T, cmp: fn(*T, *T) -> Ordering) -> bool {
+    match cmp(a, b) {
+        .Less -> { return true }
+        _     -> { return false }
+    }
+}
+
+fn ord_cmp<T: Ord>(a: *T, b: *T) -> Ordering = a.cmp(b)
+
+fn max_depth(n: u64) -> u64 without Alloc {
+    let d: u64 = 0u64
+    let x: u64 = n
+    while x > 1u64 {
+        x = x >> 1u64
+        d += 1u64
+    }
+    return d * 2u64
+}
+
+fn insertion_sort<T>(xs: *T, lo: u64, hi: u64, cmp: fn(*T, *T) -> Ordering) {
+    let i: u64 = lo + 1u64
+    while i < hi {
+        let j: u64 = i
+        while j > lo && is_less::<T>(&xs[j], &xs[j - 1u64], cmp) {
+            swap::<T>(&xs[j - 1u64], &xs[j])
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+fn sift_down<T>(xs: *T, base: u64, start: u64, end: u64, cmp: fn(*T, *T) -> Ordering) {
+    let root: u64 = start
+    while true {
+        let left: u64 = root * 2u64 + 1u64
+        if left >= end { return }
+        let child: u64 = left
+        let right: u64 = left + 1u64
+        if right < end && is_less::<T>(&xs[base + child], &xs[base + right], cmp) {
+            child = right
+        }
+        if is_less::<T>(&xs[base + root], &xs[base + child], cmp) {
+            swap::<T>(&xs[base + root], &xs[base + child])
+            root = child
+        } else {
+            return
+        }
+    }
+}
+
+fn heapsort<T>(xs: *T, lo: u64, hi: u64, cmp: fn(*T, *T) -> Ordering) {
+    let n: u64 = hi - lo
+    if n < 2u64 { return }
+    let i: u64 = n / 2u64
+    while i > 0u64 {
+        i -= 1u64
+        sift_down::<T>(xs, lo, i, n, cmp)
+    }
+    let end: u64 = n
+    while end > 1u64 {
+        end -= 1u64
+        swap::<T>(&xs[lo], &xs[lo + end])
+        sift_down::<T>(xs, lo, 0u64, end, cmp)
+    }
+}
+
+fn partition<T>(xs: *T, lo: u64, hi: u64, cmp: fn(*T, *T) -> Ordering) -> u64 {
+    let mid: u64 = lo + (hi - lo) / 2u64
+    let last: u64 = hi - 1u64
+    if is_less::<T>(&xs[mid], &xs[lo], cmp) { swap::<T>(&xs[mid], &xs[lo]) }
+    if is_less::<T>(&xs[last], &xs[lo], cmp) { swap::<T>(&xs[last], &xs[lo]) }
+    if is_less::<T>(&xs[mid], &xs[last], cmp) { swap::<T>(&xs[mid], &xs[last]) }
+    swap::<T>(&xs[lo], &xs[last])
+
+    let i: u64 = lo + 1u64
+    let j: u64 = hi - 1u64
+    while true {
+        while i <= j && is_less::<T>(&xs[i], &xs[lo], cmp) { i += 1u64 }
+        while j >= i && is_less::<T>(&xs[lo], &xs[j], cmp) { j -= 1u64 }
+        if i >= j { break }
+        swap::<T>(&xs[i], &xs[j])
+        i += 1u64
+        j -= 1u64
+    }
+    swap::<T>(&xs[lo], &xs[j])
+    return j
+}
+
+fn introsort<T>(xs: *T, lo_in: u64, hi_in: u64, depth_in: u64, cmp: fn(*T, *T) -> Ordering) {
+    let lo: u64 = lo_in
+    let hi: u64 = hi_in
+    let depth: u64 = depth_in
+    while hi - lo > 16u64 {
+        if depth == 0u64 {
+            heapsort::<T>(xs, lo, hi, cmp)
+            return
+        }
+        depth -= 1u64
+        let p: u64 = partition::<T>(xs, lo, hi, cmp)
+        let left_len: u64 = p - lo
+        let right_len: u64 = hi - (p + 1u64)
+        // Recurse on the smaller half, loop on the larger half for O(log n) stack.
+        if left_len < right_len {
+            introsort::<T>(xs, lo, p, depth, cmp)
+            lo = p + 1u64
+        } else {
+            introsort::<T>(xs, p + 1u64, hi, depth, cmp)
+            hi = p
+        }
+    }
+    insertion_sort::<T>(xs, lo, hi, cmp)
+}
+
+/// Sort `slice` in place in ascending order using `cmp` (unstable, in-place).
+pub fn sort_by<T>(slice: *[T], cmp: fn(*T, *T) -> Ordering) {
+    let n: u64 = slice_len::<T>(slice)
+    if n < 2u64 { return }
+    let s: [T] = *slice
+    introsort::<T>(&s[0], 0u64, n, max_depth(n), cmp)
+}
+
+/// Sort `slice` in place in ascending `Ord` order (unstable, in-place).
+pub fn sort<T: Ord>(slice: *[T]) {
+    sort_by::<T>(slice, ord_cmp::<T>)
+}

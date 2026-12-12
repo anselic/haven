@@ -1,0 +1,100 @@
+// In-place introsort on slices (`std/sort`) and `Vec<T>` (`sort` / `sort_by`),
+// including edge cases, pseudo-random 100-element input, owning `String`s, and
+// custom tuple comparators.
+//@ exit: 0
+
+import std/rand { Rng }
+import std/sort
+
+fn by_second_desc(a: *(i32, i32), b: *(i32, i32)) -> Ordering {
+    if a.1 > b.1 { return .Less }
+    if a.1 < b.1 { return .Greater }
+    return .Equal
+}
+
+@export
+fn main() -> i32 {
+    // Edge cases: empty, 1, 2
+    let empty: Vec<i32> = Vec::<i32>::new()
+    empty.sort()
+    if empty.len() != 0u64 { return 1 }
+
+    let one: Vec<i32> = Vec::<i32>::new()
+    one.push(42)
+    one.sort()
+    if one.get(0u64).unwrap() != 42 { return 2 }
+
+    let two: Vec<i32> = Vec::<i32>::new()
+    two.push(9)
+    two.push(3)
+    two.sort()
+    if two.get(0u64).unwrap() != 3 || two.get(1u64).unwrap() != 9 { return 3 }
+
+    // All duplicates (40 elements -> exercises partition on equal keys)
+    let dups: Vec<i32> = Vec::<i32>::new()
+    let d: u64 = 0u64
+    while d < 40u64 {
+        dups.push(7)
+        d += 1u64
+    }
+    dups.sort()
+    if dups.get(0u64).unwrap() != 7 || dups.get(39u64).unwrap() != 7 { return 4 }
+
+    // Reverse sorted (50 elements)
+    let rev: Vec<i32> = Vec::<i32>::new()
+    let r: i32 = 50
+    while r > 0 {
+        rev.push(r)
+        r -= 1
+    }
+    rev.sort()
+    let ri: u64 = 0u64
+    while ri < 50u64 {
+        if rev.get(ri).unwrap() != numerical_cast::<i32>(ri) + 1 { return 5 }
+        ri += 1u64
+    }
+
+    // 100 pseudo-random i32s
+    let rng: Rng = Rng::new(12345u64)
+    let big: Vec<i32> = Vec::<i32>::with_capacity(100u64)
+    let k: u64 = 0u64
+    while k < 100u64 {
+        big.push(numerical_cast::<i32>(rng.below(1000u32)) - 500)
+        k += 1u64
+    }
+    big.sort()
+    let m: u64 = 1u64
+    while m < 100u64 {
+        if big.get(m - 1u64).unwrap() > big.get(m).unwrap() { return 6 }
+        m += 1u64
+    }
+
+    // Owning Vec<String>
+    let words: Vec<String> = Vec::<String>::new()
+    words.push(String::from_str("pear"))
+    words.push(String::from_str("apple"))
+    words.push(String::from_str("orange"))
+    words.push(String::from_str("banana"))
+    words.sort()
+    if words.get_ptr(0u64).unwrap().as_str() != "apple" { return 7 }
+    if words.get_ptr(1u64).unwrap().as_str() != "banana" { return 8 }
+    if words.get_ptr(2u64).unwrap().as_str() != "orange" { return 9 }
+    if words.get_ptr(3u64).unwrap().as_str() != "pear" { return 10 }
+
+    // Custom comparator on Vec<(i32, i32)>
+    let pairs: Vec<(i32, i32)> = Vec::<(i32, i32)>::new()
+    pairs.push((1, 5))
+    pairs.push((2, 20))
+    pairs.push((3, 12))
+    pairs.sort_by(by_second_desc)
+    if pairs.get(0u64).unwrap().0 != 2 { return 11 }
+    if pairs.get(1u64).unwrap().0 != 3 { return 12 }
+    if pairs.get(2u64).unwrap().0 != 1 { return 13 }
+
+    // Direct slice sort
+    let arr: [i32] = [5, 1, 4, 2, 3]
+    sort::sort::<i32>(&arr)
+    if arr[0] != 1 || arr[4] != 5 { return 14 }
+
+    return 0
+}

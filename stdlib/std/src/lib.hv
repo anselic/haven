@@ -40,6 +40,7 @@ pub import math // core/math plus the libm functions
 pub import core/mem
 pub import core/simd
 pub import core/ffi
+pub import core/sort
 
 pub import numeric/f32
 pub import numeric/f64
