@@ -173,26 +173,86 @@ fn main() -> i32 {
 }
 
 #[test]
-fn pointer_argument_does_not_reuse_loop_temporary() {
+fn pointer_argument_temporary_in_loop_reuses_entry_stack_slot() {
+    // `&<rvalue>` passed to a call used to keep its slot in the loop body
+    // (one new slot per iteration) in case the callee kept the pointer. A
+    // loop-body `let` never had that guarantee, and the dynamic allocas
+    // overflowed the stack on long loops, so every slot is hoisted now.
     let dir = tempfile::tempdir().unwrap();
     let ir = compile_ir(dir.path(), r#"
-fn inspect(bytes: *[i32; 4]) -> i32 { return (*bytes)[0]; }
+@inline(never)
+fn inspect(bytes: *[i32; 4]) -> i32 { return (*bytes)[0] + (*bytes)[3]; }
 
 @export
 fn main() -> i32 {
     let i: i32 = 0;
-    while i < 2 {
-        inspect(&[i, 1, 2, 3]);
+    let total: i32 = 0;
+    while i < 10000000 {
+        total = total + inspect(&[i, 1, 2, 3]) - i - 3;
         i = i + 1;
     }
-    return 0;
+    if total == 0 { return 0; }
+    return 1;
 }
 "#);
     let main = ir.split("define ").find(|part| part.contains("@main("))
-        .unwrap_or_else(|| panic!("missing main in:\n{ir}"));
+        .unwrap_or_else(|| panic!("missing main in:
+{ir}"));
     let entry_end = main.find("b1:").expect("loop must have a second block");
     assert_eq!(main.matches("alloca [4 x i32]").count(), 1, "{main}");
-    assert!(!main[..entry_end].contains("alloca [4 x i32]"), "{main}");
+    assert!(main[..entry_end].contains("alloca [4 x i32]"), "{main}");
+
+    let status = std::process::Command::new(dir.path().join("app"))
+        .status().expect("failed to run fixture");
+    assert!(status.success(), "loop stack-slot test failed: {status}");
+}
+
+#[test]
+fn matched_call_result_in_loop_reuses_entry_stack_slot() {
+    // A call returning an enum over a struct (an `sret` slot), matched in a
+    // loop body, with the payload passed by pointer to another call. This is
+    // what an MP3 decoder's frame loop does; with per-iteration slots it ran
+    // out of stack after a few thousand frames.
+    let dir = tempfile::tempdir().unwrap();
+    let ir = compile_ir(dir.path(), r#"
+struct Side { a: [i64; 32], n: i64 }
+enum Maybe { Yes(Side), No }
+
+@inline(never)
+fn parse(i: i64) -> Maybe {
+    if i < 0 { return Maybe::No; }
+    return Maybe::Yes(Side { a: [i; 32], n: i });
+}
+
+@inline(never)
+fn use_side(s: *Side) -> i64 { return (*s).a[31u64] - (*s).n; }
+
+@export
+fn main() -> i32 {
+    let i: i64 = 0;
+    let total: i64 = 0;
+    while i < 2000000 {
+        match parse(i) {
+            Maybe::Yes(s) -> { total = total + use_side(&s); }
+            Maybe::No -> { total = total + 1; }
+        }
+        i = i + 1;
+    }
+    if total == 0 { return 0; }
+    return 1;
+}
+"#);
+    let main = ir.split("define ").find(|part| part.contains("@main("))
+        .unwrap_or_else(|| panic!("missing main in:
+{ir}"));
+    let entry_end = main.find("b1:").expect("loop must have a second block");
+    assert_eq!(main.matches("alloca").count(), main[..entry_end].matches("alloca").count(),
+        "every slot in the entry block:
+{main}");
+
+    let status = std::process::Command::new(dir.path().join("app"))
+        .status().expect("failed to run fixture");
+    assert!(status.success(), "loop stack-slot test failed: {status}");
 }
 
 #[test]

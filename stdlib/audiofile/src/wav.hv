@@ -1,0 +1,401 @@
+//! audiofile/wav: RIFF WAVE files.
+//!
+//! Reads integer PCM (8, 16, 24 and 32-bit, including samples narrower than
+//! their container such as 20-bit in 24), IEEE float (32 and 64-bit), and the
+//! `WAVE_FORMAT_EXTENSIBLE` header that DAWs write for those. Writes 16-bit,
+//! 24-bit, 32-bit integer or 32-bit float.
+//!
+//! Decoding is lenient where real files are sloppy: unknown chunks are
+//! skipped, a `data` chunk whose size runs past the end of the file (left by a
+//! recorder that never finished) is cut to what is there, and a trailing
+//! partial frame is dropped.
+
+import audio { Audio, Error }
+import bytes { ByteReader, le32, push_u16_le, push_u32_le }
+import std/fs
+import std/math { min, max }
+
+// Chunk ids, as the little-endian `u32` of their four ASCII bytes.
+const RIFF: u32 = 0x46464952 // "RIFF"
+const WAVE: u32 = 0x45564157 // "WAVE"
+const FMT: u32 = 0x20746d66  // "fmt "
+const DATA: u32 = 0x61746164 // "data"
+const FACT: u32 = 0x74636166 // "fact"
+
+const TAG_PCM: u16 = 1
+const TAG_FLOAT: u16 = 3
+const TAG_EXTENSIBLE: u16 = 0xfffe
+
+/// How each sample is stored in the file.
+@derive(Copy, Clone, Eq)
+pub enum SampleFormat {
+    /// Unsigned 8-bit integer, 128 is silence.
+    Pcm8,
+    /// Signed 16-bit integer.
+    Pcm16,
+    /// Signed 24-bit integer.
+    Pcm24,
+    /// Signed 32-bit integer.
+    Pcm32,
+    /// IEEE 754 single precision.
+    Float32,
+    /// IEEE 754 double precision.
+    Float64,
+}
+
+extend SampleFormat {
+    /// Bytes per sample.
+    pub fn bytes(self) -> u16 {
+        match self {
+            Pcm8 -> return 1
+            Pcm16 -> return 2
+            Pcm24 -> return 3
+            Pcm32 -> return 4
+            Float32 -> return 4
+            Float64 -> return 8
+        }
+    }
+
+    pub fn is_float(self) -> bool {
+        match self {
+            Float32 -> return true
+            Float64 -> return true
+            _ -> return false
+        }
+    }
+}
+
+/// What the `fmt ` chunk of a WAV file says.
+@derive(Copy, Clone, Eq)
+pub struct WavSpec {
+    sample_rate: u32,
+    channels: u16,
+    format: SampleFormat,
+    /// Meaningful bits per sample; less than the container for e.g. 20-bit
+    /// audio stored as 24-bit.
+    valid_bits: u16,
+}
+
+/// Whether `bytes` starts like a WAV file.
+pub fn sniff(bytes: *[u8]) -> bool {
+    if slice_len::<u8>(bytes) < 12 { return false }
+    return le32(bytes, 0) == RIFF && le32(bytes, 8) == WAVE
+}
+
+/// Where the parts of a WAV file are.
+struct Layout {
+    spec: WavSpec,
+    data: [u8],
+}
+
+fn layout(bytes: *[u8]) -> Result<Layout, Error> {
+    if !sniff(bytes) { return Err(Unrecognized) }
+    let r = ByteReader::new(*bytes)
+    r.skip(12) else return Err(Truncated)
+
+    let spec: Option<WavSpec> = None
+    while r.remaining() >= 8 {
+        let id = r.u32_le() else return Err(Truncated)
+        let size = numerical_cast::<u64>(r.u32_le() else return Err(Truncated))
+
+        if id == DATA {
+            let fmt = spec else return Err(Malformed("WAV data chunk comes before its fmt chunk"))
+            // A recorder that crashed leaves a size it never patched (0 or
+            // 0xffffffff): take whatever data is there.
+            let n = size
+            if n > r.remaining() || n == 0 { n = r.remaining() }
+            let data = r.take(n) else return Err(Truncated)
+            return Ok(Layout { spec: fmt, data })
+        }
+
+        let body = r.take(size) else return Err(Truncated)
+        if id == FMT {
+            spec = Some(parse_fmt(&body) else(e) return Err(e))
+        }
+
+        // Chunks are padded to an even size.
+        if size % 2 == 1 { r.skip(1) else break }
+    }
+
+    if spec.is_none() { return Err(Malformed("WAV file has no fmt chunk")) }
+    return Err(Malformed("WAV file has no data chunk"))
+}
+
+fn parse_fmt(body: *[u8]) -> Result<WavSpec, Error> {
+    let r = ByteReader::new(*body)
+    let tag = r.u16_le() else return Err(Truncated)
+    let channels = r.u16_le() else return Err(Truncated)
+    let sample_rate = r.u32_le() else return Err(Truncated)
+    r.skip(4) else return Err(Truncated) // byte rate
+    let block_align = r.u16_le() else return Err(Truncated)
+    let bits = r.u16_le() else return Err(Truncated)
+    let valid_bits = bits
+
+    if tag == TAG_EXTENSIBLE {
+        let ext_size = r.u16_le() else return Err(Truncated)
+        if ext_size < 22 { return Err(Malformed("WAV extensible fmt chunk is too short")) }
+        valid_bits = r.u16_le() else return Err(Truncated)
+        r.skip(4) else return Err(Truncated) // channel mask
+        // The sub-format GUID starts with the real format tag.
+        tag = r.u16_le() else return Err(Truncated)
+        if valid_bits == 0 || valid_bits > bits { valid_bits = bits }
+    }
+
+    if channels == 0 { return Err(Malformed("WAV file has zero channels")) }
+    if sample_rate == 0 { return Err(Malformed("WAV file has a zero sample rate")) }
+
+    // The container size comes from the block alignment when it is
+    // consistent, so 20-bit-in-24 decodes by its 3-byte container.
+    let container = (bits + 7) / 8
+    if block_align != 0 && block_align % channels == 0 {
+        container = block_align / channels
+    }
+
+    let format: SampleFormat = Pcm16
+    if tag == TAG_PCM {
+        if container == 1 { format = Pcm8 }
+        else if container == 2 { format = Pcm16 }
+        else if container == 3 { format = Pcm24 }
+        else if container == 4 { format = Pcm32 }
+        else { return Err(Unsupported("WAV integer samples wider than 32 bits are not supported")) }
+    } else if tag == TAG_FLOAT {
+        if container == 4 { format = Float32 }
+        else if container == 8 { format = Float64 }
+        else { return Err(Malformed("WAV float samples must be 32 or 64 bits")) }
+    } else {
+        return Err(Unsupported("WAV is compressed (only PCM and IEEE float are supported)"))
+    }
+    return Ok(WavSpec { sample_rate, channels, format, valid_bits })
+}
+
+/// Read only the header of a WAV file.
+pub fn decode_spec(bytes: *[u8]) -> Result<WavSpec, Error> {
+    let l = layout(bytes) else(e) return Err(e)
+    return Ok(l.spec)
+}
+
+/// Decode a whole WAV file.
+pub fn decode(bytes: *[u8]) -> Result<Audio, Error> {
+    let l = layout(bytes) else(e) return Err(e)
+    let spec = l.spec
+
+    // A trailing partial frame is dropped.
+    let width = numerical_cast::<u64>(spec.format.bytes())
+    let channels = numerical_cast::<u64>(spec.channels)
+    let frames = slice_len::<u8>(&l.data) / (width * channels)
+    let count = frames * channels
+
+    let samples = Vec::<f32>::with_capacity(count)
+    samples.resize(count, 0.0)
+    let o = samples.as_slice()
+    let d = l.data
+
+    let i: u64 = 0
+    match spec.format {
+        Pcm8 -> {
+            while i < count {
+                o[i] = (numerical_cast::<f32>(d[i]) - 128.0) * (1.0 / 128.0)
+                i += 1
+            }
+        }
+        Pcm16 -> {
+            while i < count {
+                let p = i * 2
+                let v = numerical_cast::<i16>(u16::from_le_bytes([d[p], d[p + 1]]))
+                o[i] = numerical_cast::<f32>(v) * (1.0 / 32768.0)
+                i += 1
+            }
+        }
+        Pcm24 -> {
+            while i < count {
+                let p = i * 3
+                // Assemble in the top 24 bits, then shift down to sign-extend.
+                let v = numerical_cast::<i32>(u32::from_le_bytes([0, d[p], d[p + 1], d[p + 2]])) >> 8
+                o[i] = numerical_cast::<f32>(v) * (1.0 / 8388608.0)
+                i += 1
+            }
+        }
+        Pcm32 -> {
+            while i < count {
+                let v = numerical_cast::<i32>(le32(&d, i * 4))
+                // Widen to f64 before scaling so i32 -> float doesn't lose precision
+                // before the multiply.
+                // (though 2^32-1 is an exact power of two, so f32 *should* give
+                // the same result for normal values)
+                o[i] = numerical_cast::<f32>(numerical_cast::<f64>(v) * (1.0 / 2147483648.0))
+                i += 1
+            }
+        }
+        Float32 -> {
+            // WAV is little-endian, like every target Haven supports: the
+            // data already is the sample array.
+            mem::copy::<u8>(ptr_cast::<*u8>(slice_ptr::<f32>(&o)), slice_ptr::<u8>(&d), count * 4)
+        }
+        Float64 -> {
+            while i < count {
+                let p = i * 8
+                let bits = u64::from_le_bytes([d[p], d[p + 1], d[p + 2], d[p + 3], d[p + 4], d[p + 5], d[p + 6], d[p + 7]])
+                o[i] = numerical_cast::<f32>(f64::from_bits(bits))
+                i += 1
+            }
+        }
+    }
+
+    return Ok(Audio { sample_rate: spec.sample_rate, channels: spec.channels, samples })
+}
+
+/// Read and decode the WAV file at `path`.
+pub fn read(path: str) -> Result<Audio, Error> {
+    let bytes = fs::read_bytes(path) else(e) return Err(Io(e))
+    let view = bytes.as_slice()
+    return decode(&view)
+}
+
+/// `quantize` for 8, 16 and 24 bits, in `f32` with a power-of-two `scale`.
+fn quantize_f32(x: f32, scale: f32) -> i32 {
+    // below 2^24 every step is exact, and with no branches at all (NaN and the
+    // clamp are selects, the rounding is arithmetic) the loop vectorizes
+    let v = x * scale
+    if !(v == v) { v = 0.0 } // NaN
+    v = min(max(v, -scale), scale - 1.0)
+    let t = numerical_cast::<i32>(v)
+    let frac = v - numerical_cast::<f32>(t)
+    return t + numerical_cast::<i32>(frac * 2.0)
+}
+
+/// Scale `x` (clamped to `[-1, 1]`) to a signed integer of `bits` bits,
+/// rounding to nearest. `scale` is `2^(bits - 1)`; the top is one short of
+/// it, so `1.0` becomes the largest value rather than wrapping.
+fn quantize(x: f32, scale: f64) -> i64 {
+    // Used for Pcm32, `2^31 - 1` does not fit in f32's 24-bit significand
+    // (it rounds up to `2^31` and would overflow i32), so we do the math in f64.
+    let v = numerical_cast::<f64>(x) * scale
+    if !(v == v) { return 0 } // NaN
+    if v >= scale - 0.5 { return numerical_cast::<i64>(scale) - 1 }
+    if v <= -scale { return -numerical_cast::<i64>(scale) }
+    // Round half away from zero without `round`, which is a libm call on
+    // baseline x86-64, so truncate first then step by the fraction.
+    // For a fraction in (-1, 1), `trunc(frac * 2)` is exactly -1, 0 or 1 at
+    // the halfway points.
+    // We use arithmetic and not `if`s because the fraction's sign is random for
+    // audio, and the backend turns a select into a branch mispredict.
+    let t = numerical_cast::<i64>(v)
+    let frac = v - numerical_cast::<f64>(t)
+    return t + numerical_cast::<i64>(frac * 2.0)
+}
+
+/// Encode `audio` as a WAV file with samples stored as `format`.
+///
+/// Integer formats clip samples outside `[-1, 1]`; float formats store them
+/// as they are. `Pcm8` and `Float64` are written as well, for completeness.
+pub fn encode(audio: *Audio, format: SampleFormat) -> Result<Vec<u8>, Error> {
+    if audio.channels == 0 { return Err(Malformed("cannot write audio with zero channels")) }
+    if audio.sample_rate == 0 { return Err(Malformed("cannot write audio with a zero sample rate")) }
+
+    // Only whole frames are written.
+    let width = numerical_cast::<u64>(format.bytes())
+    let count = audio.samples.len() - audio.samples.len() % numerical_cast::<u64>(audio.channels)
+    let data_len = count * width
+
+    // Float files carry an 18-byte `fmt ` (with `cbSize`) and a `fact` chunk.
+    let float = format.is_float()
+    let fmt_len: u64 = 16
+    if float { fmt_len = 18 }
+    let fact_len: u64 = 0
+    if float { fact_len = 12 }
+
+    let pad = data_len % 2
+    let riff_len = 4 + (8 + fmt_len) + fact_len + 8 + data_len + pad
+    if riff_len > 0xffffffff { return Err(Unsupported("audio is too long for a WAV file (4 GiB limit)")) }
+
+    let out = Vec::<u8>::with_capacity(8 + riff_len)
+    push_u32_le(&out, RIFF)
+    push_u32_le(&out, numerical_cast::<u32>(riff_len))
+    push_u32_le(&out, WAVE)
+
+    let block_align = numerical_cast::<u16>(width) * audio.channels
+    push_u32_le(&out, FMT)
+    push_u32_le(&out, numerical_cast::<u32>(fmt_len))
+    if float { push_u16_le(&out, TAG_FLOAT) } else { push_u16_le(&out, TAG_PCM) }
+    push_u16_le(&out, audio.channels)
+    push_u32_le(&out, audio.sample_rate)
+    push_u32_le(&out, audio.sample_rate * numerical_cast::<u32>(block_align))
+    push_u16_le(&out, block_align)
+    push_u16_le(&out, numerical_cast::<u16>(width * 8))
+    if float {
+        push_u16_le(&out, 0) // cbSize
+        push_u32_le(&out, FACT)
+        push_u32_le(&out, 4)
+        push_u32_le(&out, numerical_cast::<u32>(count / numerical_cast::<u64>(audio.channels)))
+    }
+
+    push_u32_le(&out, DATA)
+    push_u32_le(&out, numerical_cast::<u32>(data_len))
+    // Size the buffer once, then write each sample's bytes in place.
+    let head = out.len()
+    out.resize(head + data_len, 0)
+    let o = out.as_slice()
+    let s = audio.samples.as_slice()
+
+    let i: u64 = 0
+    match format {
+        Pcm8 -> {
+            while i < count {
+                o[head + i] = numerical_cast::<u8>(quantize_f32(s[i], 128.0) + 128)
+                i += 1
+            }
+        }
+        Pcm16 -> {
+            while i < count {
+                let b = numerical_cast::<u16>(quantize_f32(s[i], 32768.0)).to_le_bytes()
+                o[head + 2 * i] = b[0]
+                o[head + 2 * i + 1] = b[1]
+                i += 1
+            }
+        }
+        Pcm24 -> {
+            while i < count {
+                let b = numerical_cast::<u32>(quantize_f32(s[i], 8388608.0)).to_le_bytes()
+                o[head + 3 * i] = b[0]
+                o[head + 3 * i + 1] = b[1]
+                o[head + 3 * i + 2] = b[2]
+                i += 1
+            }
+        }
+        Pcm32 -> {
+            while i < count {
+                let b = numerical_cast::<u32>(quantize(s[i], 2147483648.0)).to_le_bytes()
+                o[head + 4 * i] = b[0]
+                o[head + 4 * i + 1] = b[1]
+                o[head + 4 * i + 2] = b[2]
+                o[head + 4 * i + 3] = b[3]
+                i += 1
+            }
+        }
+        Float32 -> {
+            mem::copy::<u8>(&o[head], ptr_cast::<*u8>(slice_ptr::<f32>(&s)), count * 4)
+        }
+        Float64 -> {
+            while i < count {
+                let b = numerical_cast::<f64>(s[i]).to_bits().to_le_bytes()
+                let k: u64 = 0
+                while k < 8 {
+                    o[head + 8 * i + k] = b[k]
+                    k += 1
+                }
+                i += 1
+            }
+        }
+    }
+
+    if pad == 1 { out.push(0) }
+    return Ok(out)
+}
+
+/// Encode `audio` as `format` and write it to `path`.
+pub fn write(path: str, audio: *Audio, format: SampleFormat) -> Result<(), Error> {
+    let bytes = encode(audio, format) else(e) return Err(e)
+    let view = bytes.as_slice()
+    fs::write_bytes(path, &view) else(e) return Err(Io(e))
+    return Ok(())
+}

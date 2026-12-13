@@ -1,0 +1,1226 @@
+//! mp3/layer3: decoding one granule of Layer III main data into PCM.
+//!
+//! The steps, in the order ISO/IEC 11172-3 describes them: scalefactors,
+//! Huffman decoding, requantization, stereo processing, short-block
+//! reordering, alias reduction, IMDCT with overlap-add, frequency inversion
+//! and the polyphase synthesis filterbank.
+
+import bits { BitReader }
+import dct { synth_dct }
+import frame { Header, Granule, SideInfo, MODE_JOINT, BLOCK_SHORT }
+import tables { HUFF_TREE, HUFF_INVALID, HUFF_ROOT, HUFF_LINBITS, COUNT1A_ROOT, SFB_LONG, SFB_SHORT, SYNTH_D }
+import std/math { pow, exp2, cos, sin, sqrt, tan }
+
+const PI: f64 = 3.14159265358979323846
+
+/// MPEG-1 scalefactor bit lengths by `scalefac_compress`.
+const SLEN1: [u32; 16] = [0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4]
+const SLEN2: [u32; 16] = [0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3]
+
+/// Pre-emphasis added to long-block scalefactors when `preflag` is set.
+const PRETAB: [u32; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0]
+
+/// MPEG-2 scalefactor counts (ISO/IEC 13818-3 Table 3.3), indexed
+/// `[table][block kind][slen group]` with block kind 0 long, 1 short, 2 mixed.
+/// Tables 0-2 are for ordinary channels, 3-5 for the intensity-coded right channel.
+const NSFB: [u32; 72] = [
+    6, 5, 5, 5, 9, 9, 9, 9, 6, 9, 9, 9,
+    6, 5, 7, 3, 9, 9, 12, 6, 6, 9, 12, 6,
+    11, 10, 0, 0, 18, 18, 0, 0, 15, 18, 0, 0,
+    7, 7, 7, 0, 12, 12, 12, 0, 6, 15, 12, 0,
+    6, 6, 6, 3, 12, 9, 9, 6, 6, 12, 9, 6,
+    8, 8, 5, 0, 15, 12, 9, 0, 6, 18, 9, 0,
+]
+
+/// Alias-reduction coefficients c[i] (ISO/IEC 11172-3 Table B.9).
+const ALIAS_C: [f64; 8] = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037]
+
+fn long_start(row: u64, sfb: u64) -> u64 = numerical_cast::<u64>(SFB_LONG[row * 23 + sfb])
+fn short_start(row: u64, sfb: u64) -> u64 = numerical_cast::<u64>(SFB_SHORT[row * 14 + sfb])
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { return a }
+    return b
+}
+
+/// Decoder state that lives across granules, plus the tables built once.
+pub struct Layer3 {
+    // Tables and work buffers live in heap Vecs so `Layer3` stays small on the
+    // stack (especially when returned by value from `new()`).
+    // Hot-loop scratch arrays stay on the stack so LLVM can prove they don't
+    // alias the Vec buffers.
+
+    // Tables.
+    pow43: Vec<f32>,
+    imdct36: Vec<f32>,
+    imdct12: Vec<f32>,
+    windows: Vec<f32>,
+    alias_cs: Vec<f32>,
+    alias_ca: Vec<f32>,
+    synth_d: Vec<f32>,
+    is_ratio_l: Vec<f32>,
+    is_ratio_r: Vec<f32>,
+    /// One 256-entry first-level Huffman lookup per distinct code tree;
+    /// `huff_base[t]` is where table `t`'s starts (`t == 32`: count1 table A).
+    huff_lut: Vec<i32>,
+    huff_base: [u64; 33],
+
+    // Per channel, across granules.
+    overlap: Vec<f32>,
+    v: Vec<f32>,
+    v_off: [u64; 2],
+
+    // Per granule work buffers (two channels each).
+    ix: Vec<i32>,
+    xr: Vec<f32>,
+    nonzero: [u64; 2],
+    /// Subbands that can hold anything non-zero after stereo processing and
+    /// alias reduction; the rest only overlap-add.
+    sb_limit: [u64; 2],
+    preflag: [bool; 2],
+    sf_l: Vec<u32>,
+    sf_s: Vec<u32>,
+    is_max_l: Vec<u32>,
+    is_max_s: Vec<u32>,
+    tmp: Vec<f32>,
+    done: Vec<bool>,
+    pcm: Vec<f32>,
+}
+
+fn filled<T: Copy>(n: u64, v: T) -> Vec<T> {
+    let out = Vec::<T>::with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        out.push(v)
+        i += 1
+    }
+    return out
+}
+
+extend Layer3 {
+    pub fn new() -> Layer3 {
+        // Max Huffman |q| is 15 + (2^13 - 1) = 8206, so 8207 covers 0..=8206 without bounds checks.
+        let pow43: Vec<f32> = Vec::with_capacity(8207)
+
+        let i: u64 = 0
+        while i < 8207 {
+            pow43.push(numerical_cast::<f32>(pow(numerical_cast::<f64>(i), 4.0 / 3.0)))
+            i += 1
+        }
+
+        // The IMDCTs are computed as DCT-IVs of half their length (see `hybrid`).
+        let imdct36: Vec<f32> = Vec::with_capacity(18 * 18)
+        i = 0
+        while i < 18 {
+            let k: u64 = 0
+            while k < 18 {
+                let a = PI / 72.0 * numerical_cast::<f64>(2 * i + 1) * numerical_cast::<f64>(2 * k + 1)
+                imdct36.push(numerical_cast::<f32>(cos(a)))
+                k += 1
+            }
+            i += 1
+        }
+
+        let imdct12: Vec<f32> = Vec::with_capacity(6 * 6)
+        i = 0
+        while i < 6 {
+            let k: u64 = 0
+            while k < 6 {
+                let a = PI / 24.0 * numerical_cast::<f64>(2 * i + 1) * numerical_cast::<f64>(2 * k + 1)
+                imdct12.push(numerical_cast::<f32>(cos(a)))
+                k += 1
+            }
+            i += 1
+        }
+
+        // Windows by block type: 0 normal, 1 start, 2 short (12 points), 3 stop.
+        let windows: Vec<f32> = Vec::with_capacity(4 * 36)
+        let bt: u64 = 0
+        while bt < 4 {
+            i = 0
+            while i < 36 {
+                let fi = numerical_cast::<f64>(i)
+                let w: f64 = sin(PI / 36.0 * (fi + 0.5))
+                if bt == 1 {
+                    if i >= 18 && i < 24 { w = 1.0 }
+                    else if i >= 24 && i < 30 { w = sin(PI / 12.0 * (fi - 18.0 + 0.5)) }
+                    else if i >= 30 { w = 0.0 }
+                } else if bt == 2 {
+                    w = 0.0
+                    if i < 12 { w = sin(PI / 12.0 * (fi + 0.5)) }
+                } else if bt == 3 {
+                    if i < 6 { w = 0.0 }
+                    else if i < 12 { w = sin(PI / 12.0 * (fi - 6.0 + 0.5)) }
+                    else if i < 18 { w = 1.0 }
+                }
+                windows.push(numerical_cast::<f32>(w))
+                i += 1
+            }
+            bt += 1
+        }
+
+        let alias_cs: Vec<f32> = Vec::with_capacity(8)
+        let alias_ca: Vec<f32> = Vec::with_capacity(8)
+        i = 0
+        while i < 8 {
+            let c = ALIAS_C[i]
+            let d = sqrt(1.0 + c * c)
+            alias_cs.push(numerical_cast::<f32>(1.0 / d))
+            alias_ca.push(numerical_cast::<f32>(c / d))
+            i += 1
+        }
+
+        let synth_d: Vec<f32> = Vec::with_capacity(512)
+        i = 0
+        while i < 512 {
+            synth_d.push(numerical_cast::<f32>(numerical_cast::<f64>(SYNTH_D[i]) / 65536.0))
+            i += 1
+        }
+
+        // MPEG-1 intensity stereo ratios for is_pos 0..6.
+        let is_ratio_l: Vec<f32> = Vec::with_capacity(7)
+        let is_ratio_r: Vec<f32> = Vec::with_capacity(7)
+        i = 0
+        while i < 7 {
+            if i == 6 {
+                is_ratio_l.push(1.0)
+                is_ratio_r.push(0.0)
+            } else {
+                let t = tan(numerical_cast::<f64>(i) * PI / 12.0)
+                is_ratio_l.push(numerical_cast::<f32>(t / (1.0 + t)))
+                is_ratio_r.push(numerical_cast::<f32>(1.0 / (1.0 + t)))
+            }
+            i += 1
+        }
+
+        let huff_lut = Vec::<i32>::new()
+        let huff_base: [u64; 33] = [0; 33]
+        let t: u64 = 0
+        while t < 33 {
+            let root: u64 = numerical_cast::<u64>(COUNT1A_ROOT)
+            if t < 32 { root = numerical_cast::<u64>(HUFF_ROOT[t]) }
+            if t == 0 || root == 0xffff {
+                t += 1
+                continue
+            }
+
+            // Tables that share a tree share its lookup.
+            let shared: u64 = 0
+            while shared < t && !(shared > 0 && shared < 32 && numerical_cast::<u64>(HUFF_ROOT[shared]) == root) {
+                shared += 1
+            }
+            if shared < t {
+                huff_base[t] = huff_base[shared]
+            } else {
+                huff_base[t] = huff_lut.len()
+                build_lut(&huff_lut, root)
+            }
+            t += 1
+        }
+
+        return Layer3 {
+            pow43, imdct36, imdct12, windows, alias_cs, alias_ca, synth_d,
+            is_ratio_l, is_ratio_r, huff_lut, huff_base,
+            overlap: filled::<f32>(2 * 576, 0.0),
+            v: filled::<f32>(2 * 1024, 0.0),
+            v_off: [0, 0],
+            ix: filled::<i32>(2 * 576, 0),
+            xr: filled::<f32>(2 * 576, 0.0),
+            nonzero: [0, 0],
+            sb_limit: [32, 32],
+            preflag: [false, false],
+            sf_l: filled::<u32>(2 * 22, 0),
+            sf_s: filled::<u32>(2 * 39, 0),
+            is_max_l: filled::<u32>(22, 0),
+            is_max_s: filled::<u32>(13, 0),
+            tmp: filled::<f32>(576, 0.0),
+            done: filled::<bool>(576, false),
+            pcm: filled::<f32>(2 * 576, 0.0),
+        }
+    }
+
+    /// Decode granule `g` of the frame from `br`, which is positioned at the
+    /// start of that granule's main data, and append its interleaved PCM to
+    /// `out`. A channel whose main data is corrupt comes out silent.
+    pub fn decode_granule(*self, br: *BitReader, h: *Header, si: *SideInfo, g: u64, out: *Vec<f32>) {
+        let channels = h.channels()
+
+        // Read each channel's scalefactors and spectrum, and scale it.
+        let ch: u64 = 0
+        while ch < channels {
+            let gr = si.granules[g * 2 + ch]
+            let start = br.pos
+            let end = start + numerical_cast::<u64>(gr.part2_3_length)
+
+            if h.lsf() {
+                self.scalefactors_lsf(br, h, &gr, ch)
+            } else {
+                self.scalefactors_mpeg1(br, &gr, si.scfsi[ch], g, ch)
+            }
+            let ok = br.pos <= end && self.huffman(br, h, &gr, ch, end)
+            if !ok || br.overrun || end > br.end {
+                self.clear(ch)
+            }
+
+            // `part2_3_length` is authoritative: skip any stuffing bits.
+            br.pos = end
+            self.requantize(h, &gr, ch)
+            ch += 1
+        }
+
+        if channels == 2 { self.stereo(h, si, g) }
+
+        // Joint stereo can move energy between the channels (intensity
+        // stereo fills the right channel from the left), so both take the
+        // larger limit. Alias reduction reaches 8 lines into the next
+        // subband. Short blocks are reordered, so they keep everything.
+        let lines0 = self.nonzero[0]
+        if channels == 2 && h.mode == MODE_JOINT && self.nonzero[1] > lines0 { lines0 = self.nonzero[1] }
+        ch = 0
+        while ch < channels {
+            let lines = self.nonzero[ch]
+            if channels == 2 && h.mode == MODE_JOINT { lines = lines0 }
+            let lim = min_u64((lines + 17) / 18 + 1, 32)
+            // Conservative: disables subband skipping for START/STOP transition blocks too, not just SHORT.
+            if si.granules[g * 2 + ch].window_switching { lim = 32 }
+            self.sb_limit[ch] = lim
+            ch += 1
+        }
+
+        // Frequency lines to PCM, one channel at a time.
+        ch = 0
+        while ch < channels {
+            let gr = si.granules[g * 2 + ch]
+            self.reorder(h, &gr, ch)
+            self.antialias(&gr, ch)
+            self.hybrid(&gr, ch)
+            self.synthesis(ch)
+            ch += 1
+        }
+
+        // Append to the output, interleaving stereo.
+        let pcm = self.pcm.as_slice()
+        if channels == 1 {
+            out.extend_from_slice(&slice_slice::<f32>(&pcm, 0, 576))
+        } else {
+            let at = out.len()
+            out.resize(at + 1152, 0.0)
+            let o = out.as_slice()
+            let i: u64 = 0
+            while i < 576 {
+                o[at + 2 * i] = pcm[i]
+                o[at + 2 * i + 1] = pcm[576 + i]
+                i += 1
+            }
+        }
+    }
+
+    /// Silence channel `ch` of the current granule.
+    fn clear(*self, ch: u64) {
+        let ix = self.ix.as_slice()
+        let i: u64 = 0
+        while i < 576 {
+            ix[ch * 576 + i] = 0
+            i += 1
+        }
+
+        self.nonzero[ch] = 0
+    }
+
+    fn scalefactors_mpeg1(*self, br: *BitReader, gr: *Granule, scfsi: u32, g: u64, ch: u64) {
+        let sf_l = self.sf_l.as_slice()
+        let sf_s = self.sf_s.as_slice()
+        let slen1 = SLEN1[numerical_cast::<u64>(gr.scalefac_compress)]
+        let slen2 = SLEN2[numerical_cast::<u64>(gr.scalefac_compress)]
+        self.preflag[ch] = gr.preflag
+
+        if gr.short() {
+            // A mixed block starts with 8 long bands, then short bands from 3.
+            let first: u64 = 0
+            if gr.mixed {
+                let sfb: u64 = 0
+                while sfb < 8 {
+                    sf_l[ch * 22 + sfb] = br.bits(slen1)
+                    sfb += 1
+                }
+                first = 3
+            }
+
+            // Three scalefactors (one per window) for each short band.
+            let sfb = first
+            while sfb < 12 {
+                let len = slen2
+                if sfb < 6 { len = slen1 }
+                let w: u64 = 0
+                while w < 3 {
+                    sf_s[ch * 39 + sfb * 3 + w] = br.bits(len)
+                    w += 1
+                }
+                sfb += 1
+            }
+
+            // The last band has no scalefactor of its own.
+            let w: u64 = 0
+            while w < 3 {
+                sf_s[ch * 39 + 36 + w] = 0
+                w += 1
+            }
+        } else {
+            // Groups of bands [0,6) [6,11) [11,16) [16,21); in the second
+            // granule scfsi can say to keep the first granule's values.
+            let group: u64 = 0
+            while group < 4 {
+                let lo: u64 = 0
+                let hi: u64 = 6
+                if group == 1 { lo = 6; hi = 11 }
+                else if group == 2 { lo = 11; hi = 16 }
+                else if group == 3 { lo = 16; hi = 21 }
+
+                let keep = g == 1 && ((scfsi >> numerical_cast::<u32>(3 - group)) & 1) == 1
+                if !keep {
+                    let len = slen2
+                    if group < 2 { len = slen1 }
+                    let sfb = lo
+                    while sfb < hi {
+                        sf_l[ch * 22 + sfb] = br.bits(len)
+                        sfb += 1
+                    }
+                }
+                group += 1
+            }
+
+            sf_l[ch * 22 + 21] = 0
+        }
+    }
+
+    fn scalefactors_lsf(*self, br: *BitReader, h: *Header, gr: *Granule, ch: u64) {
+        let sf_l = self.sf_l.as_slice()
+        let sf_s = self.sf_s.as_slice()
+        let is_max_l = self.is_max_l.as_slice()
+        let is_max_s = self.is_max_s.as_slice()
+        let sfc = gr.scalefac_compress
+
+        // `scalefac_compress` packs the bit length of each of four band
+        // groups, and which band-count table applies.
+        let intensity_right = ch == 1 && h.mode == MODE_JOINT && (h.mode_ext & 1) == 1
+        let slen: [u32; 4] = [0, 0, 0, 0]
+        let table: u64 = 0
+        let preflag = false
+        if !intensity_right {
+            if sfc < 400 {
+                slen = [(sfc >> 4) / 5, (sfc >> 4) % 5, (sfc & 15) >> 2, sfc & 3]
+                table = 0
+            } else if sfc < 500 {
+                let s = sfc - 400
+                slen = [(s >> 2) / 5, (s >> 2) % 5, s & 3, 0]
+                table = 1
+            } else {
+                let s = sfc - 500
+                slen = [s / 3, s % 3, 0, 0]
+                table = 2
+                preflag = true
+            }
+        } else {
+            let s = sfc >> 1
+            if s < 180 {
+                slen = [s / 36, (s % 36) / 6, (s % 36) % 6, 0]
+                table = 3
+            } else if s < 244 {
+                let t = s - 180
+                slen = [(t & 63) >> 4, (t & 15) >> 2, t & 3, 0]
+                table = 4
+            } else {
+                let t = s - 244
+                slen = [t / 3, t % 3, 0, 0]
+                table = 5
+            }
+        }
+        self.preflag[ch] = preflag
+
+        let kind: u64 = 0
+        if gr.short() {
+            kind = 1
+            if gr.mixed { kind = 2 }
+        }
+
+        // Clear everything first; bands with no coded scalefactor stay 0.
+        let i: u64 = 0
+        while i < 22 {
+            sf_l[ch * 22 + i] = 0
+            if intensity_right { is_max_l[i] = 0 }
+            i += 1
+        }
+
+        i = 0
+        while i < 39 {
+            sf_s[ch * 39 + i] = 0
+            i += 1
+        }
+
+        if intensity_right {
+            i = 0
+            while i < 13 {
+                is_max_s[i] = 0
+                i += 1
+            }
+        }
+
+        // Scalefactors are coded in a flat sequence: long bands, or
+        // (band, window) pairs for short blocks, or 6 long bands followed by
+        // short pairs from band 3 for mixed blocks.
+        let slot: u64 = 0
+        let k: u64 = 0
+        while k < 4 {
+            let count = numerical_cast::<u64>(NSFB[(table * 3 + kind) * 4 + k])
+            let len = slen[k]
+            let max = (numerical_cast::<u32>(1) << len) - 1
+
+            let n: u64 = 0
+            while n < count {
+                let v = br.bits(len)
+
+                if kind == 0 || (kind == 2 && slot < 6) {
+                    if slot < 22 {
+                        sf_l[ch * 22 + slot] = v
+                        if intensity_right { is_max_l[slot] = max }
+                    }
+                } else {
+                    let j = slot
+                    if kind == 2 { j = slot - 6 + 9 }
+                    let sfb = j / 3
+                    if sfb < 13 {
+                        sf_s[ch * 39 + j] = v
+                        if intensity_right { is_max_s[sfb] = max }
+                    }
+                }
+
+                slot += 1
+                n += 1
+            }
+            k += 1
+        }
+    }
+
+    /// Decode the Huffman-coded spectrum of channel `ch` up to bit `end`.
+    fn huffman(*self, br: *BitReader, h: *Header, gr: *Granule, ch: u64, end: u64) -> bool {
+        let ix = self.ix.as_slice()
+        let base = ch * 576
+        let i: u64 = 0
+        while i < 576 {
+            ix[base + i] = 0
+            i += 1
+        }
+
+        // The big-values part is split into up to three regions, each with
+        // its own table; `r1` and `r2` are where regions 1 and 2 start.
+        let row = h.sr_row
+        let big = numerical_cast::<u64>(gr.big_values) * 2
+        let r1: u64 = 0
+        let r2: u64 = 576
+        if gr.window_switching {
+            if gr.block_type == BLOCK_SHORT { r1 = short_start(row, 3) * 3 } else { r1 = long_start(row, 8) }
+        } else {
+            let a = numerical_cast::<u64>(gr.region0_count) + 1
+            let b = a + numerical_cast::<u64>(gr.region1_count) + 1
+            r1 = long_start(row, min_u64(a, 22))
+            r2 = long_start(row, min_u64(b, 22))
+        }
+
+        // Big values: pairs of lines.
+        let lut = self.huff_lut.as_slice()
+        i = 0
+        let region: u64 = 0
+        while region < 3 && i < big {
+            let stop = big
+            if region == 0 { stop = min_u64(r1, big) } else if region == 1 { stop = min_u64(r2, big) }
+
+            let table = numerical_cast::<u64>(gr.table_select[region])
+            if table == 0 {
+                // All zero: already cleared.
+                if stop > i { i = stop }
+                region += 1
+                continue
+            }
+            if HUFF_ROOT[table] == 0xffff { return false }
+
+            let base_lut = self.huff_base[table]
+            let linbits = numerical_cast::<u64>(HUFF_LINBITS[table])
+            let bytes = br.end >> 3
+            while i < stop {
+                // One pair takes at most 47 bits (a 19-bit code, two 13-bit
+                // linbits, two signs): one 64-bit window covers it.
+                let w = window(&br.data, br.pos, bytes)
+
+                // The code: the lookup's 8 bits, then the tree if longer.
+                // LUT entry layout (see `build_lut`): `> 0` is `(bits << 16) | value`,
+                // `-1` is invalid, `<= -2` is `-(node + 2)` to continue on the tree.
+                // `w >> 56` takes the top 8 bits (assumes `LUT_BITS == 8`).
+                let used: u64 = 0
+                let e = lut[base_lut + numerical_cast::<u64>(w >> 56)]
+                let v: i32 = 0
+                if e > 0 {
+                    used = numerical_cast::<u64>(e >> 16)
+                    v = e & 0xffff
+                } else {
+                    if e == -1 { return false }
+                    // Longer than the lookup: finish on the tree.
+                    used = numerical_cast::<u64>(LUT_BITS)
+                    let node = numerical_cast::<u64>(-e - 2)
+                    while true {
+                        let next = HUFF_TREE[node + numerical_cast::<u64>((w << used) >> 63)]
+                        used += 1
+                        if next == HUFF_INVALID { return false }
+                        if next < 0 {
+                            v = -numerical_cast::<i32>(next) - 1
+                            break
+                        }
+                        node = numerical_cast::<u64>(next)
+                    }
+                }
+
+                // Each value of the pair, then its escape bits and sign.
+                let x = v >> 4
+                let y = v & 15
+                if x != 0 {
+                    // `linbits > 0` guarantees `64 - linbits < 64` (no shift-by-64 UB).
+                    if x == 15 && linbits > 0 {
+                        x += numerical_cast::<i32>((w << used) >> (64 - linbits))
+                        used += linbits
+                    }
+                    // Negate without a branch: the sign is random.
+                    // `sgn` is 0 or 1: `(x ^ -sgn) + sgn` is two's-complement negation.
+                    let sgn = numerical_cast::<i32>((w << used) >> 63)
+                    x = (x ^ -sgn) + sgn
+                    used += 1
+                }
+
+                if y != 0 {
+                    if y == 15 && linbits > 0 {
+                        y += numerical_cast::<i32>((w << used) >> (64 - linbits))
+                        used += linbits
+                    }
+                    let sgn = numerical_cast::<i32>((w << used) >> 63)
+                    y = (y ^ -sgn) + sgn
+                    used += 1
+                }
+
+                // Bump `br.pos` directly in the hot loop and check overrun once per region;
+                // `window()` zero-pads past `br.end`, so an overrun cannot read out of bounds.
+                br.pos += used
+                ix[base + i] = x
+                ix[base + i + 1] = y
+                i += 2
+            }
+
+            if br.pos > br.end { br.overrun = true }
+            region += 1
+        }
+
+        // count1 region: quadruples of -1, 0 or 1.
+        while i + 4 <= 576 && br.pos < end {
+            let q: i32 = 0
+            if gr.count1_table {
+                q = 15 - numerical_cast::<i32>(br.bits(4))
+            } else {
+                q = huff_lookup(br, &lut, self.huff_base[32])
+                if q < 0 { return false }
+            }
+
+            let a: i32 = (q >> 3) & 1
+            let b: i32 = (q >> 2) & 1
+            let c: i32 = (q >> 1) & 1
+            let d: i32 = q & 1
+            if a != 0 && br.bit() == 1 { a = -1 }
+            if b != 0 && br.bit() == 1 { b = -1 }
+            if c != 0 && br.bit() == 1 { c = -1 }
+            if d != 0 && br.bit() == 1 { d = -1 }
+
+            // A quadruple that runs past the end is padding, not data.
+            if br.pos > end { break }
+
+            ix[base + i] = a
+            ix[base + i + 1] = b
+            ix[base + i + 2] = c
+            ix[base + i + 3] = d
+            i += 4
+        }
+
+        self.nonzero[ch] = i
+        return true
+    }
+
+    /// `xr = sign(ix) * |ix|^(4/3) * 2^(gain / 4)`, band by band.
+    fn requantize(*self, h: *Header, gr: *Granule, ch: u64) {
+        let ix = self.ix.as_slice()
+        let xr = self.xr.as_slice()
+        let sf_l = self.sf_l.as_slice()
+        let sf_s = self.sf_s.as_slice()
+        let pow43 = self.pow43.as_slice()
+        let base = ch * 576
+        let row = h.sr_row
+        let n = self.nonzero[ch]
+
+        let i: u64 = 0
+        while i < 576 {
+            xr[base + i] = 0.0
+            i += 1
+        }
+
+        let global = numerical_cast::<i32>(gr.global_gain) - 210
+        let mult: i32 = 2
+        if gr.scalefac_scale { mult = 4 }
+        let preflag = self.preflag[ch]
+
+        // Long bands: all of them, none (short blocks), or the first few
+        // (mixed blocks, up to line 36).
+        let long_end: u64 = 22
+        let pos: u64 = 0
+        if gr.short() {
+            long_end = 0
+            if gr.mixed {
+                while long_end < 8 && long_start(row, long_end + 1) <= 36 { long_end += 1 }
+            }
+        }
+
+        let sfb: u64 = 0
+        while sfb < long_end {
+            let start = long_start(row, sfb)
+            let stop = min_u64(long_start(row, sfb + 1), n)
+            if start >= n { break }
+
+            let sf = numerical_cast::<i32>(sf_l[ch * 22 + sfb])
+            if preflag { sf += numerical_cast::<i32>(PRETAB[sfb]) }
+            let gain = exp2(numerical_cast::<f32>(global - mult * sf) * 0.25)
+
+            i = start
+            while i < stop {
+                xr[base + i] = dequant(&pow43, ix[base + i], gain)
+                i += 1
+            }
+            sfb += 1
+        }
+        if !gr.short() { return }
+
+        // Short bands, each stored as three windows one after another.
+        let first: u64 = 0
+        if gr.mixed {
+            pos = long_start(row, long_end)
+            while first < 13 && short_start(row, first) * 3 < pos { first += 1 }
+            pos = short_start(row, first) * 3
+        }
+
+        sfb = first
+        while sfb < 13 && pos < n {
+            let width = short_start(row, sfb + 1) - short_start(row, sfb)
+            let w: u64 = 0
+            while w < 3 {
+                let sf = numerical_cast::<i32>(sf_s[ch * 39 + sfb * 3 + w])
+                let sbg = 8 * numerical_cast::<i32>(gr.subblock_gain[w])
+                let gain = exp2(numerical_cast::<f32>(global - sbg - mult * sf) * 0.25)
+
+                let j: u64 = 0
+                while j < width {
+                    if pos < n { xr[base + pos] = dequant(&pow43, ix[base + pos], gain) }
+                    pos += 1
+                    j += 1
+                }
+                w += 1
+            }
+            sfb += 1
+        }
+    }
+
+    /// Joint stereo: intensity stereo above the right channel's last non-zero
+    /// band, mid/side everywhere else (when enabled).
+    fn stereo(*self, h: *Header, si: *SideInfo, g: u64) {
+        if h.mode != MODE_JOINT { return }
+        let ms = (h.mode_ext & 2) != 0
+        let intensity = (h.mode_ext & 1) != 0
+        if !ms && !intensity { return }
+
+        let xr = self.xr.as_slice()
+        let inv = 0.70710678118654752440
+
+        // Mid/side alone (the common case): every line, no bookkeeping.
+        if !intensity {
+            let i: u64 = 0
+            while i < 576 {
+                let m = xr[i]
+                let s = xr[576 + i]
+                xr[i] = (m + s) * inv
+                xr[576 + i] = (m - s) * inv
+                i += 1
+            }
+            return
+        }
+
+        // `done` marks the lines intensity stereo handled, so mid/side skips them.
+        let done = self.done.as_slice()
+        let i: u64 = 0
+        while i < 576 {
+            done[i] = false
+            i += 1
+        }
+
+        if intensity {
+            let gr = si.granules[g * 2 + 1]
+            let row = h.sr_row
+            if !gr.short() {
+                // The right channel's last non-zero sample decides where
+                // intensity coding starts.
+                let last: u64 = 0
+                let found = false
+                i = 576
+                while i > 0 && !found {
+                    i -= 1
+                    if xr[576 + i] != 0.0 { last = i; found = true }
+                }
+
+                let sfb: u64 = 0
+                if found {
+                    while sfb < 22 && long_start(row, sfb + 1) <= last { sfb += 1 }
+                    sfb += 1
+                }
+
+                while sfb < 22 {
+                    let band = sfb
+                    if band == 21 { band = 20 } // the last band reuses its neighbour's position
+                    self.intensity_band(h, &gr, long_start(row, sfb), long_start(row, sfb + 1),
+                        self.sf_l.as_slice()[22 + band], self.is_max_l.as_slice()[band])
+                    sfb += 1
+                }
+            } else {
+                let first: u64 = 0
+                if gr.mixed {
+                    while first < 13 && short_start(row, first) * 3 < 36 { first += 1 }
+                }
+
+                // Each window has its own starting band.
+                let w: u64 = 0
+                while w < 3 {
+                    // Last non-zero band in this window.
+                    let start_sfb = first
+                    let sfb: u64 = 13
+                    let found = false
+                    while sfb > first && !found {
+                        sfb -= 1
+                        let width = short_start(row, sfb + 1) - short_start(row, sfb)
+                        let at = short_start(row, sfb) * 3 + w * width
+                        let j: u64 = 0
+                        while j < width {
+                            if xr[576 + at + j] != 0.0 { found = true }
+                            j += 1
+                        }
+                    }
+                    if found { start_sfb = sfb + 1 }
+
+                    sfb = start_sfb
+                    while sfb < 13 {
+                        let band = sfb
+                        if band == 12 { band = 11 }
+                        let width = short_start(row, sfb + 1) - short_start(row, sfb)
+                        let at = short_start(row, sfb) * 3 + w * width
+                        self.intensity_band(h, &gr, at, at + width,
+                            self.sf_s.as_slice()[39 + band * 3 + w], self.is_max_s.as_slice()[band])
+                        sfb += 1
+                    }
+                    w += 1
+                }
+            }
+        }
+
+        if ms {
+            i = 0
+            while i < 576 {
+                if !done[i] {
+                    let m = xr[i]
+                    let s = xr[576 + i]
+                    xr[i] = (m + s) * inv
+                    xr[576 + i] = (m - s) * inv
+                }
+                i += 1
+            }
+        }
+    }
+
+    /// Intensity-code samples `[from, to)` with position `pos`, unless the
+    /// position is the band's "illegal" marker (then mid/side, if on, applies).
+    fn intensity_band(*self, h: *Header, gr_right: *Granule, from: u64, to: u64, pos: u32, max: u32) {
+        let xr = self.xr.as_slice()
+        let done = self.done.as_slice()
+
+        // The left/right gains for this position.
+        let kl: f32 = 1.0
+        let kr: f32 = 1.0
+        if !h.lsf() {
+            if pos >= 7 { return }
+            kl = self.is_ratio_l.as_slice()[numerical_cast::<u64>(pos)]
+            kr = self.is_ratio_r.as_slice()[numerical_cast::<u64>(pos)]
+        } else {
+            if pos == max { return }
+            // io = 2^-0.25, or 2^-0.5 when the right channel's scalefac_compress is odd.
+            let step: f32 = -0.25
+            if (gr_right.scalefac_compress & 1) == 1 { step = -0.5 }
+            if pos % 2 == 1 {
+                kl = exp2(numerical_cast::<f32>((pos + 1) / 2) * step)
+            } else if pos != 0 {
+                kr = exp2(numerical_cast::<f32>(pos / 2) * step)
+            }
+        }
+
+        let i = from
+        while i < to {
+            let v = xr[i]
+            xr[i] = v * kl
+            xr[576 + i] = v * kr
+            done[i] = true
+            i += 1
+        }
+    }
+
+    /// Put short-block samples in frequency order: from (window, line) order
+    /// within each band to (line, window).
+    fn reorder(*self, h: *Header, gr: *Granule, ch: u64) {
+        if !gr.short() { return }
+
+        let xr = self.xr.as_slice()
+        let tmp = self.tmp.as_slice()
+        let row = h.sr_row
+        let base = ch * 576
+
+        // A mixed block's long part (below line 36) stays where it is.
+        let first: u64 = 0
+        if gr.mixed {
+            while first < 13 && short_start(row, first) * 3 < 36 { first += 1 }
+        }
+        let from = short_start(row, first) * 3
+
+        let sfb = first
+        while sfb < 13 {
+            let start = short_start(row, sfb) * 3
+            let width = short_start(row, sfb + 1) - short_start(row, sfb)
+            let w: u64 = 0
+            while w < 3 {
+                let j: u64 = 0
+                while j < width {
+                    tmp[start + 3 * j + w] = xr[base + start + w * width + j]
+                    j += 1
+                }
+                w += 1
+            }
+            sfb += 1
+        }
+
+        let i = from
+        while i < 576 {
+            xr[base + i] = tmp[i]
+            i += 1
+        }
+    }
+
+    /// Alias-reduction butterflies between adjacent subbands of long blocks.
+    fn antialias(*self, gr: *Granule, ch: u64) {
+        let limit = self.sb_limit[ch]
+        if gr.short() {
+            if !gr.mixed { return }
+            limit = 2
+        }
+
+        let xr = self.xr.as_slice()
+
+        // Local copies: LLVM can then keep them in registers across the
+        // stores to `xr`, which it cannot prove do not overlap the tables.
+        let cs: [f32; 8] = [0.0; 8]
+        let ca: [f32; 8] = [0.0; 8]
+        let k: u64 = 0
+        while k < 8 {
+            cs[k] = self.alias_cs.as_slice()[k]
+            ca[k] = self.alias_ca.as_slice()[k]
+            k += 1
+        }
+
+        // Each boundary between subbands: 8 lines either side.
+        let base = ch * 576
+        let sb: u64 = 1
+        while sb < limit {
+            let i: u64 = 0
+            while i < 8 {
+                let lo = base + 18 * sb - 1 - i
+                let hi = base + 18 * sb + i
+                let a = xr[lo]
+                let b = xr[hi]
+                xr[lo] = a * cs[i] - b * ca[i]
+                xr[hi] = b * cs[i] + a * ca[i]
+                i += 1
+            }
+            sb += 1
+        }
+    }
+
+    /// IMDCT, windowing and overlap-add for each subband, then frequency
+    /// inversion. The time samples replace the spectrum in `xr`.
+    fn hybrid(*self, gr: *Granule, ch: u64) {
+        let xr = self.xr.as_slice()
+        let overlap = self.overlap.as_slice()
+        let cos36 = self.imdct36.as_slice()
+        let cos12 = self.imdct12.as_slice()
+        let win = self.windows.as_slice()
+        let base = ch * 576
+
+        let sb: u64 = 0
+        while sb < 32 {
+            let x = base + sb * 18
+
+            if sb >= self.sb_limit[ch] {
+                // All-zero input: the IMDCT output is zero, so the result is
+                // just the previous overlap.
+                let i: u64 = 0
+                while i < 18 {
+                    let o = base + sb * 18 + i
+                    let v = overlap[o]
+                    overlap[o] = 0.0
+                    if sb % 2 == 1 && i % 2 == 1 { v = -v }
+                    xr[x + i] = v
+                    i += 1
+                }
+                sb += 1
+                continue
+            }
+
+            // A mixed block's first two subbands are long (normal window).
+            let bt = numerical_cast::<u64>(gr.block_type)
+            if !gr.window_switching || (gr.mixed && sb < 2) { bt = 0 }
+
+            // y: the windowed IMDCT output of this subband. An N-point IMDCT
+            // is a DCT-IV `c` of N/2 points, unfolded: y[n] = c[n + N/4],
+            // then -c[3N/4 - 1 - n], then -c[n - 3N/4]. Local arrays, not
+            // scratch slices: LLVM knows they alias nothing, so the loops
+            // vectorize without runtime overlap checks.
+            let y: [f32; 36] = [0.0; 36]
+            let c: [f32; 18] = [0.0; 18]
+
+            if bt == 2 {
+                // Three 12-point IMDCTs, one per short window, overlapped
+                // into the middle of the 36 outputs.
+                let i: u64 = 0
+                let w: u64 = 0
+                while w < 3 {
+                    let j: u64 = 0
+                    while j < 6 {
+                        let acc: f32 = 0.0
+                        let k: u64 = 0
+                        while k < 6 {
+                            acc += xr[x + 3 * k + w] * cos12[j * 6 + k]
+                            k += 1
+                        }
+                        c[j] = acc
+                        j += 1
+                    }
+
+                    i = 0
+                    while i < 12 {
+                        let u: f32 = 0.0
+                        if i < 3 { u = c[i + 3] }
+                        else if i < 9 { u = -c[8 - i] }
+                        else { u = -c[i - 9] }
+                        y[6 + 6 * w + i] += u * win[2 * 36 + i]
+                        i += 1
+                    }
+                    w += 1
+                }
+            } else {
+                // Input-major, so each output keeps its own sum and the
+                // inner loop vectorizes (the matrix is symmetric).
+                let j: u64 = 0
+                let k: u64 = 0
+                while k < 18 {
+                    let a = xr[x + k]
+                    j = 0
+                    while j < 18 {
+                        c[j] += a * cos36[k * 18 + j]
+                        j += 1
+                    }
+                    k += 1
+                }
+
+                // Unfold to 36 outputs and window them.
+                // Split into three branch-free loops instead of one loop with if/else so LLVM vectorizes it.
+                let w0 = bt * 36
+                let i: u64 = 0
+                while i < 9 {
+                    y[i] = c[9 + i] * win[w0 + i]
+                    i += 1
+                }
+                while i < 27 {
+                    y[i] = -c[26 - i] * win[w0 + i]
+                    i += 1
+                }
+                while i < 36 {
+                    y[i] = -c[i - 27] * win[w0 + i]
+                    i += 1
+                }
+            }
+
+            // Overlap-add: the first half joins the previous granule's
+            // second half, and this second half is kept for the next.
+            let i: u64 = 0
+            while i < 18 {
+                let o = base + sb * 18 + i
+                let v = y[i] + overlap[o]
+                overlap[o] = y[18 + i]
+                // Frequency inversion: negate odd samples of odd subbands.
+                if sb % 2 == 1 && i % 2 == 1 { v = -v }
+                xr[x + i] = v
+                i += 1
+            }
+            sb += 1
+        }
+    }
+
+    /// The polyphase synthesis filterbank (ISO/IEC 11172-3 Figure A.2):
+    /// 18 time slots of 32 subband samples become 576 PCM samples.
+    fn synthesis(*self, ch: u64) {
+        let xr = self.xr.as_slice()
+        let v = self.v.as_slice()
+        let d = self.synth_d.as_slice()
+        let pcm = self.pcm.as_slice()
+        let vbase = ch * 1024
+
+        let t: u64 = 0
+        while t < 18 {
+            // Shift 64 new values into the ring of 1024 (by moving its start).
+            let off = (self.v_off[ch] + 1024 - 64) & 1023
+            self.v_off[ch] = off
+            synth_dct(&xr, ch * 576 + t, &v, vbase + off)
+
+            // Window: 16 taps per output. Tap-major, so the 32 outputs
+            // vectorize; `off` is a multiple of 64, so a run of 32 never
+            // wraps around the ring.
+            // Fuses the spec's 512-sample U-vector gather (taking [0..32) and
+            // [96..128) of each 128-sample block in `v`) directly into the MAC.
+            let acc: [f32; 32] = [0.0; 32]
+            let m: u64 = 0
+            while m < 8 {
+                let lo = vbase + ((off + m * 128) & 1023)
+                let hi = vbase + ((off + m * 128 + 96) & 1023)
+                let j: u64 = 0
+                while j < 32 {
+                    acc[j] += d[m * 64 + j] * v[lo + j] + d[m * 64 + 32 + j] * v[hi + j]
+                    j += 1
+                }
+                m += 1
+            }
+
+            let p = ch * 576 + t * 32
+            let j: u64 = 0
+            while j < 32 {
+                pcm[p + j] = acc[j]
+                j += 1
+            }
+            t += 1
+        }
+    }
+}
+
+/// `sign(q) * |q|^(4/3) * gain`, without branching on the sign (it is
+/// random, so a branch mispredicts).
+fn dequant(pow43: *[f32], q: i32, gain: f32) -> f32 {
+    // Keep only pure value moves inside `if q < 0` (no memory access or early
+    // return) so LLVM lowers it to selects/cmov instead of a branch.
+    let a = q
+    let g = gain
+    if q < 0 {
+        a = -q
+        g = -gain
+    }
+    return (*pow43)[numerical_cast::<u64>(a)] * g
+}
+
+/// The 64 bits of `data` from bit `pos` on, most significant first; bits
+/// past `len` bytes read as zero.
+fn window(data: *[u8], pos: u64, len: u64) -> u64 {
+    let byte = pos >> 3
+    let d = *data
+    let w: u64 = 0
+    if byte + 8 <= len {
+        w = u64::from_be_bytes([d[byte], d[byte + 1], d[byte + 2], d[byte + 3], d[byte + 4], d[byte + 5], d[byte + 6], d[byte + 7]])
+    } else {
+        let k: u64 = 0
+        while k < 8 {
+            w = w << 8
+            if byte + k < len { w = w | numerical_cast::<u64>(d[byte + k]) }
+            k += 1
+        }
+    }
+
+    // Up to 7 bits are shifted out here; the next byte fills them back in.
+    let r = numerical_cast::<u64>(pos & 7)
+    if r == 0 { return w }
+
+    let next: u64 = 0
+    if byte + 8 < len { next = numerical_cast::<u64>(d[byte + 8]) }
+    return (w << r) | (next >> (8 - r))
+}
+
+/// Decode one Huffman code by walking the tree from `root`; -1 if the bits
+/// match no code.
+fn huff(br: *BitReader, root: u64) -> i32 {
+    let node = root
+    while true {
+        let next = HUFF_TREE[node + numerical_cast::<u64>(br.bit())]
+        if next == HUFF_INVALID { return -1 }
+        if next < 0 { return -numerical_cast::<i32>(next) - 1 }
+        node = numerical_cast::<u64>(next)
+    }
+    return -1
+}
+
+/// Lookup entries: a leaf is `(length << 16) | value` (always positive), a
+/// code longer than the lookup is `-(node + 2)` for the tree node reached
+/// after its first `LUT_BITS` bits, and -1 is a pattern no code starts with.
+const LUT_BITS: u32 = 8
+
+/// Append the `2^LUT_BITS` lookup entries of the tree at `root`.
+fn build_lut(lut: *Vec<i32>, root: u64) {
+    let pattern: u32 = 0
+    while pattern < (numerical_cast::<u32>(1) << LUT_BITS) {
+        let node = root
+        let entry: i32 = 0
+        let depth: u32 = 0
+
+        // Walk the tree along this pattern's bits until a leaf, a dead end,
+        // or the lookup's depth.
+        while depth < LUT_BITS {
+            let bit = (pattern >> (LUT_BITS - 1 - depth)) & 1
+            let next = HUFF_TREE[node + numerical_cast::<u64>(bit)]
+            if next == HUFF_INVALID {
+                entry = -1
+                break
+            }
+            if next < 0 {
+                entry = (numerical_cast::<i32>(depth + 1) << 16) | (-numerical_cast::<i32>(next) - 1)
+                break
+            }
+            node = numerical_cast::<u64>(next)
+            depth += 1
+        }
+
+        if depth == LUT_BITS { entry = -numerical_cast::<i32>(node) - 2 }
+        lut.push(entry)
+        pattern += 1
+    }
+}
+
+/// Decode one Huffman code with the lookup at `base`, finishing long codes
+/// on the tree; -1 if the bits match no code.
+fn huff_lookup(br: *BitReader, lut: *[i32], base: u64) -> i32 {
+    let e = (*lut)[base + numerical_cast::<u64>(br.peek(LUT_BITS))]
+    if e > 0 {
+        br.consume(numerical_cast::<u32>(e >> 16))
+        return e & 0xffff
+    }
+    if e == -1 { return -1 }
+
+    br.consume(LUT_BITS)
+    return huff(br, numerical_cast::<u64>(-e - 2))
+}

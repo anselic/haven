@@ -1,0 +1,46 @@
+//! Reading and writing audio files.
+//!
+//! Every decoder produces the same [`Audio`]: interleaved `f32` samples in
+//! `[-1, 1]` plus the sample rate and channel count. Formats:
+//!
+//! | Format | Read | Write |
+//! |---|---|---|
+//! | WAV (PCM 8/16/24/32-bit, float 32/64-bit, extensible) | yes | yes |
+//! | MP3 (MPEG-1/2/2.5 Layer III, gapless via the LAME tag) | yes | no |
+//!
+//! ```hv
+//! import audiofile
+//! import audiofile/wav
+//!
+//! fn main() -> i32 {
+//!     let song = audiofile::read("song.mp3") else(e) {
+//!         println(e.message())
+//!         return 1
+//!     }
+//!     wav::write("song.wav", &song, Pcm24) else(e) {
+//!         println(e.message())
+//!         return 1
+//!     }
+//!     return 0
+//! }
+//! ```
+
+pub import audio { Audio, Error }
+pub import wav
+pub import mp3
+
+import std/fs
+
+/// Decode `bytes`, choosing the format from its contents.
+pub fn decode(bytes: *[u8]) -> Result<Audio, Error> {
+    if wav::sniff(bytes) { return wav::decode(bytes) }
+    if mp3::sniff(bytes) { return mp3::decode(bytes) }
+    return Err(Unrecognized)
+}
+
+/// Read and decode the file at `path`, choosing the format from its contents.
+pub fn read(path: str) -> Result<Audio, Error> {
+    let bytes = fs::read_bytes(path) else(e) return Err(Io(e))
+    let view = bytes.as_slice()
+    return decode(&view)
+}

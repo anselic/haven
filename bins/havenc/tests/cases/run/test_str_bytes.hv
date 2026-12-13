@@ -1,0 +1,21 @@
+// `str::len`, `str::is_empty` and `str::as_bytes`: the byte view of a `str`
+// is its text without the terminating NUL, and borrows the same memory.
+
+fn main() -> i32 {
+    let s = "héllo"
+    let b = s.as_bytes()
+
+    // é is two bytes in UTF-8.
+    println(s.len())
+    println(slice_len::<u8>(&b))
+    println(b[0])
+    println(b[1])
+    println(b[2])
+
+    let e = ""
+    println(e.len())
+    if e.is_empty() && !s.is_empty() { println("empty ok") }
+    let eb = e.as_bytes()
+    println(slice_len::<u8>(&eb))
+    return 0
+}

@@ -19,7 +19,8 @@
 //!   buffer.
 
 import alloc { alloc, realloc, dealloc }
-import core { slice_from_raw }
+import core { slice_from_raw, slice_ptr }
+import core/mem
 import core/option { Option }
 import core/iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator }
 import core/cmp { Ord, Ordering }
@@ -307,6 +308,39 @@ extend Vec<T> where T: Ord {
     pub fn sort(*self) {
         let s: [T] = self.as_slice()
         sort::sort::<T>(&s)
+    }
+}
+
+extend Vec<T> where T: Copy {
+    /// Append copies of every element of `src` with one bulk copy.
+    pub fn extend_from_slice(*self, src: *[T]) {
+        let n: u64 = slice_len::<T>(src)
+        if n == 0u64 { return }
+        self.reserve(self.len + n)
+        mem::copy::<T>(&self.data[self.len], slice_ptr::<T>(src), n)
+        self.len += n
+    }
+
+    /// Grow to `len` elements, filling new slots with `value`; shrink if `len`
+    /// is smaller.
+    pub fn resize(*self, len: u64, value: T) {
+        if len <= self.len {
+            self.len = len
+            return
+        }
+        self.reserve(len)
+        mem::set::<T>(&self.data[self.len], value, len - self.len)
+        self.len = len
+    }
+
+    /// Remove elements `[0, n)`, moving the rest to the front.
+    pub fn drain_front(*self, n: u64) {
+        if n >= self.len {
+            self.len = 0u64
+            return
+        }
+        mem::copy_overlapping::<T>(self.data, &self.data[n], self.len - n)
+        self.len -= n
     }
 }
 

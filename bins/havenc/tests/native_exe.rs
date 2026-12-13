@@ -147,6 +147,9 @@ import std/simd { simd_splat }
 struct Stereo { l: f32, r: f32 }
 struct Mat2 { a: f64, b: f64, c: f64, d: f64 }
 struct TagDbl { tag: i32, val: f64 }
+// `Copy`: `orig` is checked after the by-value call, which must not
+// change the caller's copy.
+@derive(Copy)
 struct Big { a: i64, b: i64, c: i64 }
 struct Midi3 { s: u8, d1: u8, d2: u8 }
 struct Bytes5 { b0: u8, b1: u8, b2: u8, b3: u8, b4: u8 }

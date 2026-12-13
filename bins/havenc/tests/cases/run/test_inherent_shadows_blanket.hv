@@ -1,0 +1,25 @@
+// An inherent method wins over a same-named method from a blanket
+// `extend I where I: Iterator` (core's `skip`/`take`), even when the type is
+// not an Iterator at all - by value, and through a pointer receiver.
+//@ exit: 21
+
+struct Reader {
+    pos: u64,
+
+    fn skip(*self, n: u64) { self.pos += n }
+    fn take(*self, n: u64) -> u64 = self.pos + n
+}
+
+fn advance(r: *Reader, n: u64) -> u64 {
+    r.skip(n)
+    return r.take(0)
+}
+
+// pos 1 -> 5 (skip 4), t = 7, advance -> pos 7 and u = 7: 7 + 7 + 7
+fn main() -> i32 {
+    let r = Reader { pos: 1 }
+    r.skip(4)
+    let t = r.take(2)
+    let u = advance(&r, 2)
+    return numerical_cast::<i32>(r.pos + t + u)
+}

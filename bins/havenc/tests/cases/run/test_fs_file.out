@@ -1,0 +1,13 @@
+len before close: 21
+wrote 21 bytes
+len: 21
+size=0011; (10 bytes)
+hello (5 bytes)
+ world (6 bytes)
+ (0 bytes)
+world (5 bytes)
+0011 (4 bytes)
+size=0011; (10 bytes)
+ world (6 bytes)
+size=0011;HELLO world! (22 bytes)
+missing -> err

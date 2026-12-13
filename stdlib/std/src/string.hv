@@ -220,7 +220,7 @@ pub struct String {
     /// Pointer to the raw bytes (`len()` bytes valid, null when unallocated).
     /// Invalidated on mutation or drop.
     @noalias
-    pub fn as_bytes(*self) -> *u8 without Alloc = self.buf.as_ptr()
+    pub fn as_ptr(*self) -> *u8 without Alloc = self.buf.as_ptr()
 
     /// Borrow as a NUL-terminated `str`. Invalidated on mutation or drop.
     @noalias

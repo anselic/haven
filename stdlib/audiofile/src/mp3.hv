@@ -1,0 +1,294 @@
+//! audiofile/mp3: MPEG-1, MPEG-2 and MPEG-2.5 Audio Layer III.
+//!
+//! Decodes constant and variable bit rate streams, mono, stereo, joint
+//! (mid/side and intensity) and dual-channel. ID3v2 tags at the start and an
+//! ID3v1 tag at the end are skipped, as is junk between frames.
+//!
+//! When the first frame is a Xing/Info header with a LAME tag (as LAME and
+//! FFmpeg write), the encoder delay and padding are trimmed, so the result has
+//! exactly the length of the audio that was encoded. Without one, the output
+//! starts with the decoder's 529-sample delay, as with any MP3 decoder.
+//!
+//! Layer I and II files are recognized but not supported.
+
+import audio { Audio, Error }
+import bytes { be32, le32 }
+import mp3/bits { BitReader }
+import mp3/frame { Header, SideInfo, parse_header, parse_side_info }
+import mp3/layer3 { Layer3 }
+import std/fs
+
+const XING: u32 = 0x676e6958 // "Xing"
+const INFO: u32 = 0x6f666e49 // "Info"
+const VBRI: u32 = 0x49524256 // "VBRI"
+const LAME: u32 = 0x454d414c // "LAME"
+const LAVF: u32 = 0x6676614c // "Lavf"
+const LAVC: u32 = 0x6376614c // "Lavc"
+
+/// Samples of delay the standard synthesis filterbank adds; the LAME tag's
+/// encoder delay does not include it.
+const DECODER_DELAY: u64 = 529
+
+/// The length of an ID3v2 tag at `data[at..]`, or 0 if there is none.
+fn id3v2_len(data: *[u8], at: u64) -> u64 {
+    let n = slice_len::<u8>(data)
+    if at + 10 > n { return 0 }
+    if (*data)[at] != b'I' || (*data)[at + 1] != b'D' || (*data)[at + 2] != b'3' { return 0 }
+
+    // The size is a "syncsafe" integer: four 7-bit groups.
+    let size = (numerical_cast::<u64>((*data)[at + 6] & 0x7f) << 21)
+        | (numerical_cast::<u64>((*data)[at + 7] & 0x7f) << 14)
+        | (numerical_cast::<u64>((*data)[at + 8] & 0x7f) << 7)
+        | numerical_cast::<u64>((*data)[at + 9] & 0x7f)
+
+    let footer: u64 = 0
+    if ((*data)[at + 5] & 0x10) != 0 { footer = 10 }
+    return 10 + size + footer
+}
+
+/// A Layer III frame header at `at` that is followed by another frame of the
+/// same stream (or by the end of the data), which rules out most false syncs.
+fn frame_at(data: *[u8], at: u64, end: u64) -> Option<Header> {
+    let h = parse_header(data, at) else return None
+    if h.layer != 3 || h.frame_len < h.main_data_start() { return None }
+
+    let next = at + h.frame_len
+    if next > end { return None }
+
+    if next + 4 <= end {
+        let h2 = parse_header(data, next) else return None
+        if !h.same_stream(&h2) { return None }
+    }
+    return Some(h)
+}
+
+/// The first position at or after `from` where a frame starts.
+fn sync(data: *[u8], from: u64, end: u64) -> Option<u64> {
+    let at = from
+    while at + 4 <= end {
+        if (*data)[at] == 0xff {
+            if frame_at(data, at, end).is_some() { return Some(at) }
+        }
+        at += 1
+    }
+    return None
+}
+
+/// Where the audio frames of an MP3 file are: after any ID3v2 tags and
+/// before an ID3v1 tag.
+fn bounds(data: *[u8]) -> (u64, u64) {
+    let n = slice_len::<u8>(data)
+
+    // There may be more than one ID3v2 tag in a row.
+    let start: u64 = 0
+    while true {
+        let len = id3v2_len(data, start)
+        if len == 0 { break }
+        start += len
+    }
+
+    let end = n
+    if n >= 128 && (*data)[n - 128] == b'T' && (*data)[n - 127] == b'A' && (*data)[n - 126] == b'G' {
+        end = n - 128
+    }
+
+    if start > end { start = end }
+    return (start, end)
+}
+
+/// Whether `bytes` looks like an MP3 file.
+pub fn sniff(bytes: *[u8]) -> bool {
+    if id3v2_len(bytes, 0) != 0 { return true }
+    let n = slice_len::<u8>(bytes)
+    return frame_at(bytes, 0, n).is_some()
+}
+
+/// What a Xing/Info (or VBRI) header in the first frame says.
+struct StreamInfo {
+    /// Whether the first frame is a header frame rather than audio.
+    is_header: bool,
+    /// Audio frames in the stream, when the header gives the count.
+    frames: Option<u64>,
+    /// Encoder delay and padding from a LAME tag, in samples.
+    gapless: bool,
+    delay: u64,
+    padding: u64,
+}
+
+fn stream_info(data: *[u8], at: u64, h: *Header) -> StreamInfo {
+    let info = StreamInfo { is_header: false, frames: None, gapless: false, delay: 0, padding: 0 }
+    let n = at + h.frame_len
+
+    // Xing (VBR) or Info (CBR) sits where the frame's audio data would start.
+    let x = at + h.main_data_start()
+    if x + 8 <= n && (le32(data, x) == XING || le32(data, x) == INFO) {
+        info.is_header = true
+
+        // A flag word says which optional fields follow.
+        let flags = be32(data, x + 4)
+        let p = x + 8
+        if (flags & 1) != 0 {
+            if p + 4 > n { return info }
+            info.frames = Some(numerical_cast::<u64>(be32(data, p)))
+            p += 4
+        }
+        if (flags & 2) != 0 { p += 4 }   // byte count
+        if (flags & 4) != 0 { p += 100 } // seek table
+        if (flags & 8) != 0 { p += 4 }   // quality
+
+        // The encoder's own tag follows the Xing fields.
+        if p + 24 <= n {
+            let tag = le32(data, p)
+            if tag == LAME || tag == LAVF || tag == LAVC {
+                // 12 bits of delay and 12 of padding, 21 bytes into the tag.
+                let v = (numerical_cast::<u64>((*data)[p + 21]) << 16)
+                    | (numerical_cast::<u64>((*data)[p + 22]) << 8)
+                    | numerical_cast::<u64>((*data)[p + 23])
+                info.gapless = true
+                info.delay = v >> 12
+                info.padding = v & 0xfff
+            }
+        }
+        return info
+    }
+
+    // The Fraunhofer VBRI header sits at a fixed offset after the side info
+    // of an MPEG-1 stereo frame.
+    if at + 40 <= n && le32(data, at + 36) == VBRI {
+        info.is_header = true
+    }
+    return info
+}
+
+fn push_silence(out: *Vec<f32>, n: u64) {
+    let i: u64 = 0
+    while i < n {
+        out.push(0.0)
+        i += 1
+    }
+}
+
+/// Decode a whole MP3 file.
+pub fn decode(bytes: *[u8]) -> Result<Audio, Error> {
+    let b = bounds(bytes)
+    let start = b.0
+    let end = b.1
+
+    let pos = sync(bytes, start, end) else {
+        // Name layers I and II rather than calling them unrecognized.
+        let h = parse_header(bytes, start)
+        if h.is_some() { return Err(Unsupported("MPEG audio layers I and II are not supported")) }
+        return Err(Unrecognized)
+    }
+    let first = frame_at(bytes, pos, end).unwrap()
+    let channels = first.channels()
+
+    let info = stream_info(bytes, pos, &first)
+    if info.is_header { pos += first.frame_len }
+
+    // Size the output once: from the header's frame count, or else from the
+    // first frame's size (exact for CBR, a fair guess for VBR).
+    let estimate = (end - pos) / first.frame_len + 1
+    match info.frames {
+        Some(frames) -> estimate = frames + 1
+        _ -> {}
+    }
+    let out = Vec::<f32>::with_capacity(estimate * first.samples() * channels)
+
+    // Gapless: the encoder and decoder delay is dropped as soon as it has
+    // been decoded, rather than by copying the whole output at the end.
+    let skip: u64 = 0
+    if info.gapless { skip = (info.delay + DECODER_DELAY) * channels }
+    let skipped = !info.gapless
+
+    let dec = Layer3::new()
+    let reservoir = Vec::<u8>::with_capacity(4096)
+    let decoded_frames: u64 = 0
+
+    while pos + 4 <= end {
+        let h = frame_at(bytes, pos, end) else {
+            // Lost sync: look for the next frame.
+            pos = sync(bytes, pos + 1, end) else break
+            continue
+        }
+
+        // A frame from a different stream (sample rate or channel change) is skipped.
+        if !first.same_stream(&h) || h.channels() != channels {
+            pos += h.frame_len
+            continue
+        }
+
+        // Append this frame's main data to the bit reservoir; a granule's data
+        // may start in an earlier frame.
+        let available = reservoir.len()
+        let main = pos + h.main_data_start()
+        if main < pos + h.frame_len {
+            reservoir.extend_from_slice(&slice_slice::<u8>(bytes, main, pos + h.frame_len))
+        }
+
+        match parse_side_info(bytes, pos, &h) {
+            Some(si) -> {
+                if si.main_data_begin > available {
+                    // The bit reservoir reaches into data we never saw
+                    // (a stream cut mid-way): this frame cannot be decoded.
+                    push_silence(&out, h.samples() * channels)
+                } else {
+                    let br = BitReader::at(reservoir.as_slice(), available - si.main_data_begin)
+                    let g: u64 = 0
+                    while g < h.granules() {
+                        dec.decode_granule(&br, &h, &si, g, &out)
+                        g += 1
+                    }
+                }
+            }
+            None -> push_silence(&out, h.samples() * channels)
+        }
+        decoded_frames += 1
+
+        if !skipped && out.len() >= skip {
+            out.drain_front(skip)
+            skipped = true
+        }
+
+        // Only the last 511 bytes can ever be referenced again (9-bit `main_data_begin`).
+        // Wait until 16 KiB and keep 1 KiB so the `memmove` in `drain_front`
+        // is amortized over many frames.
+        if reservoir.len() > 16384 {
+            reservoir.drain_front(reservoir.len() - 1024)
+        }
+
+        pos += h.frame_len
+    }
+
+    if info.gapless {
+        if !skipped {
+            // Shorter than the delay itself.
+            out.truncate(0)
+        }
+
+        // Trust the padding only when the header's frame count is right:
+        // some muxers write the header before they know the count.
+        match info.frames {
+            Some(frames) -> if frames == decoded_frames {
+                let encoded = frames * first.samples()
+                if encoded > info.delay + info.padding {
+                    out.truncate((encoded - info.delay - info.padding) * channels)
+                }
+            }
+            _ -> {}
+        }
+    }
+
+    return Ok(Audio {
+        sample_rate: first.sample_rate,
+        channels: numerical_cast::<u16>(channels),
+        samples: out,
+    })
+}
+
+/// Read and decode the MP3 file at `path`.
+pub fn read(path: str) -> Result<Audio, Error> {
+    let bytes = fs::read_bytes(path) else(e) return Err(Io(e))
+    let view = bytes.as_slice()
+    return decode(&view)
+}

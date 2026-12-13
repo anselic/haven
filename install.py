@@ -11,8 +11,9 @@ import time
 from pathlib import Path
 
 # Library packages under `stdlib/`, in build order: each one is built with the
-# toolchain finding the ones before it beside `havenc` (`dsp` imports `std`).
-LIBS = ("core", "std", "dsp")
+# toolchain finding the ones before it beside `havenc` (`dsp` and `audiofile`
+# import `std`).
+LIBS = ("core", "std", "dsp", "audiofile")
 LIB_ARTIFACTS = tuple(f"{pkg}.hvmeta" for pkg in LIBS)
 
 DEFAULT_DEST = Path.home() / ".vestry"

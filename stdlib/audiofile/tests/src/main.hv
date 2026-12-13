@@ -1,0 +1,408 @@
+//! Tests for `audiofile`. Run with `vestry run` in this directory; exits 0
+//! when every check passes.
+
+import audiofile { Audio, Error }
+import audiofile/wav
+import audiofile/wav { SampleFormat }
+import audiofile/mp3
+import std/fs
+import std/math { sin, sqrt }
+
+struct Tally { failed: i32, passed: i32 }
+
+extend Tally {
+    fn check(*self, ok: bool, what: str) {
+        if ok {
+            self.passed += 1
+        } else {
+            self.failed += 1
+            println(f"FAIL: {what}")
+        }
+    }
+}
+
+fn bytes_of(v: *Vec<u8>) -> [u8] = v.as_slice()
+
+fn push4(v: *Vec<u8>, a: u8, b: u8, c: u8, d: u8) {
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+}
+
+fn push_u32(v: *Vec<u8>, x: u32) {
+    push4(v, numerical_cast::<u8>(x & 0xff), numerical_cast::<u8>((x >> 8) & 0xff),
+        numerical_cast::<u8>((x >> 16) & 0xff), numerical_cast::<u8>(x >> 24))
+}
+
+fn push_u16(v: *Vec<u8>, x: u16) {
+    v.push(numerical_cast::<u8>(x & 0xff))
+    v.push(numerical_cast::<u8>(x >> 8))
+}
+
+/// A WAV header for `channels`/`rate` with a plain 16-byte fmt chunk.
+fn header(v: *Vec<u8>, tag: u16, channels: u16, rate: u32, bits: u16) {
+    push4(v, b'R', b'I', b'F', b'F')
+    push_u32(v, 0) // RIFF size: decoders must not depend on it
+    push4(v, b'W', b'A', b'V', b'E')
+    push4(v, b'f', b'm', b't', b' ')
+    push_u32(v, 16)
+    push_u16(v, tag)
+    push_u16(v, channels)
+    push_u32(v, rate)
+
+    let align = channels * (bits / 8)
+    push_u32(v, rate * numerical_cast::<u32>(align))
+    push_u16(v, align)
+    push_u16(v, bits)
+}
+
+fn data_header(v: *Vec<u8>, len: u32) {
+    push4(v, b'd', b'a', b't', b'a')
+    push_u32(v, len)
+}
+
+fn sample(a: *Audio, i: u64) -> f32 = a.samples.get(i).unwrap()
+
+fn test_pcm16(t: *Tally) {
+    let v = Vec::<u8>::new()
+    header(&v, 1, 2, 44100, 16)
+    data_header(&v, 4)
+    push_u16(&v, 0x8000) // -1.0
+    push_u16(&v, 0x4000) // 0.5
+    let s = bytes_of(&v)
+
+    let ok = false
+    match wav::decode(&s) {
+        Ok(a) -> {
+            ok = a.sample_rate == 44100 && a.channels == 2 && a.samples.len() == 2
+                && sample(&a, 0) == -1.0 && sample(&a, 1) == 0.5
+        }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok, "pcm16 stereo frame")
+}
+
+fn test_pcm24_negative(t: *Tally) {
+    let v = Vec::<u8>::new()
+    header(&v, 1, 1, 48000, 24)
+    data_header(&v, 6)
+    // -0.5 = 0xc00000, and the most negative value 0x800000 = -1.0
+    v.push(0x00)
+    v.push(0x00)
+    v.push(0xc0)
+    v.push(0x00)
+    v.push(0x00)
+    v.push(0x80)
+    let s = bytes_of(&v)
+
+    let ok = false
+    match wav::decode(&s) {
+        Ok(a) -> { ok = a.samples.len() == 2 && sample(&a, 0) == -0.5 && sample(&a, 1) == -1.0 }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok, "pcm24 sign extension")
+}
+
+fn test_extensible_float(t: *Tally) {
+    let v = Vec::<u8>::new()
+    push4(&v, b'R', b'I', b'F', b'F')
+    push_u32(&v, 0)
+    push4(&v, b'W', b'A', b'V', b'E')
+    push4(&v, b'f', b'm', b't', b' ')
+    push_u32(&v, 40)
+    push_u16(&v, 0xfffe)
+    push_u16(&v, 1)
+    push_u32(&v, 96000)
+    push_u32(&v, 96000 * 4)
+    push_u16(&v, 4)
+    push_u16(&v, 32)
+
+    push_u16(&v, 22)    // cbSize
+    push_u16(&v, 32)    // valid bits
+    push_u32(&v, 4)     // channel mask
+    push_u16(&v, 3)     // sub-format: IEEE float ...
+    let i = 0
+    while i < 14 { // ... rest of the GUID
+        v.push(0)
+        i += 1
+    }
+
+    data_header(&v, 4)
+    push_u32(&v, (0.25).to_bits())
+    let s = bytes_of(&v)
+
+    let ok = false
+    match wav::decode(&s) {
+        Ok(a) -> { ok = a.sample_rate == 96000 && a.samples.len() == 1 && sample(&a, 0) == 0.25 }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok, "extensible float32")
+}
+
+fn test_odd_chunk_and_truncated_data(t: *Tally) {
+    let v = Vec::<u8>::new()
+    header(&v, 1, 1, 8000, 8)
+    // An odd-sized chunk is followed by one pad byte.
+    push4(&v, b'L', b'I', b'S', b'T')
+    push_u32(&v, 3)
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    v.push(0) // pad
+
+    // The data chunk claims more bytes than the file has.
+    data_header(&v, 1000)
+    v.push(0)   // -1.0
+    v.push(128) // 0.0
+    v.push(192) // 0.5
+    let s = bytes_of(&v)
+
+    let ok = false
+    match wav::decode(&s) {
+        Ok(a) -> {
+            ok = a.samples.len() == 3 && sample(&a, 0) == -1.0 && sample(&a, 1) == 0.0
+                && sample(&a, 2) == 0.5
+        }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok, "odd chunk padding + truncated data chunk")
+}
+
+fn test_rejects(t: *Tally) {
+    let v = Vec::<u8>::new()
+    push4(&v, b'R', b'I', b'F', b'F')
+    let s = bytes_of(&v)
+
+    let ok = false
+    match audiofile::decode(&s) {
+        Ok(_) -> {}
+        Err(e) -> match e {
+            Unrecognized -> { ok = true }
+            _ -> {}
+        }
+    }
+    t.check(ok, "short RIFF is unrecognized")
+
+    let w = Vec::<u8>::new()
+    header(&w, 2, 1, 8000, 4) // ADPCM
+    data_header(&w, 0)
+    let s2 = bytes_of(&w)
+
+    let ok2 = false
+    match wav::decode(&s2) {
+        Ok(_) -> {}
+        Err(e) -> match e {
+            Unsupported(_) -> { ok2 = true }
+            _ -> {}
+        }
+    }
+    t.check(ok2, "ADPCM is unsupported")
+}
+
+/// Decode an MP3 fixture of 0.5 s of `0.5 * sin(2 pi f t)` per channel and
+/// check its shape, its exact length (gapless trimming) and that it is the
+/// sine in phase (a lossy codec still lands within a few percent).
+fn test_mp3_sine(t: *Tally, path: str, rate: u32, channels: u16, frames: u64, f0: f64, f1: f64) {
+    let ok = false
+    match audiofile::read(path) {
+        Ok(a) -> {
+            ok = a.sample_rate == rate && a.channels == channels && a.frames() == frames
+
+            let ch = numerical_cast::<u64>(channels)
+            let c: u64 = 0
+            while c < ch && ok {
+                let freq = f0
+                if c == 1 { freq = f1 }
+
+                let err: f64 = 0.0
+                let i: u64 = 0
+                while i < frames {
+                    let tt = numerical_cast::<f64>(i) / numerical_cast::<f64>(rate)
+                    let ideal = 0.5 * sin(2.0 * 3.14159265358979323846 * freq * tt)
+                    let d = numerical_cast::<f64>(sample(&a, i * ch + c)) - ideal
+                    err += d * d
+                    i += 1
+                }
+
+                let rms = sqrt(err / numerical_cast::<f64>(frames))
+                if rms > 0.03 {
+                    println(f"  channel {c}: rms error {rms}")
+                    ok = false
+                }
+                c += 1
+            }
+        }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok, path)
+}
+
+fn test_mp3_damaged(t: *Tally) {
+    let bytes = fs::read_bytes("data/sine_44k_stereo.mp3") else {
+        t.check(false, "data/sine_44k_stereo.mp3")
+        return
+    }
+    let all = bytes.as_slice()
+    let n = slice_len::<u8>(&all)
+
+    // Cut in the middle of a frame: decodes what is there.
+    let half = slice_slice::<u8>(&all, 0, n / 2)
+    let ok = false
+    match mp3::decode(&half) {
+        Ok(a) -> { ok = a.channels == 2 && a.frames() > 5000 && a.frames() < 22050 }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok, "mp3 truncated mid-frame")
+
+    // Junk (including false frame syncs) before the first frame.
+    let junk = Vec::<u8>::new()
+    let i: u64 = 0
+    while i < 3000 {
+        let b: u8 = numerical_cast::<u8>((i * 37 + 11) % 256)
+        if i % 50 == 0 { junk.push(0xff) } else { junk.push(b) }
+        i += 1
+    }
+    i = 0
+    while i < n {
+        junk.push(all[i])
+        i += 1
+    }
+
+    let js = junk.as_slice()
+    let ok2 = false
+    match mp3::decode(&js) {
+        Ok(a) -> { ok2 = a.channels == 2 && a.frames() == 22050 }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok2, "mp3 junk before the first frame")
+
+    // Garbage is not an MP3.
+    let g = Vec::<u8>::new()
+    i = 0
+    while i < 500 {
+        g.push(numerical_cast::<u8>((i * 91 + 7) % 251))
+        i += 1
+    }
+
+    let gs = g.as_slice()
+    let ok3 = false
+    match audiofile::decode(&gs) {
+        Ok(_) -> {}
+        Err(e) -> match e {
+            Unrecognized -> { ok3 = true }
+            _ -> println(e.message())
+        }
+    }
+    t.check(ok3, "garbage is unrecognized")
+}
+
+/// A long stream (the fixture's frames, repeated): decoding must not use
+/// more memory per frame than it gives back.
+fn test_mp3_long(t: *Tally) {
+    let bytes = fs::read_bytes("data/sine_22k_mono.mp3") else {
+        t.check(false, "data/sine_22k_mono.mp3")
+        return
+    }
+    let all = bytes.as_slice()
+    let n = slice_len::<u8>(&all)
+
+    let long = Vec::<u8>::new()
+    let rep = 0
+    while rep < 400 {
+        // Skip the ID3 tag (10 bytes here) so only frames repeat.
+        let i: u64 = 10
+        while i < n {
+            long.push(all[i])
+            i += 1
+        }
+        rep += 1
+    }
+
+    let ls = long.as_slice()
+    let ok = false
+    match mp3::decode(&ls) {
+        Ok(a) -> { ok = a.frames() > 400 * 11025 }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok, "mp3 long stream (8800 frames)")
+}
+
+/// Encode a ramp in `format`, decode it, and require every sample within
+/// `tolerance` of the original.
+fn round_trip(t: *Tally, format: SampleFormat, tolerance: f32, what: str) {
+    let samples = Vec::<f32>::new()
+    let i = 0
+    while i < 1001 {
+        // -1.0 ..= 1.0 in steps of 0.002, plus the out-of-range ends
+        samples.push(numerical_cast::<f32>(i - 500) / 500.0)
+        i += 1
+    }
+    samples.push(1.5)
+    samples.push(-1.5)
+    let a = Audio { sample_rate: 22050, channels: 3, samples }
+
+    let ok = false
+    match wav::encode(&a, format) {
+        Ok(bytes) -> {
+            let s = bytes.as_slice()
+            match wav::decode(&s) {
+                Ok(b) -> {
+                    ok = b.sample_rate == 22050 && b.channels == 3 && b.samples.len() == 1002
+
+                    // In range: within one step.
+                    let j: u64 = 0
+                    while j < 1001 && ok {
+                        let d = sample(&b, j) - sample(&a, j)
+                        if d > tolerance || d < -tolerance { ok = false }
+                        j += 1
+                    }
+
+                    // Out of range: kept by floats, clipped by integers.
+                    if format.is_float() {
+                        ok = ok && sample(&b, 1001) == 1.5
+                    } else {
+                        ok = ok && sample(&b, 1001) <= 1.0 && sample(&b, 1001) > 0.99
+                    }
+
+                    match wav::decode_spec(&s) {
+                        Ok(spec) -> { ok = ok && spec.format == format }
+                        Err(_) -> { ok = false }
+                    }
+                }
+                Err(e) -> println(e.message())
+            }
+        }
+        Err(e) -> println(e.message())
+    }
+    t.check(ok, what)
+}
+
+fn main() -> i32 {
+    let t = Tally { failed: 0, passed: 0 }
+
+    test_pcm16(&t)
+    test_pcm24_negative(&t)
+    test_extensible_float(&t)
+    test_odd_chunk_and_truncated_data(&t)
+    test_rejects(&t)
+
+    round_trip(&t, Pcm8, 1.0 / 127.0, "round trip pcm8")
+    round_trip(&t, Pcm16, 1.0 / 32767.0, "round trip pcm16")
+    round_trip(&t, Pcm24, 1.0 / 8388607.0, "round trip pcm24")
+    round_trip(&t, Pcm32, 0.000001, "round trip pcm32")
+    round_trip(&t, Float32, 0.0, "round trip float32")
+    round_trip(&t, Float64, 0.0, "round trip float64")
+
+    test_mp3_sine(&t, "data/sine_44k_stereo.mp3", 44100, 2, 22050, 440.0, 660.0)
+    test_mp3_sine(&t, "data/sine_22k_mono.mp3", 22050, 1, 11025, 440.0, 440.0)
+    test_mp3_sine(&t, "data/sine_11k_mono.mp3", 11025, 1, 5513, 440.0, 440.0)
+    test_mp3_damaged(&t)
+    test_mp3_long(&t)
+
+    let passed = t.passed
+    let failed = t.failed
+    println(f"{passed} passed, {failed} failed")
+    if failed != 0 { return 1 }
+    return 0
+}

@@ -15,6 +15,7 @@
 //!   UTF-8 validation (using 64-bit file offsets on Windows and POSIX).
 //! - `mkdir_all` splits on `/`; `join` handles both `/` and `\`.
 
+import core { slice_len, slice_ptr }
 import core/result { Result }
 import string { String }
 import vec { Vec }
@@ -30,6 +31,16 @@ extern rt_fs_exists(path: str) -> i32 with IO
 extern rt_fs_is_dir(path: str) -> i32 with IO
 // strerror may allocate storage for unknown error numbers (including on glibc).
 extern rt_fs_strerror(code: i32) -> str with Alloc
+
+// Open file handles. Opening mallocs the handle and its FILE; stdio may also
+// allocate its buffer on the first read or write.
+extern rt_fs_open(path: str, mode: i32, out_err: *i32) -> *u8 with Alloc, IO
+extern rt_fs_close(handle: *u8) -> i32 with Alloc, IO
+extern rt_fs_read_into(handle: *u8, buf: *u8, len: u64, out_read: *u64) -> i32 with Alloc, IO
+extern rt_fs_write_from(handle: *u8, buf: *u8, len: u64) -> i32 with Alloc, IO
+extern rt_fs_seek(handle: *u8, off: i64, whence: i32, out_pos: *u64) -> i32 with Alloc, IO
+extern rt_fs_flush(handle: *u8) -> i32 with Alloc, IO
+extern rt_fs_size(handle: *u8, out_len: *u64) -> i32 with Alloc, IO
 
 /// Filesystem error wrapping a C `errno`.
 @derive(Copy, Clone, Eq)
@@ -69,8 +80,19 @@ pub fn read_bytes(path: str) -> Result<Vec<u8>, FsError> {
 /// or `Err(FsError)` if opening, writing, or closing fails.
 pub fn write(path: str, contents: *String) -> Result<u64, FsError> {
     let written: u64 = 0u64
-    let data: *u8 = contents.as_bytes()
+    let data: *u8 = contents.as_ptr()
     let e: i32 = rt_fs_write(path, data, contents.len(), &written)
+    if e != 0i32 {
+        return Result::Err(FsError { code: e })
+    }
+    return Result::Ok(written)
+}
+
+/// Write the bytes of `contents` to `path`, creating or truncating it. Returns
+/// bytes written, or `Err(FsError)` if opening, writing, or closing fails.
+pub fn write_bytes(path: str, contents: *[u8]) -> Result<u64, FsError> {
+    let written: u64 = 0u64
+    let e: i32 = rt_fs_write(path, slice_ptr::<u8>(contents), slice_len::<u8>(contents), &written)
     if e != 0i32 {
         return Result::Err(FsError { code: e })
     }
@@ -171,12 +193,147 @@ pub fn join(base: str, leaf: str) -> String {
     if head.is_empty() { return tail }
     if tail.is_empty() { return head }
 
-    let head_bytes: *u8 = head.as_bytes()
-    let tail_bytes: *u8 = tail.as_bytes()
+    let head_bytes: *u8 = head.as_ptr()
+    let tail_bytes: *u8 = tail.as_ptr()
     let joined: bool = is_sep(head_bytes[head.len() - 1u64]) || is_sep(tail_bytes[0u64])
     if !joined {
         head.push_byte(47u8)
     }
     head.push_string(&tail)
     return head
+}
+
+// --- Open files ----------------------------------------------------------------
+
+/// Where [`File::seek`] moves to.
+@derive(Copy, Clone, Eq)
+pub enum SeekFrom {
+    /// This many bytes from the start.
+    Start(u64),
+    /// This many bytes from the end (usually zero or negative).
+    End(i64),
+    /// This many bytes from the current position.
+    Current(i64),
+}
+
+/// An open file, for reading and writing in pieces rather than all at once.
+///
+/// ```hv
+/// let f = File::create("out.bin") else(e) return Err(e)
+/// f.write(&header) else(e) return Err(e)
+/// f.write(&body) else(e) return Err(e)
+///
+/// // Go back and fill in a size now that it is known.
+/// f.seek(Start(4)) else(e) return Err(e)
+/// f.write(&size) else(e) return Err(e)
+/// f.close() else(e) return Err(e)
+/// ```
+///
+/// I/O is buffered. Dropping a `File` closes it but ignores any error; call
+/// [`File::close`] when writing, since a buffered write's failure (a full
+/// disk, say) may only show up then. A file may be read and written in any
+/// order: the switch between the two is handled for you.
+pub struct File {
+    handle: *u8,
+}
+
+extend File {
+    fn open_mode(path: str, mode: i32) -> Result<File, FsError> {
+        let err: i32 = 0
+        let handle = rt_fs_open(path, mode, &err)
+        if handle == null::<*u8>() { return Err(FsError { code: err }) }
+        return Ok(File { handle })
+    }
+
+    /// Open an existing file for reading.
+    pub fn open(path: str) -> Result<File, FsError> = File::open_mode(path, 0)
+
+    /// Create a file for writing (and reading), truncating it if it exists.
+    pub fn create(path: str) -> Result<File, FsError> = File::open_mode(path, 1)
+
+    /// Open an existing file for reading and writing, keeping its contents.
+    pub fn open_rw(path: str) -> Result<File, FsError> = File::open_mode(path, 2)
+
+    /// Open a file for appending, creating it if it is missing. Every write
+    /// goes to the end, wherever the file has been seeked to.
+    pub fn append(path: str) -> Result<File, FsError> = File::open_mode(path, 3)
+
+    /// Read into `buf`, returning how many bytes were read. That is the whole
+    /// of `buf` unless the end of the file came first; 0 means the end was
+    /// already reached.
+    pub fn read(*self, buf: *[u8]) -> Result<u64, FsError> {
+        let n: u64 = 0
+        let e = rt_fs_read_into(self.handle, slice_ptr::<u8>(buf), slice_len::<u8>(buf), &n)
+        if e != 0 { return Err(FsError { code: e }) }
+        return Ok(n)
+    }
+
+    /// Write all of `data`.
+    pub fn write(*self, data: *[u8]) -> Result<(), FsError> {
+        let e = rt_fs_write_from(self.handle, slice_ptr::<u8>(data), slice_len::<u8>(data))
+        if e != 0 { return Err(FsError { code: e }) }
+        return Ok(())
+    }
+
+    /// Move the read/write position, returning the new one (from the start).
+    /// Seeking past the end is allowed; writing there leaves a gap of zeros.
+    pub fn seek(*self, to: SeekFrom) -> Result<u64, FsError> {
+        let off: i64 = 0
+        let whence: i32 = 0
+        match to {
+            Start(n) -> off = numerical_cast::<i64>(n)
+            Current(n) -> {
+                off = n
+                whence = 1
+            }
+            End(n) -> {
+                off = n
+                whence = 2
+            }
+        }
+
+        let pos: u64 = 0
+        let e = rt_fs_seek(self.handle, off, whence, &pos)
+        if e != 0 { return Err(FsError { code: e }) }
+        return Ok(pos)
+    }
+
+    /// The current position, in bytes from the start.
+    pub fn position(*self) -> Result<u64, FsError> = self.seek(Current(0))
+
+    /// The file's size in bytes, counting writes not yet flushed.
+    pub fn len(*self) -> Result<u64, FsError> {
+        let n: u64 = 0
+        let e = rt_fs_size(self.handle, &n)
+        if e != 0 { return Err(FsError { code: e }) }
+        return Ok(n)
+    }
+
+    /// Push buffered writes to the operating system.
+    pub fn flush(*self) -> Result<(), FsError> {
+        let e = rt_fs_flush(self.handle)
+        if e != 0 { return Err(FsError { code: e }) }
+        return Ok(())
+    }
+
+    /// Close the file, reporting any error from writing out its buffer.
+    pub fn close(self) -> Result<(), FsError> {
+        let e = rt_fs_close(self.handle)
+
+        // Closed now: the `Delete` that runs when `self` goes out of scope
+        // must not close it again.
+        self.handle = null::<*u8>()
+
+        if e != 0 { return Err(FsError { code: e }) }
+        return Ok(())
+    }
+}
+
+extend File: Delete {
+    fn delete(*self) {
+        if self.handle != null::<*u8>() {
+            rt_fs_close(self.handle)
+            self.handle = null::<*u8>()
+        }
+    }
 }

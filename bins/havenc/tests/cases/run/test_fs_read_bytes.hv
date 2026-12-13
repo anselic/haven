@@ -36,7 +36,7 @@ fn main() -> i32 {
 
     // Existing text reads still preserve their byte length and raw contents.
     let text: String = fs::read(path).unwrap()
-    if text.len() != 6u64 || text.as_bytes()[1] != 255u8 {
+    if text.len() != 6u64 || text.as_ptr()[1] != 255u8 {
         abort("text read regression")
     }
 

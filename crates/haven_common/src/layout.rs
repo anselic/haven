@@ -199,7 +199,7 @@ where
 
 /// The `{ ptr, u64 }` field list backing a slice fat pointer. The pointer's
 /// pointee is irrelevant to layout, so `*void` stands in. (`str` no longer uses
-/// this - it is a bare `*const u8`.) `RawSlice<T>` in core's `lib.hv`
+/// this - it is a bare `*const u8`.) `RawSlice<T>` in core's `slice.hv`
 /// describes the same layout and must stay in step with it.
 fn fat_pointer_fields<'a>() -> [Type<'a>; 2] {
     [Type::Pointer(Box::new(Type::Opaque)), Type::Uint64]

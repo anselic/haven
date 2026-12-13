@@ -1,0 +1,84 @@
+// std/fs `File`: writing in pieces and patching an earlier spot (the way a WAV
+// writer fills in its sizes), reading back in chunks, switching between
+// reading and writing on one handle, appending, seeking from each origin,
+// end of file, errors, and `Delete` closing the handle (Windows refuses to
+// remove a file that is still open).
+
+import std/fs
+import std/fs { File, SeekFrom }
+import std/string { String }
+import std/vec { Vec }
+fn put(f: *File, text: str) {
+    let bytes = text.as_bytes()
+    f.write(&bytes).unwrap()
+}
+
+fn show(f: *File, n: u64) {
+    let buf = Vec::<u8>::with_capacity(n)
+    buf.resize(n, 0)
+    let view = buf.as_slice()
+    let got = f.read(&view).unwrap()
+
+    buf.truncate(got)
+    let text = String::from_bytes(buf)
+    print(text.as_str())
+    println(f" ({got} bytes)")
+}
+
+fn show_dropped(path: str) {
+    let last = File::open(path).unwrap()
+    show(&last, 100)
+}
+
+fn main() -> i32 {
+    let path = "hv_fs_file_probe.tmp"
+
+    // Write a placeholder, the body, then go back and patch the placeholder.
+    let f = File::create(path).unwrap()
+    put(&f, "size=????;")
+    put(&f, "hello world")
+    let unflushed = f.len().unwrap()
+    println(f"len before close: {unflushed}")
+    let end = f.position().unwrap()
+    f.seek(Start(5)).unwrap()
+    put(&f, "0011")
+    f.close().unwrap()
+    println(f"wrote {end} bytes")
+
+    // Read it back in chunks, and from each seek origin.
+    let r = File::open(path).unwrap()
+    let len = r.len().unwrap()
+    println(f"len: {len}")
+    show(&r, 10)
+    show(&r, 5)
+    show(&r, 100)
+    show(&r, 100)
+    r.seek(End(-5)).unwrap()
+    show(&r, 5)
+    r.seek(Start(0)).unwrap()
+    r.seek(Current(5)).unwrap()
+    show(&r, 4)
+
+    // Read then write then read on one handle, with no seek in between.
+    let rw = File::open_rw(path).unwrap()
+    show(&rw, 10)
+    put(&rw, "HELLO")
+    show(&rw, 100)
+    rw.close().unwrap()
+
+    // Appending always goes to the end.
+    let a = File::append(path).unwrap()
+    put(&a, "!")
+    a.close().unwrap()
+
+    // A handle that is never closed explicitly is closed by `Delete` when it
+    // goes out of scope, so removing the file afterwards succeeds.
+    show_dropped(path)
+    r.close().unwrap()
+    fs::remove(path).unwrap()
+
+    // Errors carry the errno.
+    let missing = File::open(path)
+    if missing.is_err() { println("missing -> err") }
+    return 0
+}

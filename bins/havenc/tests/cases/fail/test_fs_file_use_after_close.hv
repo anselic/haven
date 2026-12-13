@@ -1,0 +1,11 @@
+//@ error: after its value was moved
+// `close` consumes the file, so it cannot be used afterwards.
+
+import std/fs { File }
+
+fn main() -> i32 {
+    let f = File::create("hv_never_written.tmp").unwrap()
+    f.close().unwrap()
+    f.flush().unwrap()
+    return 0
+}

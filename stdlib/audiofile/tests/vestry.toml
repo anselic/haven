@@ -1,0 +1,7 @@
+[project]
+name = "audiofile_tests"
+version = "0.1.0"
+kind = ["bin"]
+
+[dependencies]
+audiofile = { path = ".." }

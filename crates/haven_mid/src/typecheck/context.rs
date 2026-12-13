@@ -373,15 +373,27 @@ impl<'a> Context<'a> {
         // impl is registered against the template it came from (`Scale<f32>`),
         // so both the head lookup and the unification want template form. Before
         // mono, and for anything that is not an instance, this is the identity.
-        let ty = deinstance(&self.instances, ty);
         // A concrete/specialized impl wins. Only when its head has no matching
         // member do we consider the single blanket slot for this method name.
-        let m = TyHead::of(&ty)
-            .and_then(|head| self.members.get(&(head, name)))
-            .or_else(|| self.members.get(&(TyHead::Blanket, name)))?;
+        match self.member_slot(ty, name, false) {
+            Some(found) => found,
+            None => self.member_slot(ty, name, true)?,
+        }
+    }
+
+    /// One slot of [`Self::member_for`]: the receiver's own head, or (with
+    /// `blanket`) the blanket slot. `None` means the slot is empty, so the
+    /// caller may look elsewhere; `Some(None)` means it is occupied but does not
+    /// unify, which ends the search as before.
+    pub fn member_slot<'s>(&'s self, ty: &Type<'a>, name: &'s str, blanket: bool)
+        -> Option<Option<(&'s Member<'a>, Unified<'a>)>>
+    {
+        let ty = deinstance(&self.instances, ty);
+        let head = if blanket { Some(TyHead::Blanket) } else { TyHead::of(&ty) };
+        let m = self.members.get(&(head?, name))?;
         let params = param_names(&m.generics);
         let mut u = Unified::default();
-        unify(&m.self_ty, &ty, &params, &mut u).then_some((m, u))
+        Some(unify(&m.self_ty, &ty, &params, &mut u).then_some((m, u)))
     }
 
     /// Whether `ty` implements `trait_`, by some `extend ...: Trait` block.

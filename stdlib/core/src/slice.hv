@@ -1,0 +1,29 @@
+//! core/slice: the runtime representation of a slice `[T]`, and the
+//! primitives that build and take apart one. Re-exported from `core`.
+
+// The runtime layout of a slice `[T]`: the `{ ptr, u64 }` fat pointer that
+// `layout.rs` in the compiler also describes; the two must stay in step. The
+// slice helpers below reinterpret a `*[T]` as a `*RawSlice<T>` so that they
+// are ordinary haven code the optimizer can inline, rather than calls into C.
+struct RawSlice<T> {
+    data: *T,
+    len: u64,
+}
+
+/// The number of elements in the runtime slice `slice`.
+@noalias
+pub fn slice_len<T>(slice: *[T]) -> u64 without Alloc = (*ptr_cast::<*RawSlice<T>>(slice)).len
+
+/// A pointer to the first element of the runtime slice `slice` (dangling, not
+/// null, only if the slice was built that way; never dereference it when the
+/// slice is empty).
+@noalias
+pub fn slice_ptr<T>(slice: *[T]) -> *T without Alloc = (*ptr_cast::<*RawSlice<T>>(slice)).data
+
+/// View `len` elements starting at `data` as a slice, without copying. The
+/// slice borrows the memory: the caller guarantees it holds `len` initialized
+/// elements and outlives every use of the slice.
+pub fn slice_from_raw<T>(data: *T, len: u64) -> [T] without Alloc {
+    let raw: RawSlice<T> = RawSlice::<T> { data: data, len: len }
+    return *ptr_cast::<*[T]>(&raw)
+}

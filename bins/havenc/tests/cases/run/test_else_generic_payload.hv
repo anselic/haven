@@ -1,0 +1,76 @@
+// `else` / `else(e)` on an `Option` or `Result` whose payload is itself a
+// generic instance (`Vec<u8>`, a user generic struct, a nested `Option`).
+// The unwrapped value must have the payload's instance type, so it can be
+// annotated, passed on, and have its methods called.
+
+struct Pair<T> { a: T, b: T }
+
+fn bytes(n: u64) -> Option<Vec<u8>> {
+    if n == 0 { return None }
+    let v = Vec::<u8>::new()
+    let i: u64 = 0
+    while i < n {
+        v.push(numerical_cast::<u8>(i))
+        i += 1
+    }
+    return Some(v)
+}
+
+fn pair(ok: bool) -> Result<Pair<i32>, str> {
+    if ok { return Ok(Pair::<i32> { a: 3, b: 4 }) }
+    return Err("no pair")
+}
+
+fn nested() -> Option<Option<Vec<i32>>> {
+    let v = Vec::<i32>::new()
+    v.push(42)
+    return Some(Some(v))
+}
+
+fn total(v: *Vec<u8>) -> u64 {
+    let s: u64 = 0
+    let i: u64 = 0
+    while i < v.len() {
+        s += numerical_cast::<u64>(v.get(i).unwrap())
+        i += 1
+    }
+    return s
+}
+
+fn sum_or_zero(n: u64) -> u64 {
+    let v: Vec<u8> = bytes(n) else return 0
+    return total(&v)
+}
+
+fn first<T: Copy>(o: Option<Vec<T>>, fallback: T) -> T {
+    let v = o else return fallback
+    return v.get(0).unwrap_or(fallback)
+}
+
+@export
+fn main() -> i32 {
+    let v = bytes(4) else return 1
+    println(v.len())                 // 4
+    println(total(&v))               // 6
+    println(sum_or_zero(0))          // 0
+    println(sum_or_zero(5))          // 10
+
+    let p = pair(true) else(e) {
+        println(e)
+        return 1
+    }
+    println(p.a + p.b)               // 7
+    let q = pair(false) else(e) {
+        println(e)                   // no pair
+        Pair::<i32> { a: 0, b: 0 }
+    }
+    println(q.a)                     // 0
+
+    let inner = nested() else return 1
+    let w = inner else return 1
+    println(w.get(0).unwrap())       // 42
+
+    println(first::<u8>(bytes(3), 9))    // 0
+    println(first::<u8>(bytes(0), 9))    // 9
+    return 0
+}

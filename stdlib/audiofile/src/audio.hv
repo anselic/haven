@@ -1,0 +1,53 @@
+//! audiofile/audio: the types every format shares.
+
+import std/fs { FsError }
+
+/// Decoded audio: interleaved samples (frame by frame, one sample per channel
+/// in each frame), nominally in `[-1, 1]`.
+pub struct Audio {
+    sample_rate: u32,
+    channels: u16,
+    samples: Vec<f32>,
+}
+
+extend Audio {
+    /// Number of frames (samples per channel).
+    pub fn frames(*self) -> u64 {
+        if self.channels == 0 { return 0 }
+        return self.samples.len() / numerical_cast::<u64>(self.channels)
+    }
+
+    /// Length in seconds.
+    pub fn duration(*self) -> f64 {
+        if self.sample_rate == 0 { return 0.0 }
+        return numerical_cast::<f64>(self.frames()) / numerical_cast::<f64>(self.sample_rate)
+    }
+}
+
+/// Why reading or writing an audio file failed.
+@derive(Copy, Clone)
+pub enum Error {
+    /// The file could not be read or written.
+    Io(FsError),
+    /// The data ended in the middle of a header or chunk.
+    Truncated,
+    /// The data is not in any format this package knows.
+    Unrecognized,
+    /// The format is known, but this variant of it is not supported.
+    Unsupported(str),
+    /// The data claims to be the format but breaks its rules.
+    Malformed(str),
+}
+
+extend Error {
+    /// A human-readable description of the error.
+    pub fn message(*self) -> str {
+        match *self {
+            Io(e) -> return e.message()
+            Truncated -> return "audio data is truncated"
+            Unrecognized -> return "not a recognized audio format"
+            Unsupported(what) -> return what
+            Malformed(what) -> return what
+        }
+    }
+}

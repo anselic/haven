@@ -3,6 +3,7 @@
 
 import self/cmp { order }
 import self/parse { FromStr, ParseError }
+import self/slice { slice_from_raw }
 
 extern rt_str_as_bytes(s: str) -> *u8 with []
 
@@ -38,4 +39,26 @@ extend str {
     /// Parse this text as a `T`, e.g. `"42".parse::<i32>()`. The same as
     /// `T::from_str(text)`; see `core/parse` for the accepted syntax.
     pub fn parse<T: FromStr>(*self) -> Result<T, ParseError> = T::from_str(*self)
+
+    /// The length in bytes, not counting the terminating NUL.
+    ///
+    /// A `str` stores no length, so this counts the bytes up to the NUL:
+    /// it is linear in the length. Keep the result rather than calling it
+    /// in a loop.
+    pub fn len(*self) -> u64 without Alloc {
+        let p = rt_str_as_bytes(*self)
+        let n = 0u64
+        while p[n] != 0u8 { n += 1u64 }
+        return n
+    }
+
+    /// Whether the text is empty.
+    pub fn is_empty(*self) -> bool without Alloc = rt_str_as_bytes(*self)[0] == 0u8
+
+    /// The bytes of the text (UTF-8, if it came from a literal), without the
+    /// terminating NUL. The slice borrows the same memory as the `str`.
+    ///
+    /// Linear in the length, like [`str::len`].
+    pub fn as_bytes(*self) -> [u8] without Alloc =
+        slice_from_raw::<u8>(rt_str_as_bytes(*self), self.len())
 }

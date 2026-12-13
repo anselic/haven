@@ -1,0 +1,73 @@
+//! mp3/bits: a most-significant-bit-first bit reader.
+
+/// Reads bits from a byte slice, most significant bit first. Reading past
+/// the end yields zero bits and sets `overrun`, so a decoder can finish its
+/// loop and check once instead of testing every read.
+pub struct BitReader {
+    data: [u8],
+    /// Position in bits from the start of `data`.
+    pos: u64,
+    /// Length of `data` in bits.
+    end: u64,
+    overrun: bool,
+}
+
+extend BitReader {
+    pub fn new(data: [u8]) -> BitReader {
+        let end = slice_len::<u8>(&data) * 8
+        return BitReader { data, pos: 0, end, overrun: false }
+    }
+
+    /// Start reading at byte `byte` of the data.
+    pub fn at(data: [u8], byte: u64) -> BitReader {
+        let r = BitReader::new(data)
+        r.pos = byte * 8
+        return r
+    }
+
+    /// The next `n` bits (`1 <= n <= 25`) without consuming them; bits past
+    /// the end read as zero.
+    pub fn peek(*self, n: u32) -> u32 {
+        let byte = self.pos >> 3
+        let len = self.end >> 3
+        let w: u32 = 0
+        if byte + 4 <= len {
+            w = u32::from_be_bytes([self.data[byte], self.data[byte + 1], self.data[byte + 2], self.data[byte + 3]])
+        } else {
+            let k: u64 = 0
+            while k < 4 {
+                w = w << 8
+                if byte + k < len { w = w | numerical_cast::<u32>(self.data[byte + k]) }
+                k += 1
+            }
+        }
+        // Shifting out `pos & 7` (up to 7 bits) from a 32-bit word leaves at least 25 valid bits.
+        return (w << numerical_cast::<u32>(self.pos & 7)) >> (32 - n)
+    }
+
+    /// Consume `n` bits.
+    pub fn consume(*self, n: u32) {
+        self.pos += numerical_cast::<u64>(n)
+        if self.pos > self.end { self.overrun = true }
+    }
+
+    pub fn bit(*self) -> u32 {
+        let v = self.peek(1)
+        self.consume(1)
+        return v
+    }
+
+    /// The next `n` bits (`n <= 32`) as an unsigned integer.
+    pub fn bits(*self, n: u32) -> u32 {
+        if n == 0 { return 0 }
+        if n > 24 {
+            let hi = self.bits(n - 16)
+            return (hi << 16) | self.bits(16)
+        }
+        let v = self.peek(n)
+        self.consume(n)
+        return v
+    }
+
+    pub fn flag(*self) -> bool = self.bit() == 1
+}

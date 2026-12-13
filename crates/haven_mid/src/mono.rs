@@ -349,28 +349,41 @@ fn display_name<'a>(defs: &Defs<'a>, base: DefId, args: &[ConcreteArg<'a>]) -> S
 fn member_of<'a>(members: &MemberTable<'a>, instances: &Instances<'a>, ty: &Type<'a>, name: &str)
     -> Option<(Member<'a>, Unified<'a>, bool)>
 {
-    fn direct<'a>(members: &MemberTable<'a>, instances: &Instances<'a>, ty: &Type<'a>, name: &str)
-        -> Option<(Member<'a>, Unified<'a>)>
+    /// `None`: the slot is empty. `Some(None)`: occupied, but does not unify.
+    fn slot<'a>(members: &MemberTable<'a>, instances: &Instances<'a>, ty: &Type<'a>,
+                name: &str, blanket: bool)
+        -> Option<Option<(Member<'a>, Unified<'a>)>>
     {
         // both the head and the unification want template form: the head
         // because `Vec$i32` was never registered against anything, and the
         // unification because that is the form the impl was written in.
         let ty = deinstance(instances, ty);
-        let m = TyHead::of(&ty)
-            .and_then(|head| members.get(&(head, name)))
-            .or_else(|| members.get(&(TyHead::Blanket, name)))?;
+        let head = if blanket { Some(TyHead::Blanket) } else { TyHead::of(&ty) };
+        let m = members.get(&(head?, name))?;
         let params: Vec<&'a str> = m.generics.iter().map(|g| match g {
             GenericParam::Type { name, .. } => *name,
             GenericParam::Const(name, _) => *name,
         }).collect();
         let mut u = Unified::default();
-        unify(&m.self_ty, &ty, &params, &mut u).then(|| (m.clone(), u))
+        Some(unify(&m.self_ty, &ty, &params, &mut u).then(|| (m.clone(), u)))
     }
-    match (direct(members, instances, ty, name), ty) {
-        (None, Type::Pointer(inner)) =>
-            direct(members, instances, inner, name).map(|(m, u)| (m, u, true)),
-        (found, _) => found.map(|(m, u)| (m, u, false)),
+    // same order as `receiver_member`: both concrete heads (the pointer's, then
+    // the pointee's) before either blanket, so a blanket cannot hide an
+    // inherent method one deref away.
+    let inner = match ty { Type::Pointer(inner) => Some(inner.as_ref()), _ => None };
+    let levels: Vec<(&Type<'a>, bool)> =
+        std::iter::once((ty, false)).chain(inner.map(|t| (t, true))).collect();
+    let mut blanket_ok = Vec::new();
+    for &(t, via_deref) in &levels {
+        match slot(members, instances, t, name, false) {
+            Some(Some((m, u))) => return Some((m, u, via_deref)),
+            occupied => blanket_ok.push(occupied.is_none()),
+        }
     }
+    levels.iter().zip(blanket_ok)
+        .filter(|(_, ok)| *ok)
+        .find_map(|(&(t, via_deref), _)| slot(members, instances, t, name, true)
+            .flatten().map(|(m, u)| (m, u, via_deref)))
 }
 
 /// The concrete function a method call `recv.field(...)` dispatches to, for a

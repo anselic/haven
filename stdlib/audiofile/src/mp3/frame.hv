@@ -1,0 +1,264 @@
+//! mp3/frame: frame headers and Layer III side information.
+
+import bits { BitReader }
+
+const BITRATE_V1_L3: [u32; 16] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
+const BITRATE_V2_L3: [u32; 16] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
+const SAMPLE_RATE: [u32; 9] = [44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000]
+
+pub const MODE_STEREO: u32 = 0
+pub const MODE_JOINT: u32 = 1
+pub const MODE_DUAL: u32 = 2
+pub const MODE_MONO: u32 = 3
+
+/// A decoded 4-byte frame header.
+@derive(Copy, Clone, Eq)
+pub struct Header {
+    /// 0 = MPEG-1, 1 = MPEG-2, 2 = MPEG-2.5.
+    version: u32,
+    /// 1, 2 or 3.
+    layer: u32,
+    crc: bool,
+    /// kbit/s; 0 means free format.
+    bitrate: u32,
+    sample_rate: u32,
+    padding: bool,
+    mode: u32,
+    mode_ext: u32,
+    /// Row of the scalefactor band tables, `version * 3 + sample rate index`.
+    sr_row: u64,
+    /// Bytes in the whole frame, header included (0 when unknown).
+    frame_len: u64,
+}
+
+extend Header {
+    pub fn channels(*self) -> u64 {
+        if self.mode == MODE_MONO { return 1 }
+        return 2
+    }
+
+    /// MPEG-2 and 2.5 are the "low sampling frequency" extensions: one
+    /// granule per frame and different scalefactor coding.
+    pub fn lsf(*self) -> bool = self.version != 0
+
+    pub fn granules(*self) -> u64 {
+        if self.lsf() { return 1 }
+        return 2
+    }
+
+    /// Samples per channel in one frame.
+    pub fn samples(*self) -> u64 = self.granules() * 576
+
+    pub fn side_info_len(*self) -> u64 {
+        if self.lsf() {
+            if self.channels() == 1 { return 9 }
+            return 17
+        }
+        if self.channels() == 1 { return 17 }
+        return 32
+    }
+
+    /// Offset of the side information (after the header and its CRC).
+    pub fn side_info_start(*self) -> u64 {
+        if self.crc { return 6 }
+        return 4
+    }
+
+    /// Offset of the main data within the frame.
+    pub fn main_data_start(*self) -> u64 = self.side_info_start() + self.side_info_len()
+
+    /// Whether `other` belongs to the same stream (a check against false syncs).
+    pub fn same_stream(*self, other: *Header) -> bool {
+        return self.version == other.version && self.layer == other.layer
+            && self.sample_rate == other.sample_rate
+            && (self.mode == MODE_MONO) == (other.mode == MODE_MONO)
+    }
+}
+
+/// Parse the frame header at `data[at..]`, if there is a plausible one.
+pub fn parse_header(data: *[u8], at: u64) -> Option<Header> {
+    if at + 4 > slice_len::<u8>(data) { return None }
+
+    let b0 = (*data)[at]
+    let b1 = (*data)[at + 1]
+    let b2 = (*data)[at + 2]
+    let b3 = (*data)[at + 3]
+
+    // 11 set bits of frame sync.
+    if b0 != 0xff || (b1 & 0xe0) != 0xe0 { return None }
+
+    let version: u32 = 0
+    let vbits = (b1 >> 3) & 3
+    if vbits == 3 { version = 0 }
+    else if vbits == 2 { version = 1 }
+    else if vbits == 0 { version = 2 }
+    else { return None }
+
+    let lbits = (b1 >> 1) & 3
+    if lbits == 0 { return None }
+    let layer = 4 - numerical_cast::<u32>(lbits)
+
+    let br_index = numerical_cast::<u64>(b2 >> 4)
+    let sr_index = numerical_cast::<u64>((b2 >> 2) & 3)
+    if br_index == 15 || sr_index == 3 { return None }
+
+    let sr_row = numerical_cast::<u64>(version) * 3 + sr_index
+    let sample_rate = SAMPLE_RATE[sr_row]
+    let padding = ((b2 >> 1) & 1) == 1
+
+    let bitrate: u32 = 0
+    let frame_len: u64 = 0
+    if layer == 3 {
+        if version == 0 { bitrate = BITRATE_V1_L3[br_index] } else { bitrate = BITRATE_V2_L3[br_index] }
+
+        // 1152 (or 576) samples at `bitrate`, in bytes, plus the padding slot.
+        let pad: u64 = 0
+        if padding { pad = 1 }
+        let per: u64 = 144
+        if version != 0 { per = 72 }
+        frame_len = per * numerical_cast::<u64>(bitrate) * 1000 / numerical_cast::<u64>(sample_rate) + pad
+    }
+
+    return Some(Header {
+        version,
+        layer,
+        crc: (b1 & 1) == 0,
+        bitrate,
+        sample_rate,
+        padding,
+        mode: numerical_cast::<u32>(b3 >> 6),
+        mode_ext: numerical_cast::<u32>((b3 >> 4) & 3),
+        sr_row,
+        frame_len,
+    })
+}
+
+pub const BLOCK_NORMAL: u32 = 0
+pub const BLOCK_START: u32 = 1
+pub const BLOCK_SHORT: u32 = 2
+pub const BLOCK_STOP: u32 = 3
+
+/// Side information of one granule of one channel.
+// Not `Clone`: derived Clone needs Clone on its fields, and arrays have none.
+@derive(Copy)
+pub struct Granule {
+    part2_3_length: u32,
+    big_values: u32,
+    global_gain: u32,
+    scalefac_compress: u32,
+    window_switching: bool,
+    block_type: u32,
+    mixed: bool,
+    table_select: [u32; 3],
+    subblock_gain: [u32; 3],
+    region0_count: u32,
+    region1_count: u32,
+    preflag: bool,
+    scalefac_scale: bool,
+    count1_table: bool,
+}
+
+extend Granule {
+    pub fn zero() -> Granule = Granule {
+        part2_3_length: 0,
+        big_values: 0,
+        global_gain: 0,
+        scalefac_compress: 0,
+        window_switching: false,
+        block_type: 0,
+        mixed: false,
+        table_select: [0, 0, 0],
+        subblock_gain: [0, 0, 0],
+        region0_count: 0,
+        region1_count: 0,
+        preflag: false,
+        scalefac_scale: false,
+        count1_table: false,
+    }
+
+    /// Whether the granule has any short windows.
+    pub fn short(*self) -> bool = self.window_switching && self.block_type == BLOCK_SHORT
+}
+
+/// Side information of a whole frame. Granule `g` of channel `ch` is
+/// `granules[g * 2 + ch]`.
+pub struct SideInfo {
+    main_data_begin: u64,
+    /// MPEG-1 scalefactor selection: bit `3 - group` of `scfsi[ch]` says the
+    /// second granule reuses group `group` of the first granule's scalefactors.
+    scfsi: [u32; 2],
+    granules: [Granule; 4],
+}
+
+/// Parse the side information of the frame at `data[at..]` (bounds already
+/// checked by the caller). `None` means the side information is invalid.
+pub fn parse_side_info(data: *[u8], at: u64, h: *Header) -> Option<SideInfo> {
+    let r = BitReader::at(*data, at + h.side_info_start())
+    let channels = h.channels()
+    let lsf = h.lsf()
+
+    let z = Granule::zero()
+    let si = SideInfo { main_data_begin: 0, scfsi: [0, 0], granules: [z, z, z, z] }
+
+    // The frame-wide part: the reservoir offset, private bits, and (MPEG-1
+    // only) the scalefactor-reuse flags.
+    if lsf {
+        si.main_data_begin = numerical_cast::<u64>(r.bits(8))
+        if channels == 1 { r.bits(1) } else { r.bits(2) }
+    } else {
+        si.main_data_begin = numerical_cast::<u64>(r.bits(9))
+        if channels == 1 { r.bits(5) } else { r.bits(3) }
+        let ch: u64 = 0
+        while ch < channels {
+            si.scfsi[ch] = r.bits(4)
+            ch += 1
+        }
+    }
+
+    // Then one record per granule per channel.
+    let g: u64 = 0
+    while g < h.granules() {
+        let ch: u64 = 0
+        while ch < channels {
+            let gr = Granule::zero()
+            gr.part2_3_length = r.bits(12)
+            gr.big_values = r.bits(9)
+            if gr.big_values > 288 { return None }
+            gr.global_gain = r.bits(8)
+            if lsf { gr.scalefac_compress = r.bits(9) } else { gr.scalefac_compress = r.bits(4) }
+
+            gr.window_switching = r.flag()
+            if gr.window_switching {
+                gr.block_type = r.bits(2)
+                if gr.block_type == BLOCK_NORMAL { return None }
+                gr.mixed = r.flag()
+                gr.table_select[0] = r.bits(5)
+                gr.table_select[1] = r.bits(5)
+                gr.subblock_gain[0] = r.bits(3)
+                gr.subblock_gain[1] = r.bits(3)
+                gr.subblock_gain[2] = r.bits(3)
+                // Implicit region sizes; the region boundaries are worked out
+                // from the block type when decoding.
+                gr.region0_count = 7
+                if gr.block_type == BLOCK_SHORT && !gr.mixed { gr.region0_count = 8 }
+                gr.region1_count = 36
+            } else {
+                gr.table_select[0] = r.bits(5)
+                gr.table_select[1] = r.bits(5)
+                gr.table_select[2] = r.bits(5)
+                gr.region0_count = r.bits(4)
+                gr.region1_count = r.bits(3)
+            }
+
+            if !lsf { gr.preflag = r.flag() }
+            gr.scalefac_scale = r.flag()
+            gr.count1_table = r.flag()
+
+            si.granules[g * 2 + ch] = gr
+            ch += 1
+        }
+        g += 1
+    }
+
+    return Some(si)
+}

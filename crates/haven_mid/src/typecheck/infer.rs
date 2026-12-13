@@ -34,15 +34,30 @@ type MethodSig<'a> = (&'a str, Vec<Type<'a>>, Type<'a>);
 /// `p.area()` on a `*Point` still finds `extend Point`'s method — while an
 /// `extend *T` block, which the head machinery now makes expressible, gets first
 /// refusal on a pointer receiver.
+///
+/// The blanket slot is the last resort at *both* levels: a blanket matches any
+/// type, `*Point` included, so trying it before the deref would let core's
+/// `extend I where I: Iterator { fn skip }` claim `r.skip(n)` on an `r: *Reader`
+/// and then fail its `I: Iterator` bound, hiding `Reader`'s own `skip`. Order:
+/// the pointer's head, the pointee's head, then the blanket at each.
+/// `mono::member_of` must agree.
 pub(crate) fn receiver_member<'a>(cx: &Context<'a>, base_ty: &Type<'a>, field: &str)
     -> Option<(Member<'a>, Unified<'a>)>
 {
-    let direct = cx.member_for(base_ty, field);
-    let found = match (direct, base_ty) {
-        (None, Type::Pointer(inner)) => cx.member_for(inner, field),
-        (found, _) => found,
-    };
-    found.map(|(m, u)| (m.clone(), u))
+    let inner = match base_ty { Type::Pointer(inner) => Some(inner.as_ref()), _ => None };
+    let levels: Vec<&Type<'a>> = std::iter::once(base_ty).chain(inner).collect();
+    // an occupied concrete slot still shuts out the blanket on its own level.
+    let mut blanket_ok = Vec::new();
+    for t in &levels {
+        match cx.member_slot(t, field, false) {
+            Some(Some((m, u))) => return Some((m.clone(), u)),
+            occupied => blanket_ok.push(occupied.is_none()),
+        }
+    }
+    levels.iter().zip(blanket_ok)
+        .filter(|(_, ok)| *ok)
+        .find_map(|(t, _)| cx.member_slot(t, field, true).flatten())
+        .map(|(m, u)| (m.clone(), u))
 }
 
 /// Specialize a member signature for one call site. Receiver matching supplies
@@ -2424,8 +2439,19 @@ enum TryKind<'a> {
 /// into its payload types.
 fn classify_try_ty<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Option<TryKind<'a>> {
     let resolved = cx.resolve(ty);
-    let deinst = haven_common::defs::deinstance(&cx.instances, &resolved);
-    let Type::Named { def, args } = deinst else { return None };
+    // Only the outer `Option`/`Result` instance is mapped back to its
+    // template: the payloads stay exactly as the instance recorded them.
+    // `deinstance` would also rewrite a payload instance (`Vec$u8`) into
+    // template form (`Vec<u8>`), which then fails to unify with the instance
+    // type every other expression of that payload has.
+    let (def, args) = match &resolved {
+        Type::Named { def, args } if args.is_empty() => match cx.instances.get(def) {
+            Some(inst) => (inst.template, inst.args.clone()),
+            None => (*def, args.clone()),
+        },
+        Type::Named { def, args } => (*def, args.clone()),
+        _ => return None,
+    };
     if Some(def) == cx.option_enum && args.len() == 1 {
         if let GenericArg::Type(ok_ty) = &args[0] {
             return Some(TryKind::Option { ok_ty: ok_ty.clone() });
