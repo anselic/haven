@@ -3,6 +3,7 @@
 @!prelude
 
 // what every module in every program using this package sees without an import.
+pub import core/copy { Copy }
 pub import core/clone { Clone }
 pub import fmt { Display, print, println }
 pub import string { String }
@@ -14,6 +15,7 @@ pub import core/iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Ite
 pub import core/cmp { Eq, Ord, Ordering } // what `==` and `<` dispatch through
 
 pub import core/option
+pub import core/copy
 pub import core/clone
 pub import core/result
 pub import core/iter

@@ -18,6 +18,7 @@
 
 import std/simd { simd_fill }
 
+@derive(Copy)
 struct P { x: f32, y: f32 }
 
 fn sum(xs: [i32], n: u64) -> i32 {

@@ -3,6 +3,7 @@
 // (order-independent), field shorthand + `_`, a mixed-align named payload,
 // mixing struct and tuple variants in one enum, and by-value pass/return.
 
+@derive(Copy)
 enum Msg {
     Stop,                       // unit variant
     Note(u8, f32),              // tuple variant (Phase 1) still works alongside

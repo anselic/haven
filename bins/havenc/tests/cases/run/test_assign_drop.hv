@@ -1,0 +1,93 @@
+// Overwriting an owning place (field, deref, array element, match payload view,
+// or a whole local read by its own RHS) evaluates the RHS first, evaluates the
+// destination address once, destroys the replaced value in place, and writes
+// the new value.
+
+struct Res { id: i32 }
+extend Res: Delete {
+    fn delete(*self) {
+        print("drop ")
+        println(self.id)
+    }
+}
+
+fn next_res(r: *Res) -> Res {
+    return Res { id: r.id + 10 }
+}
+
+struct Holder {
+    res: Res,
+    opt: Option<Res>,
+
+    fn replace_field(*self, id: i32) {
+        self.res = Res { id }
+    }
+
+    fn replace_from_self(*self) {
+        self.res = next_res(&self.res)
+    }
+
+    fn set_opt(*self, o: Option<Res>) {
+        self.opt = o
+    }
+
+    fn try_replace(*self, o: Option<Res>) {
+        self.res = o else { return }
+    }
+}
+
+fn pick_index(calls: *i32) -> u64 {
+    *calls += 1
+    return 1u64
+}
+
+fn overwrite_ptr(p: *Res, id: i32) {
+    *p = Res { id }
+}
+
+fn test_fields() {
+    let h = Holder { res: Res { id: 1 }, opt: None }
+    h.replace_field(2)                  // drops 1
+    h.replace_from_self()               // reads 2 -> makes 12, drops 2
+    h.set_opt(Some(Res { id: 20 }))     // replaces None (no drop)
+    h.set_opt(Some(Res { id: 21 }))     // drops 20
+    h.try_replace(None)                 // diverges before drop; 12 stays alive
+    h.set_opt(None)                     // drops 21
+    // scope exit drops h.res (12)
+}
+
+fn test_array_and_ptr() {
+    let arr: [Res; 2] = [Res { id: 30 }, Res { id: 31 }]
+    let calls = 0
+    arr[pick_index(&calls)] = Res { id: 32 } // drops 31; calls becomes 1
+    print("calls ")
+    println(calls)
+    overwrite_ptr(&arr[0u64], 33)            // drops 30
+    // scope exit drops arr[0] (33), arr[1] (32)
+}
+
+fn test_local_self_read() {
+    let x = Res { id: 40 }
+    x = next_res(&x)                    // reads 40 -> makes 50, drops 40
+    // scope exit drops 50
+}
+
+fn test_match_payload() {
+    let o: Option<Res> = Some(Res { id: 60 })
+    match o {
+        .Some(v) -> {
+            v = Res { id: 61 }          // drops 60
+        }
+        .None -> {}
+    }
+    // scope exit drops o's payload (61)
+}
+
+@export
+fn main() -> i32 {
+    test_fields()
+    test_array_and_ptr()
+    test_local_self_read()
+    test_match_payload()
+    return 0
+}

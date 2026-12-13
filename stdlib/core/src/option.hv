@@ -10,9 +10,13 @@
 //! no value to return on `None`, so they `abort` - guard with `is_some` (or use
 //! `unwrap_or`) when `None` is a real possibility.
 
+import copy { Copy }
+import clone { Clone }
+import cmp { Eq, Ord, Ordering }
 import result { Result }
 
 @lang(option)
+@derive(Copy, Clone, Eq, Ord)
 pub enum Option<T> {
     None,
     Some(T),
@@ -27,6 +31,15 @@ pub enum Option<T> {
 
     /// Whether the `Option` is empty. Borrows, so the `Option` is untouched.
     pub fn is_none(*self) -> bool without Alloc = !self.is_some()
+
+    /// Borrow the contained value as a pointer without consuming or copying the
+    /// `Option`. Returns `Some(&v)` pointing directly into `self`, or `None`.
+    pub fn as_ptr(*self) -> Option<*T> without Alloc {
+        match *self {
+            .Some(v) -> { return .Some(&v) }
+            .None    -> { return .None }
+        }
+    }
 
     /// The contained value, consuming the `Option`. Aborts if it is `None`, so
     /// only call it where `None` is impossible (or guard with `is_some` first).
@@ -83,39 +96,6 @@ pub enum Option<T> {
         match self {
             .Some(v) -> { return f(v) }
             .None    -> { return .None }
-        }
-    }
-}
-
-/// Equal when both are `None`, or both are `Some` with equal values.
-extend Option<T>: Eq where T: Eq {
-    fn eq(*self, other: *Option<T>) -> bool {
-        match *self {
-            .None -> { return other.is_none() }
-            .Some(a) -> {
-                match *other {
-                    .Some(b) -> { return a == b }
-                    .None    -> { return false }
-                }
-            }
-        }
-    }
-}
-
-/// `None` comes before every `Some`; two `Some`s compare by their values.
-extend Option<T>: Ord where T: Ord {
-    fn cmp(*self, other: *Option<T>) -> Ordering {
-        match *self {
-            .None -> {
-                if other.is_none() { return .Equal }
-                return .Less
-            }
-            .Some(a) -> {
-                match *other {
-                    .Some(b) -> { return a.cmp(&b) }
-                    .None    -> { return .Greater }
-                }
-            }
         }
     }
 }

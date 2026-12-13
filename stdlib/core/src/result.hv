@@ -2,7 +2,12 @@
 //! Methods that extract a value consume the `Result`; `unwrap` and `expect` abort
 //! on the wrong variant.
 
+import copy { Copy }
+import clone { Clone }
+import cmp { Eq, Ord, Ordering }
+
 @lang(result)
+@derive(Copy, Clone, Eq, Ord)
 pub enum Result<T, E> {
     Ok(T),
     Err(E),

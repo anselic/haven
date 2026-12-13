@@ -3,6 +3,7 @@
 // payload (`u8` then `f32`), and passing/returning a data enum by value
 // (by-pointer param + sret) across a non-export call.
 
+@derive(Copy)
 enum Msg {
     Stop,            // unit variant of a data enum (aggregate, tag only)
     Note(u8, f32),   // tuple variant, mixed-align payload

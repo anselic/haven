@@ -33,6 +33,7 @@ fn tick(b: *Bank, target: simd<f32, 4>) {
 }
 
 // the same smoother on one lane, with branches
+@derive(Copy)
 struct Lane { gr: f32, hold: f32, releasing: bool }
 
 fn tick_lane(l: *Lane, target: f32) {

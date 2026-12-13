@@ -179,6 +179,7 @@ extend Biquad: Mono {
 ///
 /// Use it as the dry side of a `mix`, or as the neutral part when you build a
 /// chain conditionally.
+@derive(Copy, Clone, Eq)
 pub struct Ident {}
 
 extend Ident: Mono {
@@ -194,6 +195,7 @@ extend Ident: Mono {
 /// ```
 ///     let x: Gain = gain(dsp/utils::db_to_lin(-3.0))
 /// ```
+@derive(Copy, Clone, Eq)
 pub struct Gain {
     /// Linear amplitude multiplier. For decibels, use `dsp/utils::db_to_lin`.
     k: f32,
@@ -210,6 +212,7 @@ extend Gain: Mono {
 ///
 /// Both parts are held by value, so a `Serial` is the full chain. There is no
 /// pointer to follow and nothing to free.
+@derive(Clone)
 pub struct Serial<A, B> {
     /// The first stage. It gets the input.
     a: A,
@@ -226,6 +229,7 @@ extend Serial<A, B>: Mono where A: Mono, B: Mono {
 ///
 /// This is the 1-in 1-out reading of parallel: a split, then a merge. Put a
 /// `gain` on one side to change the balance.
+@derive(Clone)
 pub struct Sum<A, B> {
     a: A,
     b: B,
@@ -241,6 +245,7 @@ extend Sum<A, B>: Mono where A: Mono, B: Mono {
 /// This is the dry/wet control that each effect needs in the end. If `a` is an
 /// `ident()`, you get the usual "how much effect do I hear" knob. With two real
 /// blocks, you get a morph between them.
+@derive(Clone)
 pub struct Mix<A, B> {
     /// Heard at `wet == 0`.
     a: A,
@@ -272,6 +277,7 @@ extend Mix<A, B>: Mono where A: Mono, B: Mono {
 /// Unstable feedback (gain >= 1.0) will blow up. Decaying signals can also make
 /// denormals, which are slow on some CPUs. See `dsp/denormal` for details and
 /// solutions.
+@derive(Clone)
 pub struct Feedback<A, B> {
     /// The forward block. It gets the input plus the return of the loop.
     a: A,

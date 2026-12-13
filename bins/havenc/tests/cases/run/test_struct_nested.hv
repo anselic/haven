@@ -1,8 +1,10 @@
+@derive(Copy)
 struct Vec2 {
     x: f32,
     y: f32,
 }
 
+@derive(Copy)
 struct Box {
     lo: Vec2,
     hi: Vec2,

@@ -48,5 +48,14 @@ fn main() -> i32 {
     if Option::Some::<i32>(6).ok_or(0u8).unwrap() != 6 { return 1 }
     if Option::None::<i32>().ok_or(9u8).unwrap_err() != 9u8 { return 2 }
 
+    // as_ptr: borrows in place without copying; mutating through the returned
+    // pointer updates the value inside the Option.
+    let mut_opt: Option<i32> = Option::Some::<i32>(10)
+    let p = mut_opt.as_ptr() else { return 3 }
+    *p = 42
+    if mut_opt.unwrap() != 42 { return 4 }
+    let empty: Option<i32> = Option::None::<i32>()
+    if empty.as_ptr().is_some() { return 5 }
+
     return acc   // 99
 }

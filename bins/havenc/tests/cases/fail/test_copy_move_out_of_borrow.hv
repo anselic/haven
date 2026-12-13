@@ -1,0 +1,25 @@
+// Unwrapping `self.gen else { ... }` by value on a non-Copy stateful struct
+// is now a compile error instead of silently copying its state.
+//@ error: add `@derive(Copy)` to `Osc`
+
+struct Osc {
+    phase: f32,
+    fn tick(*self) -> f32 {
+        self.phase += 1.0
+        return self.phase
+    }
+}
+
+struct Chain {
+    osc: Option<Osc>,
+    fn process(*self) -> f32 {
+        return (self.osc else { return 0.0 }).tick()
+    }
+}
+
+@export
+fn main() -> i32 {
+    let c = Chain { osc: Some(Osc { phase: 0.0 }) }
+    let _ = c.process()
+    return 0
+}

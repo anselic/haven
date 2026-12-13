@@ -502,7 +502,7 @@ impl<'p, 'a> Mono<'p, 'a> {
                 }).collect();
                 let mut u = Unified::default();
                 if !unify(&imp.self_ty, &base, &params, &mut u)
-                    || !bounds_hold(self.impls, &ParamBounds::new(), &imp.generics, &u) {
+                    || !bounds_hold(self.impls, &ParamBounds::new(), self.defs.lang().copy, &imp.generics, &u) {
                     continue;
                 }
                 found.push(u.apply(binding));
@@ -563,7 +563,7 @@ impl<'p, 'a> Mono<'p, 'a> {
         }).collect();
         let mut u = Unified::default();
         if !unify(m_self_ty, &concrete, &params, &mut u)
-            || !bounds_hold(self.impls, &ParamBounds::new(), m_generics, &u)
+            || !bounds_hold(self.impls, &ParamBounds::new(), self.defs.lang().copy, m_generics, &u)
         {
             return None;
         }

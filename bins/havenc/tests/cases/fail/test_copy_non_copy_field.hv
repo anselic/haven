@@ -1,0 +1,13 @@
+// `@derive(Copy)` requires every field to implement `Copy`.
+//@ error: does not implement `Copy`
+
+struct Inner { x: i32 }
+
+@derive(Copy)
+struct Outer { inner: Inner }
+
+@export
+fn main() -> i32 {
+    let o = Outer { inner: Inner { x: 1 } }
+    return o.inner.x
+}

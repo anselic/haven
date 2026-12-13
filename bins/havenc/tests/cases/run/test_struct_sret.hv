@@ -1,3 +1,4 @@
+@derive(Copy)
 struct Stereo {
     l: f32,
     r: f32,

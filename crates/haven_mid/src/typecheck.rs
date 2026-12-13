@@ -569,6 +569,7 @@ pub fn typecheck_program<'a>(
     // trait declarations, so the post-mono pass - which has no trait nodes left,
     // mono having dropped them - is as well informed as the first pass.
     cx.delete_trait = defs.lang().delete;
+    cx.copy_trait = defs.lang().copy;
     cx.eq_trait = defs.lang().eq;
     cx.ord_trait = defs.lang().ord;
     cx.option_enum = defs.lang().option;
@@ -1178,6 +1179,51 @@ fn check_impl_conformance<'a>(
             .with_note("a primitive or structural type ([T], *T, [T; N]) is a value or a \
                         borrowed view, and destroying one would destroy something it does \
                         not own"));
+    }
+
+    // `Copy` is valid only when the type has no destructor and every field /
+    // enum payload is itself `Copy` under this impl's `where` bounds.
+    if Some(imp.trait_) == cx.copy_trait {
+        if cx.delete_trait.is_some_and(|d| cx.implements_in_scope(&self_ty, d, &impl_scope)) {
+            errors.push(Error::new(imp.span,
+                format!("`{}` cannot implement `Copy` because it implements `Delete`", target))
+                .with_label(imp.span, "a type cannot be both `Copy` and `Delete`"));
+        }
+        if let Type::Named { def, args } = &self_ty {
+            let mut ts: HashMap<&'a str, Type<'a>> = HashMap::new();
+            let mut cs: HashMap<&'a str, ConstVal<'a>> = HashMap::new();
+            let decl_params = cx.generic_structs.get(def)
+                .or_else(|| cx.generic_enums.get(def));
+            if let Some(params) = decl_params {
+                for (gp, ga) in params.iter().zip(args.iter()) {
+                    match (gp, ga) {
+                        (GenericParam::Type { name, .. }, GenericArg::Type(t)) => { ts.insert(*name, t.clone()); }
+                        (GenericParam::Const(name, _), GenericArg::Const(c)) => { cs.insert(*name, c.clone()); }
+                        _ => {}
+                    }
+                }
+            }
+            let check_field = |fname: &str, fty: &Type<'a>, errors: &mut Vec<Error>| {
+                let sub = generics::subst_param_type(cx, &ts, &cs, fty);
+                if !cx.implements_in_scope(&sub, imp.trait_, &impl_scope) {
+                    errors.push(Error::new(imp.span,
+                        format!("`{}` cannot implement `Copy`: field `{}` of type `{}` does not implement `Copy`",
+                            target, fname, cx.show(&sub)))
+                        .with_label(imp.span, "not all fields are `Copy`"));
+                }
+            };
+            if let Some(e) = cx.enums.get(def) {
+                for fields in e.payloads.values() {
+                    for (fname, fty) in fields {
+                        check_field(fname, fty, errors);
+                    }
+                }
+            } else if let Some(info) = cx.types.get(def) {
+                for (fname, fty) in &info.fields {
+                    check_field(fname, fty, errors);
+                }
+            }
+        }
     }
 }
 

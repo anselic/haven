@@ -18,9 +18,14 @@
 //! `_` separators, no hex. A float too large for its type becomes infinity, as
 //! in Rust, rather than an error.
 
+import copy { Copy }
+import clone { Clone }
+import cmp { Eq }
+
 extern rt_str_as_bytes(s: str) -> *u8 with []
 
 /// Why a string did not parse as a number.
+@derive(Copy, Clone, Eq)
 pub enum ParseError {
     /// The string was empty.
     Empty,

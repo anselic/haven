@@ -1,0 +1,10 @@
+//! Types whose values can be duplicated by copying their bits instead of moving.
+//!
+//! Primitives, pointers (`*T`), slices (`[T]`), `str`, SIMD vectors, function
+//! pointers, and arrays/tuples of `Copy` elements implement `Copy`
+//! automatically. User structs and enums are move-only by default; opt in with
+//! `@derive(Copy)` when every field is `Copy` and the type does not implement
+//! `Delete`.
+
+@lang(copy)
+pub trait Copy {}

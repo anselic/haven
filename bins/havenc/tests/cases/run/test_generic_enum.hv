@@ -6,6 +6,7 @@
 // distinct monomorphized instances at different type args not colliding, and
 // nesting one instance inside another (`Option<Option<i32>>`).
 
+@derive(Copy)
 enum Option<T> { None, Some(T) }
 enum Result<T, E> { Ok(T), Err(E) }
 

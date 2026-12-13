@@ -13,6 +13,7 @@
 // `42` in `let x: Option<i64> = Option::Some(42);` is an `i64`. A written
 // turbofish wins over both.
 
+@derive(Copy)
 enum Option<T> { None, Some(T) }
 enum Res<T> { Ok { val: T }, Err { code: i32 } }
 

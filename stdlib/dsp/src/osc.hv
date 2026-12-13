@@ -27,6 +27,7 @@ fn calc_inc(freq: f32, sr: f32) -> f64 without Alloc {
 
 /// outputs a rising phase in [0, 1) that wraps every cycle. Every oscillator
 /// shape below is derived from it.
+@derive(Clone)
 pub struct Phasor {
     phase: f64, // current phase, in [0, 1)
     inc: f64,   // per-sample increment = freq / sample_rate
@@ -54,6 +55,7 @@ pub struct Phasor {
 /// A phase-accumulating oscillator with naive (non-bandlimited) waveform
 /// shapers. Every shaper advances the phase by one sample and returns a value
 /// in [-1, 1].
+@derive(Clone)
 pub struct Osc {
     phase: f64, // in [0, 1)
     inc: f64,   // per-sample increment = freq / sample_rate

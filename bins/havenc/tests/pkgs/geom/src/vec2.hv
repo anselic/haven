@@ -1,6 +1,9 @@
 // A top-level module of the package: reached as `vec2::...` by a consumer that
 // does `import geom/vec2`.
 
+import std { Copy }
+
+@derive(Copy)
 pub struct Vec2 { x: f64, y: f64 }
 
 extend Vec2 {

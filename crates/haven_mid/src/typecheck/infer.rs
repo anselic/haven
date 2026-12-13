@@ -209,7 +209,7 @@ fn resolve_bounded_method<'a>(
             }).collect();
             let mut u = Unified::default();
             if unify(&m.self_ty, &self_ty, &impl_params, &mut u)
-                && bounds_hold(&cx.impls, &cx.generic_bounds, &m.generics, &u)
+                && bounds_hold(&cx.impls, &cx.generic_bounds, cx.copy_trait, &m.generics, &u)
                 && let Some(((_, all_params, return_type), inferred)) =
                     method_signature(cx, &m, &u, field, type_args, Some(args), span)?
             {

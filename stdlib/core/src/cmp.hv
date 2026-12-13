@@ -20,6 +20,9 @@
 //! There is no `PartialEq`/`PartialOrd` split to keep floats out of `Ord`.
 
 
+import copy { Copy }
+import clone { Clone }
+
 /// Equality. Both sides are borrowed, so an owning type compares without
 /// giving anything up.
 @lang(eq)
@@ -28,6 +31,7 @@ pub trait Eq {
 }
 
 /// The result of [`Ord::cmp`].
+@derive(Copy, Clone, Eq, Ord)
 pub enum Ordering {
     Less,
     Equal,
@@ -65,11 +69,6 @@ pub trait Ord: Eq {
             _     -> { return true }
         }
     }
-}
-
-/// A field-less enum is compared by its tag, so this is the instruction too.
-extend Ordering: Eq {
-    fn eq(*self, other: *Ordering) -> bool = *self == *other
 }
 
 /// The `Ordering` two comparisons describe: `Less` if `less`, `Greater` if

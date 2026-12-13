@@ -40,6 +40,7 @@ fn clamp_gain_db(gain_db: f32) -> f64 without Alloc =
 /// gentle tone shaping.
 // difference equation: y = a0*x + b1*y[-1]. b1 = exp(-2*pi*fc/sr) sets the pole,
 // and a0 = 1 - b1 gives unity gain at DC.
+@derive(Clone)
 pub struct OnePole {
     a0: f32,
     b1: f32,
@@ -80,6 +81,7 @@ pub struct OnePole {
 // transposed direct-form II. the coefficients come from the RBJ audio-EQ
 // cookbook and are stored a0-normalized. `from` does the normalization and sets
 // the state to zero.
+@derive(Clone)
 pub struct Biquad {
     b0: f32, b1: f32, b2: f32,
     a1: f32, a2: f32,
@@ -250,6 +252,7 @@ pub struct Biquad {
 }
 
 /// The four outputs of a state-variable filter for one sample.
+@derive(Copy, Clone, Eq)
 pub struct SvfOut {
     lp: f32,    /// lowpass output
     hp: f32,    /// highpass output
@@ -262,6 +265,7 @@ pub struct SvfOut {
 /// modulated.
 // topology-preserving transform (Zavalishin) design. unlike the classic
 // Chamberlin SVF, it stays stable when the cutoff is modulated near Nyquist.
+@derive(Clone)
 pub struct StateVariable {
     g: f32, // tan(pi * fc / sr)
     k: f32, // damping, = 1 / Q

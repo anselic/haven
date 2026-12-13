@@ -2,4 +2,5 @@
 //! name-mangling, prelude injection).
 pub mod lexer;
 pub mod parse;
+pub mod derive;
 pub mod module;

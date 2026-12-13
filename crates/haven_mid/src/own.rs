@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 
 use haven_common::ast::*;
-use haven_common::defs::{deinstance, DefId, TyHead};
+use haven_common::defs::{deinstance, DefId, Instance, TyHead};
 use haven_common::layout::TypeTable;
 
 use crate::intrinsics::Intrinsic;
@@ -59,6 +59,12 @@ const DROP_INDEX: &str = "$drop_i";
 /// `$drop_i` it may repeat across nested expansions; the `Bind` pattern's node
 /// id is the identity, not the name.
 const DROP_PAYLOAD: &str = "$drop_p";
+/// Locals introduced when overwriting an owning place: the evaluated RHS value
+/// (computed before destroying the old value, so `self.f = f(&self.f)` and
+/// diverging RHS expressions are safe) and the destination address (computed
+/// once so index/deref side effects happen once).
+const ASSIGN_VAL: &str = "$assign_val";
+const ASSIGN_DST: &str = "$assign_dst";
 
 /// One `delete` call needed to destroy a value in place: the chain of fields to
 /// walk from the owner (empty when the owner implements `Delete` itself), and
@@ -105,7 +111,7 @@ enum Step<'a> {
     },
 }
 
-/// Which types own something, and how to destroy them.
+/// Which types own something, which are `Copy`, and how to destroy owners.
 struct Model<'a> {
     types: TypeTable<'a>,
     enums: HashMap<DefId, EnumDef<'a>>,
@@ -114,33 +120,82 @@ struct Model<'a> {
     deletes: HashMap<DefId, &'a str>,
     /// Every `delete` symbol, so an explicit call to one can be rejected.
     delete_fns: HashSet<&'a str>,
+    /// The `@lang(copy)` trait, if the prelude defines one. When `Some`,
+    /// user structs and enums are move-only unless they implement `Copy`;
+    /// when `None` (no-prelude programs), falls back to structural `!has_drops`.
+    copy_trait: Option<DefId>,
+    impls: Vec<ImplDecl<'a>>,
+    instances: HashMap<DefId, Instance<'a>>,
 }
 
 impl<'a> Model<'a> {
     /// Whether a value of this type can be duplicated by copying its bits.
-    ///
-    /// The recursion terminates because the only way to be non-`Copy` is to
-    /// reach a `Delete` impl, and a type cannot contain itself by value.
     fn is_copy(&self, ty: &Type<'a>) -> bool {
+        if let Some(copy_trait) = self.copy_trait {
+            let concrete = deinstance(&self.instances, ty);
+            return implements(&self.impls, &ParamBounds::new(), Some(copy_trait), &concrete, copy_trait);
+        }
+        !self.has_drops(ty)
+    }
+
+    /// Whether `ty` (or any field / element / payload inside it) implements `Delete`.
+    fn has_drops(&self, ty: &Type<'a>) -> bool {
         match ty {
             Type::Named { def, .. } => {
-                if self.deletes.contains_key(def) { return false; }
-                // an enum's payload fields, not the `{ $tag, $payload }`
-                // aggregate - the blob is opaque bytes and would look `Copy`.
+                if self.deletes.contains_key(def) { return true; }
                 if let Some(e) = self.enums.get(def) {
-                    return e.payloads.values().flatten().all(|(_, t)| self.is_copy(t));
+                    return e.payloads.values().flatten().any(|(_, t)| self.has_drops(t));
                 }
                 match self.types.get(def) {
-                    Some(info) => info.fields.iter().all(|(_, t)| self.is_copy(t)),
-                    None => true,
+                    Some(info) => info.fields.iter().any(|(_, t)| self.has_drops(t)),
+                    None => false,
                 }
             }
-            Type::Array(inner, _) => self.is_copy(inner),
-            Type::Tuple(fields) => fields.iter().all(|t| self.is_copy(t)),
-            // primitives, pointers, `str`, slices, SIMD vectors and function
-            // pointers are all plain values: a pointer *to* an owner is a
-            // borrow, and copying it transfers nothing.
-            _ => true,
+            Type::Array(inner, _) => self.has_drops(inner),
+            Type::Tuple(fields) => fields.iter().any(|t| self.has_drops(t)),
+            _ => false,
+        }
+    }
+
+    /// If `ty` is non-`Copy` only because a user struct/enum opted out (no
+    /// `Delete` anywhere inside it), return a hint suggesting `@derive(Copy)`.
+    fn copy_hint(&self, ty: &Type<'a>, cx: &Context<'a>) -> Option<String> {
+        if self.has_drops(ty) { return None; }
+        match ty {
+            Type::Named { def, .. } => {
+                let shown = cx.show(ty);
+                let first_non_copy: Option<&Type<'a>> = if let Some(e) = self.enums.get(def) {
+                    e.payloads.values().flatten()
+                        .map(|(_, t)| t)
+                        .find(|t| !self.is_copy(t))
+                } else if let Some(info) = self.types.get(def) {
+                    info.fields.iter()
+                        .map(|(_, t)| t)
+                        .find(|t| !self.is_copy(t))
+                } else {
+                    None
+                };
+                if let Some(inner) = first_non_copy {
+                    // If the outer type already has a conditional `Copy` impl
+                    // (e.g. `Option<Osc>`), point straight at the non-`Copy`
+                    // field type (`Osc`) instead of telling the user to derive
+                    // `Copy` on `Option`.
+                    let has_own_copy_impl = self.copy_trait.is_some_and(|ct| {
+                        let concrete = deinstance(&self.instances, ty);
+                        let head = TyHead::of(&concrete);
+                        self.impls.iter().any(|i| i.trait_ == ct && Some(i.head) == head)
+                    });
+                    if has_own_copy_impl {
+                        return self.copy_hint(inner, cx);
+                    }
+                    Some(format!("`{}` owns no resources; add `@derive(Copy)` to `{}` and its field types to make it `Copy`", shown, shown))
+                } else {
+                    Some(format!("add `@derive(Copy)` to `{}` if you want it to be `Copy`", shown))
+                }
+            }
+            Type::Array(inner, _) => self.copy_hint(inner, cx),
+            Type::Tuple(fields) => fields.iter().find_map(|f| self.copy_hint(f, cx)),
+            _ => None,
         }
     }
 
@@ -440,27 +495,52 @@ impl<'a, 'c> Checker<'a, 'c> {
     fn read(&mut self, b: Binding<'a>, span: Span, expr_id: usize) {
         let Some(state) = self.moved.get(&b).cloned() else { return };
         let name = self.binding_name(b);
-        let shown_ty = self.cx.node_types
-            .get(&expr_id)
-            .map(|ty| self.cx.show(ty));
+        let ty = self.cx.node_types.get(&expr_id).cloned();
+        let shown_ty = ty.as_ref().map(|t| self.cx.show(t));
+        let copy_hint = ty.as_ref().and_then(|t| self.model.copy_hint(t, self.cx));
+        let has_drops = ty.as_ref().is_none_or(|t| self.model.has_drops(t));
         // the move site is the other half of the story, so it gets its own
         // underline rather than being described in prose at the use site.
         let err = match state {
-            State::Moved(at) => Error::new(span, format!(
-                "use of '{}' after its value was moved out of it", name))
-                .with_label(span, "used here")
-                .with_label(at, "value moved out here")
-                .with_note(format!(
-                    "{} owns a resource, so only one path can own it at a time",
-                    match shown_ty {
-                        Some(ref s) => format!("`{}`", s),
-                        None => "this type".to_string(),
-                    }
-                )),
-            State::Maybe(at) | State::Settled(at) => Error::new(span, format!(
-                "use of '{}', whose value is moved away on some paths", name))
-                .with_label(span, "used here")
-                .with_label(at, "moved here, but not on every path reaching the use"),
+            State::Moved(at) => {
+                let mut note = if has_drops {
+                    format!(
+                        "{} owns a resource, so only one path can own it at a time",
+                        match shown_ty {
+                            Some(ref s) => format!("`{}`", s),
+                            None => "this type".to_string(),
+                        }
+                    )
+                } else {
+                    format!(
+                        "{} does not implement `Copy`, so moving it invalidates '{}'",
+                        match shown_ty {
+                            Some(ref s) => format!("`{}`", s),
+                            None => "this type".to_string(),
+                        },
+                        name
+                    )
+                };
+                if let Some(hint) = copy_hint {
+                    note.push_str("; ");
+                    note.push_str(&hint);
+                }
+                Error::new(span, format!(
+                    "use of '{}' after its value was moved out of it", name))
+                    .with_label(span, "used here")
+                    .with_label(at, "value moved out here")
+                    .with_note(note)
+            }
+            State::Maybe(at) | State::Settled(at) => {
+                let mut e = Error::new(span, format!(
+                    "use of '{}', whose value is moved away on some paths", name))
+                    .with_label(span, "used here")
+                    .with_label(at, "moved here, but not on every path reaching the use");
+                if let Some(hint) = copy_hint {
+                    e = e.with_note(hint);
+                }
+                e
+            }
         };
         self.push(err);
         // report the first offending use only. the value really is gone, but
@@ -530,12 +610,23 @@ impl<'a, 'c> Checker<'a, 'c> {
                 match self.ty_of(value) {
                     Some(ty) if n > 1 && !self.model.is_copy(&ty) => {
                         let shown = self.cx.show(&ty);
+                        let (label, mut note) = if self.model.has_drops(&ty) {
+                            ("it owns a resource",
+                             "every slot would own the same resource and each would \
+                              release it; build the array elementwise, cloning into \
+                              each slot, or repeat a value that owns nothing".to_string())
+                        } else {
+                            ("it does not implement `Copy`",
+                             "repeating a value copies it into every slot".to_string())
+                        };
+                        if let Some(hint) = self.model.copy_hint(&ty, self.cx) {
+                            note.push_str("; ");
+                            note.push_str(&hint);
+                        }
                         self.push(Error::new(span, format!(
                             "cannot repeat a '{}' into {} elements", shown, n))
-                            .with_label(value.span, "it owns a resource")
-                            .with_note("every slot would own the same resource and each would \
-                                        release it; build the array elementwise, cloning into \
-                                        each slot, or repeat a value that owns nothing"));
+                            .with_label(value.span, label)
+                            .with_note(note));
                     }
                     _ => {}
                 }
@@ -637,7 +728,7 @@ impl<'a, 'c> Checker<'a, 'c> {
         if matches!(base.value, ExprNode::Var(_)) { return; }
         if !matches!(self.root(base), Root::Temp) { return; }
         let Some(ty) = self.ty_of(base) else { return };
-        if self.model.is_copy(&ty) { return; }
+        if !self.model.has_drops(&ty) { return; }
         let shown = self.cx.show(&ty);
         self.push(Error::new(base.span, "cannot borrow this temporary")
             .with_label(base.span, format!("`{}` owns a resource", shown))
@@ -756,7 +847,7 @@ impl<'a, 'c> Checker<'a, 'c> {
         if matches!(e.value, ExprNode::Var(_)) { return; }
         if !matches!(self.root(e), Root::Temp) { return; }
         let Some(ty) = self.ty_of(e) else { return };
-        if self.model.is_copy(&ty) { return; }
+        if !self.model.has_drops(&ty) { return; }
         let span = e.span;
         // a typed placeholder to leave behind; it becomes the reference to the
         // spill local once its binding is known.
@@ -807,30 +898,46 @@ impl<'a, 'c> Checker<'a, 'c> {
                 } else {
                     format!("'{}'", name)
                 };
+                let (label, mut note) = if self.model.has_drops(&ty) {
+                    ("it owns a resource",
+                     "moving one field out of a value would leave the rest without \
+                      an owner; borrow it with '&' instead".to_string())
+                } else {
+                    ("it does not implement `Copy`",
+                     "moving one field out of a value is not allowed; borrow it with '&' instead".to_string())
+                };
+                if let Some(hint) = self.model.copy_hint(&ty, self.cx) {
+                    note.push_str("; ");
+                    note.push_str(&hint);
+                }
                 self.push(Error::new(e.span, format!(
                     "cannot move a '{}' out of a field of {}", shown, whose))
-                    .with_label(e.span, "it owns a resource")
-                    .with_note("moving one field out of a value would leave the rest without \
-                                an owner; borrow it with '&' instead"));
+                    .with_label(e.span, label)
+                    .with_note(note));
             }
             Root::Borrowed => {
                 let shown = self.cx.show(&ty);
+                let (label, mut note) = if self.model.has_drops(&ty) {
+                    ("it owns a resource",
+                     "the place it is moved out of would be left invalid; borrow it \
+                      with '&' instead".to_string())
+                } else {
+                    ("it does not implement `Copy`",
+                     "the place it is moved out of would be left invalid; borrow it \
+                      with '&' instead".to_string())
+                };
+                if let Some(hint) = self.model.copy_hint(&ty, self.cx) {
+                    note.push_str("; ");
+                    note.push_str(&hint);
+                }
                 self.push(Error::new(e.span, format!(
                     "cannot move a '{}' out of a pointer or an element", shown))
-                    .with_label(e.span, "it owns a resource")
-                    .with_note("the place it is moved out of would be left invalid; borrow it \
-                                with '&' instead"));
+                    .with_label(e.span, label)
+                    .with_note(note));
             }
             // a value nobody else names; ownership travels with it.
             Root::Temp => {}
         }
-    }
-
-    /// Whether `e` reads binding `b` anywhere.
-    fn reads(&self, e: &Expr<'a>, b: Binding<'a>) -> bool {
-        let mut found = false;
-        self.walk_reads(e, &mut |x| if x == b { found = true; });
-        found
     }
 
     /// The first binding `e` reads that is owned by a scope about to be unwound.
@@ -1395,7 +1502,7 @@ impl<'a, 'c> Checker<'a, 'c> {
                 }
                 // a produced owner that is never bound has no owner to destroy it.
                 if let Some(ty) = self.ty_of(&e)
-                    && !self.model.is_copy(&ty) && matches!(self.root(&e), Root::Temp) {
+                    && self.model.has_drops(&ty) && matches!(self.root(&e), Root::Temp) {
                         let shown = self.cx.show(&ty);
                         self.push(Error::new(span, format!(
                             "this '{}' owns a resource but is discarded without an owner", shown))
@@ -1434,40 +1541,68 @@ impl<'a, 'c> Checker<'a, 'c> {
                 match self.root(&left) {
                     // overwriting a whole local (not a match payload view): its
                     // old value, if it still has one, has to be destroyed first.
+                    // Evaluate the RHS into a temp first so `x = f(&x)` reads
+                    // the live old value and a diverging RHS (`x = opt else {
+                    // return }`) leaves `x` intact.
                     Root::Whole(b) if !self.payload_src.contains_key(&b) => {
-                        if self.slot(b).is_some() {
-                            if self.reads(&value, b) {
-                                let name = self.binding_name(b);
-                                self.push(Error::new(span, format!("cannot overwrite '{}'", name))
-                                    .with_label(span, "the new value reads what it replaces")
-                                    .with_note("it owns a resource that must be destroyed \
-                                                first; bind the new value with `let` before \
-                                                assigning"));
-                            } else {
-                                let (i, j) = self.find_slot(b).unwrap();
-                                let drops = self.destroy(i, j, span);
-                                out.extend(drops);
-                            }
-                        }
+                        let drops = if let Some((i, j)) = self.find_slot(b) {
+                            self.destroy(i, j, span)
+                        } else {
+                            Vec::new()
+                        };
                         // whatever it held before, it holds a fresh value now.
                         if self.moved.remove(&b).is_some() {
                             self.reinit_spans.insert(b, span);
                         }
+                        if !drops.is_empty()
+                            && let Some(ty) = self.ty_of(&left)
+                        {
+                            let (val_decl, val_bind) = self.declare_stmt(ASSIGN_VAL, ty.clone(), value, span);
+                            out.push(val_decl);
+                            out.extend(drops);
+                            let val_read = self.var(ASSIGN_VAL, &ty, val_bind, span);
+                            out.push(Metadata { span, id, value: StmtNode::Assign { left, value: val_read } });
+                            return false;
+                        }
                     }
                     _ => {
-                        // the left side is read: `x.f = ...` needs a live `x`,
-                        // and overwriting an owning field, deref, or match
-                        // payload view in place would leak the replaced value.
+                        // the left side is read: `x.f = ...` needs a live `x`.
+                        // If the place owns a resource, evaluate the RHS first,
+                        // address the place once, destroy the old value in
+                        // place, and then store the new value.
                         self.visit(&mut left);
                         if let Some(ty) = self.ty_of(&left)
-                            && !self.model.is_copy(&ty) {
-                                let shown = self.cx.show(&ty);
-                                self.push(Error::new(span, format!(
-                                    "cannot overwrite a '{}' in place", shown))
-                                    .with_label(span, "it owns a resource")
-                                    .with_note("the value being replaced would never be \
-                                                destroyed"));
+                            && !self.model.is_copy(&ty)
+                        {
+                            let drops = self.model.drops_for(&ty);
+                            if !drops.is_empty() {
+                                let (val_decl, val_bind) = self.declare_stmt(ASSIGN_VAL, ty.clone(), value, span);
+                                out.push(val_decl);
+
+                                let ptr_ty = Type::Pointer(Box::new(ty.clone()));
+                                let addr = self.expr(
+                                    ExprNode::Unary { op: UnaryOp::AddrOf, operand: Box::new(left) },
+                                    ptr_ty.clone(), span);
+                                let (dst_decl, dst_bind) = self.declare_stmt(ASSIGN_DST, ptr_ty.clone(), addr, span);
+                                out.push(dst_decl);
+
+                                for path in &drops {
+                                    let dst_read = self.var(ASSIGN_DST, &ptr_ty, dst_bind, span);
+                                    let place = self.expr(
+                                        ExprNode::Unary { op: UnaryOp::Deref, operand: Box::new(dst_read) },
+                                        ty.clone(), span);
+                                    out.push(self.delete_at(place, ty.clone(), path, span));
+                                }
+
+                                let dst_read = self.var(ASSIGN_DST, &ptr_ty, dst_bind, span);
+                                let dst_place = self.expr(
+                                    ExprNode::Unary { op: UnaryOp::Deref, operand: Box::new(dst_read) },
+                                    ty.clone(), span);
+                                let val_read = self.var(ASSIGN_VAL, &ty, val_bind, span);
+                                out.push(Metadata { span, id, value: StmtNode::Assign { left: dst_place, value: val_read } });
+                                return false;
                             }
+                        }
                     }
                 }
                 out.push(Metadata { span, id, value: StmtNode::Assign { left, value } });
@@ -1920,6 +2055,7 @@ pub fn ownership_check<'a>(
     program: &mut [TopLevel<'a>],
     cx: &mut Context<'a>,
     delete_trait: Option<DefId>,
+    copy_trait: Option<DefId>,
     impls: &[ImplDecl<'a>],
 ) -> Result<(), Vec<Error>> {
     let mut deletes: HashMap<DefId, &'a str> = HashMap::new();
@@ -1980,6 +2116,9 @@ pub fn ownership_check<'a>(
         enums: cx.enums.clone(),
         delete_fns: deletes.values().copied().collect(),
         deletes,
+        copy_trait,
+        impls: impls.to_vec(),
+        instances: cx.instances.clone(),
     };
 
     let mut errors: Vec<Error> = Vec::new();

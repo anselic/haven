@@ -5,6 +5,7 @@
 import std/iter { Iterator }
 import std/option { Option }
 
+@derive(Copy)
 struct RangeIter { cur: i32, end: i32 }
 
 extend RangeIter: Iterator {

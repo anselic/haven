@@ -32,6 +32,7 @@ extern rt_proc_capture(program: str, args: *str, nargs: u64,
 extern rt_proc_strerror(code: i32) -> str with Alloc
 
 /// Process launch error wrapping a C `errno`.
+@derive(Copy, Clone, Eq)
 pub struct ProcError {
     code: i32,
 
@@ -43,6 +44,7 @@ pub struct ProcError {
 }
 
 /// Captured exit code, stdout, and stderr from a child process.
+@derive(Clone, Eq)
 pub struct Output {
     code:   i32,
     stdout: String,

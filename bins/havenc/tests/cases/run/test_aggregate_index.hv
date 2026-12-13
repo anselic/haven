@@ -14,6 +14,7 @@
 import std/alloc { realloc, dealloc }
 
 // wider than a pointer, so a word-sized stride would overlap elements
+@derive(Copy)
 struct V3 { x: i32, y: i32, z: i32 }
 
 fn sum(v: V3) -> i32 { return v.x + v.y + v.z }

@@ -32,6 +32,7 @@ extern rt_fs_is_dir(path: str) -> i32 with IO
 extern rt_fs_strerror(code: i32) -> str with Alloc
 
 /// Filesystem error wrapping a C `errno`.
+@derive(Copy, Clone, Eq)
 pub struct FsError {
     code: i32,
 

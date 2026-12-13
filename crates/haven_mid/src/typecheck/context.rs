@@ -219,6 +219,8 @@ pub struct Context<'a> {
     /// nothing that owns anything - never that the lookup failed, which the
     /// module loader rejects outright.
     pub delete_trait: Option<DefId>,
+    /// `Copy` - marks a type as bitwise-copyable instead of move-only.
+    pub copy_trait: Option<DefId>,
     /// `Eq` and `Ord`, which `==` and `<` dispatch through on a type the
     /// machine can't compare by itself.
     pub eq_trait: Option<DefId>,
@@ -335,6 +337,7 @@ impl<'a> Context<'a> {
             method_calls: HashMap::new(),
             traits: HashMap::new(),
             delete_trait: None,
+            copy_trait: None,
             eq_trait: None,
             ord_trait: None,
             option_enum: None,
@@ -415,7 +418,7 @@ impl<'a> Context<'a> {
                 .and_then(|def| def.assoc_type(assoc))
                 .is_some_and(|decl| decl.bounds.iter().any(|bound| bound.def == trait_));
         }
-        haven_common::ast::implements(&self.impls, scope, &ty, trait_)
+        haven_common::ast::implements(&self.impls, scope, self.copy_trait, &ty, trait_)
     }
 
     /// Resolve associated-type projections as far as the current generic scope
@@ -489,7 +492,7 @@ impl<'a> Context<'a> {
                         let params = param_names(&imp.generics);
                         let mut u = Unified::default();
                         if !unify(&imp.self_ty, &lookup, &params, &mut u)
-                            || !bounds_hold(&self.impls, scope, &imp.generics, &u) {
+                            || !bounds_hold(&self.impls, scope, self.copy_trait, &imp.generics, &u) {
                             continue;
                         }
                         if let Some((_, bound)) = imp.assoc_bindings.iter()

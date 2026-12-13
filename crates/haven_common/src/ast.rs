@@ -1407,6 +1407,11 @@ pub const KNOWN_ATTRIBUTES: &[AttrSpec] = &[
         name: "repr", value: AttrValue::Optional, values: None,
         targets: &[AttrTarget::Struct, AttrTarget::Enum],
     },
+    AttrSpec {
+        name: "derive", value: AttrValue::List,
+        values: Some(&["Copy", "Clone", "Eq", "Ord"]),
+        targets: &[AttrTarget::Struct, AttrTarget::Enum],
+    },
     // codegen hints, forwarded to LLVM as function attributes / fast-math
     // flags (see `haven_back::llvm::emit_function`). The value sets are the
     // ones codegen matches on; anything else there is unreachable by this check.
@@ -1644,15 +1649,17 @@ pub type ParamBounds<'a> = std::collections::HashMap<&'a str, Vec<DefId>>;
 pub fn bounds_hold<'a>(
     impls: &[ImplDecl<'a>],
     scope: &ParamBounds<'a>,
+    copy_trait: Option<DefId>,
     generics: &[GenericParam<'a>],
     u: &Unified<'a>,
 ) -> bool {
-    bounds_hold_inner(impls, scope, generics, u, &mut Vec::new())
+    bounds_hold_inner(impls, scope, copy_trait, generics, u, &mut Vec::new())
 }
 
 fn bounds_hold_inner<'a>(
     impls: &[ImplDecl<'a>],
     scope: &ParamBounds<'a>,
+    copy_trait: Option<DefId>,
     generics: &[GenericParam<'a>],
     u: &Unified<'a>,
     visiting: &mut Vec<(Type<'a>, DefId)>,
@@ -1660,7 +1667,7 @@ fn bounds_hold_inner<'a>(
     generics.iter().all(|g| match g {
         GenericParam::Type { name, bounds } => match u.types.get(name) {
             Some(arg) => bounds.iter()
-                .all(|b| implements_inner(impls, scope, arg, b.def, visiting)),
+                .all(|b| implements_inner(impls, scope, copy_trait, arg, b.def, visiting)),
             None => true,
         },
         GenericParam::Const(_, _) => true,
@@ -1671,18 +1678,24 @@ fn bounds_hold_inner<'a>(
 /// Symbolic parameters use the bounds in `scope`. Conditional impls may recurse
 /// through other conformance questions; `visiting` prevents cyclic blanket
 /// assumptions from proving each other or overflowing the solver.
+///
+/// When `Some(trait_) == copy_trait`, built-in value types (primitives,
+/// pointers, slices, SIMD vectors, `str`, fn pointers, `!`, and arrays/tuples
+/// of `Copy` elements) satisfy `Copy` automatically without explicit impls.
 pub fn implements<'a>(
     impls: &[ImplDecl<'a>],
     scope: &ParamBounds<'a>,
+    copy_trait: Option<DefId>,
     ty: &Type<'a>,
     trait_: DefId,
 ) -> bool {
-    implements_inner(impls, scope, ty, trait_, &mut Vec::new())
+    implements_inner(impls, scope, copy_trait, ty, trait_, &mut Vec::new())
 }
 
 fn implements_inner<'a>(
     impls: &[ImplDecl<'a>],
     scope: &ParamBounds<'a>,
+    copy_trait: Option<DefId>,
     ty: &Type<'a>,
     trait_: DefId,
     visiting: &mut Vec<(Type<'a>, DefId)>,
@@ -1692,6 +1705,25 @@ fn implements_inner<'a>(
     // instantiation of the enclosing item is separately checked against.
     if let Type::Param(p) = ty {
         return scope.get(p).is_some_and(|bs| bs.contains(&trait_));
+    }
+    if Some(trait_) == copy_trait {
+        match ty {
+            Type::Opaque | Type::Bool
+            | Type::Int8 | Type::Int16 | Type::Int32 | Type::Int64
+            | Type::Uint8 | Type::Uint16 | Type::Uint32 | Type::Uint64
+            | Type::Float32 | Type::Float64
+            | Type::Str | Type::Never
+            | Type::Pointer(_) | Type::Slice(_) | Type::Simd(..)
+            | Type::Function { .. } => return true,
+            Type::Array(inner, _) => {
+                return implements_inner(impls, scope, copy_trait, inner, trait_, visiting);
+            }
+            Type::Tuple(fields) => {
+                return fields.iter()
+                    .all(|f| implements_inner(impls, scope, copy_trait, f, trait_, visiting));
+            }
+            Type::Named { .. } | Type::Path { .. } | Type::Projection { .. } | Type::Var(_) | Type::Param(_) => {}
+        }
     }
     let Some(head) = TyHead::of(ty) else { return false };
     if visiting.iter().any(|(seen_ty, seen_trait)| seen_ty == ty && *seen_trait == trait_) {
@@ -1710,7 +1742,7 @@ fn implements_inner<'a>(
         // `u` binds the impl's parameters to types written in *the caller's*
         // parameter space, so the same `scope` keeps applying as this recurses.
         unify(&i.self_ty, ty, &params, &mut u)
-            && bounds_hold_inner(impls, scope, &i.generics, &u, visiting)
+            && bounds_hold_inner(impls, scope, copy_trait, &i.generics, &u, visiting)
     });
     visiting.pop();
     implemented

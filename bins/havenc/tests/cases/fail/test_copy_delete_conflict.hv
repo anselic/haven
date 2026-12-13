@@ -1,0 +1,15 @@
+// A type that implements `Delete` cannot also implement `Copy`.
+//@ error: cannot implement `Copy` because it implements `Delete`
+
+@derive(Copy)
+struct Res { id: i32 }
+
+extend Res: Delete {
+    fn delete(*self) {}
+}
+
+@export
+fn main() -> i32 {
+    let r = Res { id: 1 }
+    return r.id
+}

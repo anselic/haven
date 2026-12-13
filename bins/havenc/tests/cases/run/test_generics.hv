@@ -2,6 +2,7 @@
 // Each distinct instantiation reachable from a concrete call site is
 // materialized into its own function (e.g. `id::<i32>` -> `id$i32`).
 
+@derive(Copy)
 struct Vec2 { x: f32, y: f32 }
 
 // same generic instantiated at multiple types

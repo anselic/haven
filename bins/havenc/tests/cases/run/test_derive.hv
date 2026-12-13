@@ -1,0 +1,97 @@
+// `@derive(Copy, Clone, Eq, Ord)` on structs (plain, empty, generic) and enums
+// (fieldless, unit/tuple/struct variants, generic), plus `where T: Copy` bounds.
+
+@derive(Copy, Clone, Eq, Ord)
+struct Point { x: i32, y: i32 }
+
+@derive(Copy, Clone, Eq, Ord)
+struct Empty {}
+
+@derive(Copy, Clone, Eq, Ord)
+struct Pair<T> { a: T, b: T }
+
+@derive(Copy, Clone, Eq, Ord)
+enum Color { Red, Green, Blue }
+
+@derive(Copy, Clone, Eq, Ord)
+enum Shape {
+    None,
+    Circle(i32),
+    Rect { w: i32, h: i32 },
+}
+
+@derive(Copy, Clone, Eq, Ord)
+enum Maybe<T> {
+    Nothing,
+    Just(T),
+}
+
+fn dup<T: Copy>(x: T) -> (T, T) {
+    return (x, x)
+}
+
+@export
+fn main() -> i32 {
+    // Plain struct: Copy, Clone, Eq, Ord
+    let p1 = Point { x: 1, y: 2 }
+    let p2 = p1                 // Copy: p1 stays live
+    let p3 = p1.clone()
+    let p4 = Point { x: 1, y: 5 }
+    println(p1 == p2)           // true
+    println(p1 == p3)           // true
+    println(p1 < p4)            // true
+    println(p4 > p1)            // true
+
+    // Empty struct
+    let e1 = Empty {}
+    let e2 = e1.clone()
+    println(e1 == e2)           // true
+    println(e1 < e2)            // false
+
+    // Generic struct with Copy (i32) and non-Copy owning (String)
+    let pi = Pair::<i32> { a: 3, b: 4 }
+    let pi2 = pi
+    println(pi == pi2)          // true
+
+    let ps1 = Pair::<String> { a: String::from_str("aa"), b: String::from_str("bb") }
+    let ps2 = ps1.clone()
+    println(ps1 == ps2)         // true
+    let ps3 = Pair::<String> { a: String::from_str("aa"), b: String::from_str("bc") }
+    println(ps1 < ps3)          // true
+
+    // Fieldless enum
+    let c1 = Color::Red
+    let c2 = c1
+    let c3 = Color::Blue
+    println(c1 == c2)           // true
+    println(c1 < c3)            // true
+    println(c3 > Color::Green)  // true
+
+    // Data enum with unit, tuple, and struct variants
+    let s0 = Shape::None
+    let s1 = Shape::Circle(5)
+    let s2 = Shape::Circle(9)
+    let s3 = Shape::Rect { w: 2, h: 3 }
+    let s4 = s3.clone()
+    println(s0 < s1)            // true
+    println(s1 < s2)            // true
+    println(s2 < s3)            // true
+    println(s3 == s4)           // true
+
+    // Generic enum
+    let m1: Maybe<i32> = Maybe::Just(10)
+    let m2 = m1
+    let m3: Maybe<i32> = Maybe::Nothing
+    println(m1 == m2)           // true
+    println(m3 < m1)            // true
+
+    // `T: Copy` generic bound on built-in and derived types
+    let di = dup::<i32>(7)
+    println(di.0 + di.1)        // 14
+    let dp = dup::<Point>(p1)
+    println(dp.0 == dp.1)       // true
+    let dt = dup::<(i32, i32)>((1, 2))
+    println(dt.0.0 + dt.1.1)    // 3
+
+    return 0
+}

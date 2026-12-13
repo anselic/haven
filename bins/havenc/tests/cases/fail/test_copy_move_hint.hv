@@ -1,0 +1,15 @@
+// User structs are move-only by default; when all fields are Copy and the
+// type has no Delete impl, the error hints to add `@derive(Copy)`.
+//@ error: add `@derive(Copy)` to `Point`
+
+struct Point { x: i32, y: i32 }
+
+fn take(p: Point) -> i32 { return p.x }
+
+@export
+fn main() -> i32 {
+    let p = Point { x: 1, y: 2 }
+    let a = take(p)
+    let b = take(p)
+    return a + b
+}

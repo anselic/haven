@@ -1504,6 +1504,10 @@ fn parse_module<'a>(file: FileId, src: &'a str, arena: &'a Bump,
     strip_cfg(&mut items);
     strip_import_cfg(&mut imports);
 
+    // expand `@derive(Copy, Clone, Eq, Ord)` into `extend` blocks before
+    // `lower_methods` desugars them.
+    crate::derive::expand_derives(&mut items, arena);
+
     // desugar `extend`/method blocks into functions before anything else looks at
     // the items.
     let (method_errs, impls, methods) = lower_methods(&mut items, arena);
@@ -3833,6 +3837,8 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
 
             let slot = match item {
                 "delete" => &mut lang.delete,
+                "copy" => &mut lang.copy,
+                "clone" => &mut lang.clone,
                 "eq" => &mut lang.eq,
                 "ord" => &mut lang.ord,
                 "option" => &mut lang.option,

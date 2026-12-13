@@ -167,7 +167,7 @@ pub fn concretize<'a>(program: &mut Program<'a>, arena: &'a Bump)
     // owner exactly once. Runs where every type's `Copy`-ness is decidable,
     // and before effects, so a `without Alloc` function is judged on the
     // destructors it actually ends up calling.
-    own::ownership_check(&mut concrete, &mut cx, defs.lang().delete, impls)
+    own::ownership_check(&mut concrete, &mut cx, defs.lang().delete, defs.lang().copy, impls)
         .map_err(|errs| errors("Ownership error", &errs))?;
 
     effects::check_program(&concrete, defs, &cx.node_types)
