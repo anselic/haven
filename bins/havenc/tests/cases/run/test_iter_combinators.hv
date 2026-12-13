@@ -4,6 +4,13 @@
 import std/iter { empty, once, repeat_n, range, range_u64 }
 import std/ring { Ring }
 
+fn is_even(x: *i64) -> bool = *x % 2 == 0
+fn is_positive(x: *i64) -> bool = *x > 0
+fn is_gt_5(x: *i64) -> bool = *x > 5
+fn double_i64(x: i64) -> i64 = x * 2
+fn add_i64(acc: i64, x: i64) -> i64 = acc + x
+fn deref_double(p: *i32) -> i32 = *p * 2
+
 fn main() -> i32 {
     let v: Vec<i32> = Vec::new::<i32>()
     v.push(10)
@@ -76,6 +83,26 @@ fn main() -> i32 {
         rsum += x
     }
     println(rsum) // 21
+
+    // map, filter, fold, any, all, find, collect
+    let evens = range(1, 7).filter(is_even).map::<i64>(double_i64).collect()
+    println(evens.len()) // 3
+    let evens_it = evens.into_iter()
+    println(evens_it.fold::<i64>(0, add_i64)) // 4 + 8 + 12 = 24
+
+    let r_any = range(1, 10)
+    println(r_any.any(is_gt_5)) // true
+    let r_all = range(1, 5)
+    println(r_all.all(is_positive)) // true
+    let r_find = range(1, 10)
+    println(r_find.find(is_gt_5).unwrap()) // 6
+
+    // Vec::map backed by iter().map()
+    let nums: Vec<i32> = Vec::new::<i32>()
+    nums.push(3)
+    nums.push(4)
+    let doubled = nums.map::<i32>(deref_double)
+    println(*doubled.get_ptr(0).unwrap() + *doubled.get_ptr(1).unwrap()) // 14
 
     return 0
 }

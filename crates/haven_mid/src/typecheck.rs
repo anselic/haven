@@ -484,10 +484,13 @@ fn check_toplevel<'a>(
                 GenericParam::Const(n, _) => Some(*n),
                 GenericParam::Type { .. } => None,
             }).collect();
+            let prev_bounds = std::mem::replace(
+                &mut cx.generic_bounds, expand_param_bounds(&cx.traits, generics));
             // ensure no duplicate field names and that referenced struct types exist
             let mut seen = std::collections::HashSet::new();
             for (field_name, field_ty) in fields {
                 if !seen.insert(*field_name) {
+                    cx.generic_bounds = prev_bounds;
                     return Err(Error::new(node.span, format!(
                         "Duplicate field '{}' in struct '{}'", field_name, shown)));
                 }
@@ -495,6 +498,7 @@ fn check_toplevel<'a>(
                 // aren't reported as unknown struct names.
                 let resolved = field_ty.clone();
                 if let Err(msg) = check_type_resolves(cx, &resolved) {
+                    cx.generic_bounds = prev_bounds;
                     return Err(Error::new(node.span, format!(
                         "in field '{}' of struct '{}': {}", field_name, shown, msg))
                         .with_label(node.span, format!("field '{}'", field_name)));
@@ -502,11 +506,13 @@ fn check_toplevel<'a>(
                 // every `ConstVal::Param` in the field (an `[T; N]` size) must name
                 // one of the struct's declared const params.
                 if let Err(msg) = check_const_scope(&const_params, &resolved) {
+                    cx.generic_bounds = prev_bounds;
                     return Err(Error::new(node.span, format!(
                         "in field '{}' of struct '{}': {}", field_name, shown, msg))
                         .with_label(node.span, format!("field '{}'", field_name)));
                 }
             }
+            cx.generic_bounds = prev_bounds;
         }
 
         TopLevelNode::Global { def, ty, value, .. } => {

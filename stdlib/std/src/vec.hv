@@ -155,21 +155,15 @@ pub struct Vec<T> {
 
     /// Call `f` with a pointer to each element in order.
     pub fn for_each(*self, f: fn(*T)) {
-        let i: u64 = 0u64
-        while i < self.len {
-            f(self.get_ptr(i).unwrap())
-            i += 1u64
-        }
+        let it = self.iter()
+        it.for_each(f)
     }
 
     /// Transform each element with `f` into a new `Vec<U>`.
     pub fn map<U>(*self, f: fn(*T) -> U) -> Vec<U> {
         let result: Vec<U> = Vec::<U>::with_capacity(self.len)
-        let i: u64 = 0u64
-        while i < self.len {
-            let value: U = f(self.get_ptr(i).unwrap())
+        for value in self.iter().map::<U>(f) {
             result.push(value)
-            i += 1u64
         }
         return result
     }
@@ -282,6 +276,17 @@ extend Vec<T>: IntoIterator {
         self.len = 0u64
         self.cap = 0u64
         return iter
+    }
+}
+
+extend I where I: Iterator {
+    /// Collect every item from this iterator into a new `Vec`.
+    pub fn collect(self) -> Vec<I::Item> {
+        let result: Vec<I::Item> = Vec::<I::Item>::new()
+        for item in self {
+            result.push(item)
+        }
+        return result
     }
 }
 

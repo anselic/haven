@@ -220,6 +220,72 @@ extend Cycle<I>: Iterator where I: Iterator + Clone {
     }
 }
 
+/// Transforms each item of `iter` with `f`.
+pub struct Map<I: Iterator, U> {
+    iter: I,
+    f: fn(I::Item) -> U,
+}
+
+extend Map<I, U>: Iterator where I: Iterator {
+    type Item = U
+
+    fn next(*self) -> Option<U> {
+        match self.iter.next() {
+            .Some(v) -> { return Option::Some((self.f)(v)) }
+            .None -> { return Option::None }
+        }
+    }
+}
+
+extend Map<I, U>: DoubleEndedIterator where I: DoubleEndedIterator {
+    fn next_back(*self) -> Option<U> {
+        match self.iter.next_back() {
+            .Some(v) -> { return Option::Some((self.f)(v)) }
+            .None -> { return Option::None }
+        }
+    }
+}
+
+extend Map<I, U>: ExactSizeIterator where I: ExactSizeIterator {
+    fn len(*self) -> u64 = self.iter.len()
+}
+
+/// Yields only items for which `pred(&item)` returns `true`.
+pub struct Filter<I: Iterator> {
+    iter: I,
+    pred: fn(*I::Item) -> bool,
+}
+
+extend Filter<I>: Iterator where I: Iterator {
+    type Item = I::Item
+
+    fn next(*self) -> Option<I::Item> {
+        while true {
+            match self.iter.next() {
+                .Some(v) -> {
+                    if (self.pred)(&v) { return Option::Some(v) }
+                }
+                .None -> { return Option::None }
+            }
+        }
+        return Option::None
+    }
+}
+
+extend Filter<I>: DoubleEndedIterator where I: DoubleEndedIterator {
+    fn next_back(*self) -> Option<I::Item> {
+        while true {
+            match self.iter.next_back() {
+                .Some(v) -> {
+                    if (self.pred)(&v) { return Option::Some(v) }
+                }
+                .None -> { return Option::None }
+            }
+        }
+        return Option::None
+    }
+}
+
 // --- Sources -----------------------------------------------------------------
 
 /// An iterator that yields nothing.
@@ -414,6 +480,75 @@ extend I where I: Iterator {
     /// Pair items from `self` and `other` until either iterator ends.
     pub fn zip<B: Iterator>(self, other: B) -> Zip<I, B> without Alloc =
         Zip::<I, B> { a: self, b: other }
+
+    /// Lazily transform each yielded item with `f`.
+    pub fn map<U>(self, f: fn(I::Item) -> U) -> Map<I, U> without Alloc =
+        Map::<I, U> { iter: self, f: f }
+
+    /// Lazily yield only items for which `pred(&item)` returns `true`.
+    pub fn filter(self, pred: fn(*I::Item) -> bool) -> Filter<I> without Alloc =
+        Filter::<I> { iter: self, pred: pred }
+
+    /// Call `f` on every yielded item in order.
+    pub fn for_each(*self, f: fn(I::Item)) {
+        while true {
+            match self.next() {
+                .Some(v) -> { f(v) }
+                .None -> { return }
+            }
+        }
+    }
+
+    /// Fold every item into an accumulator starting from `init`.
+    pub fn fold<B>(*self, init: B, f: fn(B, I::Item) -> B) -> B {
+        let acc: B = init
+        while true {
+            match self.next() {
+                .Some(v) -> { acc = f(acc, v) }
+                .None -> { return acc }
+            }
+        }
+        return acc
+    }
+
+    /// Return `true` if `pred(&item)` holds for any yielded item (short-circuits).
+    pub fn any(*self, pred: fn(*I::Item) -> bool) -> bool {
+        while true {
+            match self.next() {
+                .Some(v) -> {
+                    if pred(&v) { return true }
+                }
+                .None -> { return false }
+            }
+        }
+        return false
+    }
+
+    /// Return `true` if `pred(&item)` holds for every yielded item (short-circuits).
+    pub fn all(*self, pred: fn(*I::Item) -> bool) -> bool {
+        while true {
+            match self.next() {
+                .Some(v) -> {
+                    if !pred(&v) { return false }
+                }
+                .None -> { return true }
+            }
+        }
+        return true
+    }
+
+    /// Return the first yielded item for which `pred(&item)` returns `true`.
+    pub fn find(*self, pred: fn(*I::Item) -> bool) -> Option<I::Item> {
+        while true {
+            match self.next() {
+                .Some(v) -> {
+                    if pred(&v) { return Option::Some(v) }
+                }
+                .None -> { return Option::None }
+            }
+        }
+        return Option::None
+    }
 
     /// Consume the iterator and return the number of items yielded.
     pub fn count(*self) -> u64 {
