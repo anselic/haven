@@ -5,7 +5,7 @@
 pub import option { Option }
 pub import clone { Clone }
 pub import result { Result }
-pub import iter { IntoIterator, Iterator }
+pub import iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator }
 pub import cmp { Eq, Ord, Ordering }
 
 import math

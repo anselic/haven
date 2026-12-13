@@ -28,7 +28,7 @@ pub import vec { Vec }
 pub import core { Delete, abort, slice_len, slice_slice }
 pub import core/result { Result }
 pub import core/option { Option }
-pub import core/iter { IntoIterator, Iterator }
+pub import core/iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator }
 pub import core/cmp { Eq, Ord, Ordering }
 
 pub import core/option

@@ -737,9 +737,13 @@ pub(crate) fn subst_self_assoc<'a>(
 ) -> Type<'a> {
     match ty {
         Type::Param(name) if *name == "Self" => self_ty.clone(),
-        Type::Projection { base, assoc: name, .. }
+        Type::Projection { base, trait_, assoc: name }
             if matches!(base.as_ref(), Type::Param("Self")) =>
-            assoc.get(name).cloned().unwrap_or_else(|| ty.clone()),
+            assoc.get(name).cloned().unwrap_or_else(|| Type::Projection {
+                base: Box::new(self_ty.clone()),
+                trait_: *trait_,
+                assoc: name,
+            }),
         Type::Projection { base, trait_, assoc: name } => Type::Projection {
             base: Box::new(subst_self_assoc(base, self_ty, assoc)),
             trait_: *trait_,

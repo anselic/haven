@@ -38,7 +38,7 @@ pub enum Ordering {
 /// A type that is `Ord` should be `Eq` too, agreeing with `cmp` on what is
 /// `Equal`.
 @lang(ord)
-pub trait Ord {
+pub trait Ord: Eq {
     fn cmp(*self, other: *Self) -> Ordering
 
     fn lt(*self, other: *Self) -> bool {

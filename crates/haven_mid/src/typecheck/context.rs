@@ -81,11 +81,49 @@ pub struct TraitMethodSig<'a> {
 /// param's method call (`x.m()` where `x: T` and `T: Trait`).
 #[derive(Clone, Debug)]
 pub struct TraitDef<'a> {
+    pub supertraits: Vec<DefId>,
     pub methods: HashMap<&'a str, TraitMethodSig<'a>>,
     /// The trait's associated types and their bounds. Every conforming impl must
     /// bind all of them. A method signature retains `Self::Item` as a projection,
     /// which is substituted per impl during conformance.
     pub assoc_types: Vec<AssocTypeDecl<'a>>,
+}
+
+/// Expand trait `DefId`s to include all transitive supertraits, preserving
+/// breadth-first order and deduplicating (cycle-safe).
+pub(crate) fn expand_supertraits<'a>(
+    traits: &HashMap<DefId, TraitDef<'a>>,
+    roots: impl IntoIterator<Item = DefId>,
+) -> Vec<DefId> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    for id in roots {
+        if !out.contains(&id) { out.push(id); }
+    }
+    while i < out.len() {
+        if let Some(def) = traits.get(&out[i]) {
+            for &sup in &def.supertraits {
+                if !out.contains(&sup) { out.push(sup); }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Build a `ParamBounds` map from generic parameters, expanding every bound
+/// with its transitive supertraits.
+pub(crate) fn expand_param_bounds<'a>(
+    traits: &HashMap<DefId, TraitDef<'a>>,
+    generics: &[GenericParam<'a>],
+) -> ParamBounds<'a> {
+    generics.iter().filter_map(|g| match g {
+        GenericParam::Type { name, bounds } if !bounds.is_empty() => Some((
+            *name,
+            expand_supertraits(traits, bounds.iter().map(|b| b.def)),
+        )),
+        _ => None,
+    }).collect()
 }
 
 impl<'a> TraitDef<'a> {
@@ -389,7 +427,7 @@ impl<'a> Context<'a> {
         self.normalize_type_in_scope(ty, &self.generic_bounds)
     }
 
-    fn normalize_type_in_scope(
+    pub(crate) fn normalize_type_in_scope(
         &self,
         ty: &Type<'a>,
         scope: &ParamBounds<'a>,
@@ -407,7 +445,7 @@ impl<'a> Context<'a> {
                     Type::Projection { trait_: Some(owner), assoc, .. } => self.traits
                         .get(owner)
                         .and_then(|def| def.assoc_type(assoc))
-                        .map(|decl| decl.bounds.iter().map(|bound| bound.def).collect()),
+                        .map(|decl| expand_supertraits(&self.traits, decl.bounds.iter().map(|bound| bound.def))),
                     _ => None,
                 };
                 if let Some(bounds) = symbolic_bounds {

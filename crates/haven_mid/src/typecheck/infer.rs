@@ -164,7 +164,8 @@ fn resolve_bounded_method<'a>(
         Type::Projection { trait_: Some(owner), assoc, .. } => {
             let bounds = cx.traits.get(owner)
                 .and_then(|def| def.assoc_type(assoc))
-                .map(|decl| decl.bounds.iter().map(|bound| bound.def).collect())
+                .map(|decl| crate::typecheck::context::expand_supertraits(
+                    &cx.traits, decl.bounds.iter().map(|bound| bound.def)))
                 .unwrap_or_default();
             (subject.clone(), format!("associated type '{}'", cx.show(subject)), bounds)
         }
@@ -176,7 +177,8 @@ fn resolve_bounded_method<'a>(
             };
             let bounds = cx.traits.get(owner)
                 .and_then(|def| def.assoc_type(assoc))
-                .map(|decl| decl.bounds.iter().map(|bound| bound.def).collect())
+                .map(|decl| crate::typecheck::context::expand_supertraits(
+                    &cx.traits, decl.bounds.iter().map(|bound| bound.def)))
                 .unwrap_or_default();
             (normalized.clone(), format!("associated type '{}'", cx.show(&normalized)), bounds)
         }

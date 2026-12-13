@@ -1,0 +1,6 @@
+//@ error: does not fit in i8
+@export
+fn main() -> i32 {
+    let x: i8 = 128i8
+    return 0
+}

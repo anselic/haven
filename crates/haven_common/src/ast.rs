@@ -163,7 +163,11 @@ pub enum Binding<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token<'a> {
     Bool(bool),
-    Int8(i8), Int16(i16), Int32(i32), Int64(i64),
+    /// Suffixed signed integer literals carry their unsigned magnitude (up to
+    /// `MIN.unsigned_abs()`) so minimum values like `-128i8` or
+    /// `-9223372036854775808i64` can pass through the lexer; the parser folds a
+    /// leading `-` and checks the signed range.
+    Int8(u8), Int16(u16), Int32(u32), Int64(u64),
     Uint8(u8), Uint16(u16), Uint32(u32), Uint64(u64),
     Float32(f32), Float64(f64),
     /// An integer literal written without a width suffix (`0`, `255`). It has no
@@ -1872,6 +1876,10 @@ pub enum TopLevelNode<'a> {
         def: DefId,
         is_pub: bool,
         attributes: Vec<Attribute<'a>>,
+        /// Required supertraits (`trait Sub: Super1 + Super2`). Every type that
+        /// implements this trait must also implement every supertrait, and any
+        /// generic bound `T: Sub` transitively implies `T: Super1`, `T: Super2`.
+        supertraits: Vec<NameRef<'a>>,
         /// Associated types the trait requires (`type Item;` or
         /// `type IntoIter: Iterator;`). Each stands for a per-impl type that a
         /// method signature refers to as a `Self::Item` projection. Every
@@ -1986,8 +1994,13 @@ impl<'a> Display for TopLevelNode<'a> {
                 }).collect::<String>();
                 write!(f, "extend {}{}{} {{\n{}{}}}", target, trait_str, where_str, assoc_str, methods_str)
             },
-            TopLevelNode::Trait { name, is_pub, assoc_types, methods, .. } => {
+            TopLevelNode::Trait { name, is_pub, supertraits, assoc_types, methods, .. } => {
                 let pub_str = if *is_pub { "pub " } else { "" };
+                let super_str = if supertraits.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", supertraits.iter().map(ToString::to_string).collect::<Vec<_>>().join(" + "))
+                };
                 let assoc_str = assoc_types.iter()
                     .map(|decl| format!("    type {};\n", decl)).collect::<String>();
                 let methods_str = methods.iter().map(|m| {
@@ -2008,7 +2021,7 @@ impl<'a> Display for TopLevelNode<'a> {
                     format!("    fn {}({}{}{}) -> {}{}\n",
                         m.name, recv, sep, params_str, m.return_type, tail)
                 }).collect::<String>();
-                write!(f, "{}trait {} {{\n{}{}}}", pub_str, name, assoc_str, methods_str)
+                write!(f, "{}trait {}{} {{\n{}{}}}", pub_str, name, super_str, assoc_str, methods_str)
             },
         }
     }

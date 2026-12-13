@@ -21,7 +21,7 @@
 import alloc { alloc, realloc, dealloc }
 import core { slice_from_raw }
 import core/option { Option }
-import core/iter { IntoIterator, Iterator }
+import core/iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator }
 import core/cmp { Ord, Ordering }
 import core/sort
 
@@ -182,26 +182,42 @@ pub struct Vec<T> {
 
     /// Return a borrowing iterator yielding `*T` front to back.
     @noalias
-    pub fn iter(*self) -> VecIter<T> without Alloc = VecIter::<T> { vec: self, pos: 0u64 }
+    pub fn iter(*self) -> VecIter<T> without Alloc = VecIter::<T> { vec: self, pos: 0u64, end: self.len() }
 }
 
 /// Borrowing iterator over `Vec<T>`. Do not mutate length or capacity while iterating.
 pub struct VecIter<T> {
     vec: *Vec<T>,
     pos: u64,
+    end: u64,
 }
 
 extend VecIter<T>: Iterator {
     type Item = *T
     @noalias
     fn next(*self) -> Option<*T> without Alloc {
-        if self.pos >= self.vec.len() {
+        if self.pos >= self.end {
             return Option::None
         }
         let p: *T = self.vec.get_ptr(self.pos).unwrap()
         self.pos += 1u64
         return Option::Some(p)
     }
+}
+
+extend VecIter<T>: DoubleEndedIterator {
+    @noalias
+    fn next_back(*self) -> Option<*T> without Alloc {
+        if self.pos >= self.end {
+            return Option::None
+        }
+        self.end -= 1u64
+        return Option::Some(self.vec.get_ptr(self.end).unwrap())
+    }
+}
+
+extend VecIter<T>: ExactSizeIterator {
+    fn len(*self) -> u64 without Alloc = self.end - self.pos
 }
 
 /// Owning iterator over `Vec<T>`. Drops unyielded elements and frees the buffer on drop.
@@ -224,6 +240,21 @@ extend VecIntoIter<T>: Iterator {
         self.pos += 1u64
         return Option::Some(value)
     }
+}
+
+extend VecIntoIter<T>: DoubleEndedIterator {
+    @noalias
+    fn next_back(*self) -> Option<T> {
+        if self.pos >= self.len {
+            return Option::None
+        }
+        self.len -= 1u64
+        return Option::Some(ptr_read::<T>(&self.data[self.len]))
+    }
+}
+
+extend VecIntoIter<T>: ExactSizeIterator {
+    fn len(*self) -> u64 without Alloc = self.len - self.pos
 }
 
 extend VecIntoIter<T>: Delete {

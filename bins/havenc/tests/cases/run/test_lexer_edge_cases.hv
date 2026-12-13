@@ -1,0 +1,48 @@
+// End-to-end check for semicolon-less lexer edge cases:
+// - soft keywords (in, type, with, without) ending statements
+// - no spurious newline after `>>`
+// - integer literals with float suffixes (`1f32`, `2f64`)
+// - minimum signed integer literals (`-128i8`, `-32768i16`, `-2147483648i32`, `-9223372036854775808i64`)
+
+const MIN_I8: i8 = -128i8
+const MIN_I16: i16 = -32768i16
+const MIN_I32: i32 = -2147483648i32
+const MIN_I64: i64 = -9223372036854775808i64
+
+fn soft_kw(in: i32, type: i32, with: i32, without: i32) -> i32 {
+    let a = in
+    let b = type
+    let c = with
+    let d = without
+    return a + b + c + d
+}
+
+fn match_min(x: i8) -> i32 {
+    match x {
+        -128i8 -> return 1
+        _ -> return 0
+    }
+}
+
+fn main() -> i32 {
+    println(soft_kw(1, 2, 3, 4))
+
+    let shifted = 32 >>
+        2
+    println(shifted)
+
+    let a: f32 = 1f32
+    let b: f64 = 2f64
+    println(a == 1.0f32 && b == 2.0f64)
+
+    let local_i8 = -128i8
+    let local_i16 = -32768i16
+    let local_i32 = -2147483648i32
+    let local_i64 = -9223372036854775808i64
+    println(MIN_I8 == local_i8)
+    println(MIN_I16 == local_i16)
+    println(MIN_I32 == local_i32)
+    println(MIN_I64 == local_i64)
+    println(match_min(local_i8))
+    return 0
+}

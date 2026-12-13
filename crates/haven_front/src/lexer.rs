@@ -385,14 +385,14 @@ impl<'a> Lexer<'a> {
                     is_float = true;
                 }
             }
-            if is_float {
-                let text = &self.src[start..self.pos];
-                let width = if matches!(self.peek(), Some(b'f' | b'F')) && self.peek_is(1, |b| b.is_ascii_digit()) {
-                    self.pos += 1;
-                    Some(self.digits(10))
-                } else {
-                    None
-                };
+            let text = &self.src[start..self.pos];
+            let width = if matches!(self.peek(), Some(b'f' | b'F')) && self.peek_is(1, |b| b.is_ascii_digit()) {
+                self.pos += 1;
+                Some(self.digits(10))
+            } else {
+                None
+            };
+            if is_float || width.is_some() {
                 return self.float_token(start, text, width);
             }
         }
@@ -422,15 +422,28 @@ impl<'a> Lexer<'a> {
                     format!("failed to parse literal: {} does not fit in {}", shown, stringify!($ty)))
             };
         }
+        // Signed widths allow magnitudes up to `MIN.unsigned_abs()` here so
+        // `-128i8`, `-32768i16`, `-2147483648i32`, and `-9223372036854775808i64`
+        // survive lexing; the parser rejects the un-negated positive boundary.
+        macro_rules! fit_signed {
+            ($i_ty:ty, $u_ty:ty, $tok:expr) => {
+                <$u_ty>::from_str_radix(digits, radix)
+                    .ok()
+                    .filter(|&v| v <= <$i_ty>::MIN.unsigned_abs())
+                    .map($tok)
+                    .ok_or_else(|| format!(
+                        "failed to parse literal: {} does not fit in {}", shown, stringify!($i_ty)))
+            };
+        }
         let parsed = match suffix {
             // `i128` holds every `i64` and `u64` the literal could later be
             // asked to be; anything past that has no possible target type.
             None => fit!(i128, Token::IntLit),
             Some((sign, width)) => match (sign, width.parse::<u32>()) {
-                ('i', Ok(8))  => fit!(i8, Token::Int8),
-                ('i', Ok(16)) => fit!(i16, Token::Int16),
-                ('i', Ok(32)) => fit!(i32, Token::Int32),
-                ('i', Ok(64)) => fit!(i64, Token::Int64),
+                ('i', Ok(8))  => fit_signed!(i8, u8, Token::Int8),
+                ('i', Ok(16)) => fit_signed!(i16, u16, Token::Int16),
+                ('i', Ok(32)) => fit_signed!(i32, u32, Token::Int32),
+                ('i', Ok(64)) => fit_signed!(i64, u64, Token::Int64),
                 ('u', Ok(8))  => fit!(u8, Token::Uint8),
                 ('u', Ok(16)) => fit!(u16, Token::Uint16),
                 ('u', Ok(32)) => fit!(u32, Token::Uint32),
@@ -637,16 +650,27 @@ pub(crate) fn insert_newlines<'a>(
     let can_end = |out: &[Metadata<Token<'a>>], i: usize| -> bool {
         let tok = &out[i];
         match &tok.value {
-            // a soft keyword (`in`, ...) at the end of a line is waiting for
-            // what follows it.
-            Token::Var(name) => !SOFT_KEYWORDS.contains(name),
+            // `can_end` only runs inside statement lists outside headers, so
+            // soft keywords (`in`, `type`, `with`, `without`, ...) are regular
+            // identifiers here and can end a statement.
+            Token::Var(_) => true,
             t if is_literal(t) => true,
             Token::RParen => !is_else_binder_rparen(out, i),
             Token::RBracket | Token::RBrace
             | Token::Return | Token::Break | Token::Continue => true,
-            // a `>` touching the token before it closes generic arguments
-            // (`let v: Vec<T>`); a spaced one is a comparison awaiting its right side.
-            Token::BinaryOp(BinaryOp::Gt) => !left_spaced(tok),
+            // a `>` run (`>`, `>>`, ...) whose first `>` touches the token
+            // before it closes generic arguments (`Vec<Option<T>>`); a spaced
+            // one (`a >`, `a >>`) is a comparison or shift awaiting its right side.
+            Token::BinaryOp(BinaryOp::Gt) => {
+                let mut first = i;
+                while first > 0
+                    && matches!(out[first - 1].value, Token::BinaryOp(BinaryOp::Gt))
+                    && out[first - 1].span.end == out[first].span.start
+                {
+                    first -= 1;
+                }
+                !left_spaced(&out[first])
+            }
             _ => false,
         }
     };
@@ -744,5 +768,116 @@ pub(crate) fn insert_newlines<'a>(
     }
 
     (out, errs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse;
+    use haven_common::ast::ExprNode;
+
+    fn lex_ok(src: &str) -> Vec<Token<'_>> {
+        let (toks, errs) = lex(FileId(0), src);
+        assert!(errs.is_empty(), "unexpected lex errors for `{src}`: {errs:?}");
+        toks.unwrap().into_iter().map(|m| m.value).collect()
+    }
+
+    #[test]
+    fn soft_keywords_can_end_statements() {
+        let src = "fn f(in: i32, type: i32, with: i32, without: i32) -> i32 {\n\
+                   let a = in\n\
+                   let b = type\n\
+                   let c = with\n\
+                   let d = without\n\
+                   return a + b + c + d\n\
+                   }";
+        let (toks, lex_errs) = lex(FileId(0), src);
+        assert!(lex_errs.is_empty(), "{lex_errs:?}");
+        let toks = toks.unwrap();
+        let (_, parse_errs) = parse(FileId(0), src.len(), &toks);
+        assert!(parse_errs.is_empty(), "{parse_errs:?}");
+    }
+
+    #[test]
+    fn no_spurious_newline_after_shift_right() {
+        let src = "fn f(a: i32, b: i32) -> i32 {\n\
+                   let x = a >>\n\
+                       b\n\
+                   return x\n\
+                   }";
+        let toks = lex_ok(src);
+        let gt_idx = toks.iter().position(|t| matches!(t, Token::BinaryOp(BinaryOp::Gt))).unwrap();
+        assert_eq!(toks[gt_idx + 1], Token::BinaryOp(BinaryOp::Gt));
+        assert_eq!(toks[gt_idx + 2], Token::Var("b"), "newline was wrongly inserted after `>>`");
+
+        let (raw, _) = lex(FileId(0), src);
+        let raw = raw.unwrap();
+        let (_, parse_errs) = parse(FileId(0), src.len(), &raw);
+        assert!(parse_errs.is_empty(), "{parse_errs:?}");
+    }
+
+    #[test]
+    fn nested_generic_gt_still_ends_statement() {
+        let src = "fn f(v: Vec<Option<i32>>) {\n\
+                   let x: Vec<Option<i32>>\n\
+                   let y = 1\n\
+                   }";
+        let toks = lex_ok(src);
+        let last_gt = toks.iter().rposition(|t| matches!(t, Token::BinaryOp(BinaryOp::Gt))).unwrap();
+        assert_eq!(toks[last_gt + 1], Token::Newline);
+    }
+
+    #[test]
+    fn integer_with_float_suffix() {
+        assert_eq!(lex_ok("1f32"), vec![Token::Float32(1.0)]);
+        assert_eq!(lex_ok("0f64"), vec![Token::Float64(0.0)]);
+        assert_eq!(lex_ok("42F32"), vec![Token::Float32(42.0)]);
+        assert_eq!(lex_ok("1foo"), vec![Token::IntLit(1), Token::Var("foo")]);
+    }
+
+    #[test]
+    fn minimum_signed_integer_literals() {
+        let src = "const A: i8 = -128i8\n\
+                   const B: i16 = -32768i16\n\
+                   const C: i32 = -2147483648i32\n\
+                   const D: i64 = -9223372036854775808i64\n\
+                   const E: i8 = -0x80i8\n\
+                   const F: i64 = -0x8000000000000000i64\n\
+                   const G: i8 = - 128i8";
+        let (toks, lex_errs) = lex(FileId(0), src);
+        assert!(lex_errs.is_empty(), "{lex_errs:?}");
+        let toks = toks.unwrap();
+        let (ast, parse_errs) = parse(FileId(0), src.len(), &toks);
+        assert!(parse_errs.is_empty(), "{parse_errs:?}");
+
+        let nodes = ast.unwrap().2.into_iter().map(|item| match item.value {
+            haven_common::ast::TopLevelNode::Global { value, .. } => value.value,
+            other => panic!("unexpected item: {other:?}"),
+        }).collect::<Vec<_>>();
+        assert!(matches!(nodes[0], ExprNode::Int8(i8::MIN)));
+        assert!(matches!(nodes[1], ExprNode::Int16(i16::MIN)));
+        assert!(matches!(nodes[2], ExprNode::Int32(i32::MIN)));
+        assert!(matches!(nodes[3], ExprNode::Int64(i64::MIN)));
+        assert!(matches!(nodes[4], ExprNode::Int8(i8::MIN)));
+        assert!(matches!(nodes[5], ExprNode::Int64(i64::MIN)));
+        assert!(matches!(nodes[6], ExprNode::Int8(i8::MIN)));
+    }
+
+    #[test]
+    fn positive_min_boundary_and_method_call_rejected() {
+        for bad in [
+            "const X: i8 = 128i8",
+            "const X: i16 = 32768i16",
+            "const X: i32 = 2147483648i32",
+            "const X: i64 = 9223372036854775808i64",
+            "fn f() -> i8 { return -128i8.abs() }",
+        ] {
+            let (toks, lex_errs) = lex(FileId(0), bad);
+            assert!(lex_errs.is_empty(), "expected parser rejection for `{bad}`, got lex err: {lex_errs:?}");
+            let toks = toks.unwrap();
+            let (_, parse_errs) = parse(FileId(0), bad.len(), &toks);
+            assert!(!parse_errs.is_empty(), "expected error for `{bad}`");
+        }
+    }
 }
 

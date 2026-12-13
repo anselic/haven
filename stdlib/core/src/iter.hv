@@ -1,5 +1,8 @@
-//! The iterator protocol used by `for` loops. `next` returns `Some(item)` until
-//! exhausted, then `None`. Each implementation defines its associated `Item`.
+//! The iterator protocol used by `for` loops, plus lazy adapters, sources, and
+//! consumers.
+//!
+//! `next` returns `Some(item)` until exhausted, then `None`. Each
+//! implementation defines its associated `Item`.
 //!
 //! ```hv
 //! for x in it { ... }
@@ -7,10 +10,22 @@
 //! The iterand is evaluated once, then `next` is called until it returns `None`.
 
 import option { Option }
+import clone { Clone }
 
+/// A stateful stream of values.
 pub trait Iterator {
     type Item
     fn next(*self) -> Option<Self::Item>
+}
+
+/// An iterator able to yield elements from both ends.
+pub trait DoubleEndedIterator: Iterator {
+    fn next_back(*self) -> Option<Self::Item>
+}
+
+/// An iterator that knows its exact remaining length.
+pub trait ExactSizeIterator: Iterator {
+    fn len(*self) -> u64
 }
 
 /// Conversion into an iterator. The resulting iterator defines the yielded
@@ -24,4 +39,429 @@ pub trait IntoIterator {
 extend I: IntoIterator where I: Iterator {
     type IntoIter = I
     fn into_iter(self) -> I = self
+}
+
+// --- Adapters ----------------------------------------------------------------
+
+/// Yields `(index, item)` pairs starting at `0u64`.
+pub struct Enumerate<I> {
+    iter: I,
+    index: u64,
+}
+
+extend Enumerate<I>: Iterator where I: Iterator {
+    type Item = (u64, I::Item)
+
+    fn next(*self) -> Option<(u64, I::Item)> {
+        match self.iter.next() {
+            .Some(v) -> {
+                let i: u64 = self.index
+                self.index += 1u64
+                return Option::Some((i, v))
+            }
+            .None -> { return Option::None }
+        }
+    }
+}
+
+extend Enumerate<I>: ExactSizeIterator where I: ExactSizeIterator {
+    fn len(*self) -> u64 = self.iter.len()
+}
+
+/// Reverses a [`DoubleEndedIterator`], swapping front and back.
+pub struct Rev<I> {
+    iter: I,
+}
+
+extend Rev<I>: Iterator where I: DoubleEndedIterator {
+    type Item = I::Item
+
+    fn next(*self) -> Option<I::Item> = self.iter.next_back()
+}
+
+extend Rev<I>: DoubleEndedIterator where I: DoubleEndedIterator {
+    fn next_back(*self) -> Option<I::Item> = self.iter.next()
+}
+
+extend Rev<I>: ExactSizeIterator where I: DoubleEndedIterator + ExactSizeIterator {
+    fn len(*self) -> u64 = self.iter.len()
+}
+
+/// Yields at most `remaining` items from `iter`.
+pub struct Take<I> {
+    iter: I,
+    remaining: u64,
+}
+
+extend Take<I>: Iterator where I: Iterator {
+    type Item = I::Item
+
+    fn next(*self) -> Option<I::Item> {
+        if self.remaining == 0u64 {
+            return Option::None
+        }
+        self.remaining -= 1u64
+        return self.iter.next()
+    }
+}
+
+extend Take<I>: ExactSizeIterator where I: ExactSizeIterator {
+    fn len(*self) -> u64 {
+        let inner: u64 = self.iter.len()
+        if inner < self.remaining { return inner }
+        return self.remaining
+    }
+}
+
+/// Skips the first `remaining` items from `iter`, then yields the rest.
+pub struct Skip<I> {
+    iter: I,
+    remaining: u64,
+}
+
+extend Skip<I>: Iterator where I: Iterator {
+    type Item = I::Item
+
+    fn next(*self) -> Option<I::Item> {
+        while self.remaining > 0u64 {
+            self.remaining -= 1u64
+            match self.iter.next() {
+                .Some(_) -> {}
+                .None -> { return Option::None }
+            }
+        }
+        return self.iter.next()
+    }
+}
+
+extend Skip<I>: ExactSizeIterator where I: ExactSizeIterator {
+    fn len(*self) -> u64 {
+        let inner: u64 = self.iter.len()
+        if inner <= self.remaining { return 0u64 }
+        return inner - self.remaining
+    }
+}
+
+/// Yields the first item and then every `step`-th item after it.
+pub struct StepBy<I> {
+    iter: I,
+    step: u64,
+    first_take: bool,
+}
+
+extend StepBy<I>: Iterator where I: Iterator {
+    type Item = I::Item
+
+    fn next(*self) -> Option<I::Item> {
+        if self.first_take {
+            self.first_take = false
+            return self.iter.next()
+        }
+        let skipped: u64 = 1u64
+        while skipped < self.step {
+            match self.iter.next() {
+                .Some(_) -> {}
+                .None -> { return Option::None }
+            }
+            skipped += 1u64
+        }
+        return self.iter.next()
+    }
+}
+
+/// Zips two iterators into pairs `(a, b)`, stopping when either ends.
+pub struct Zip<A, B> {
+    a: A,
+    b: B,
+}
+
+extend Zip<A, B>: Iterator where A: Iterator, B: Iterator {
+    type Item = (A::Item, B::Item)
+
+    fn next(*self) -> Option<(A::Item, B::Item)> {
+        match self.a.next() {
+            .None -> { return Option::None }
+            .Some(va) -> {
+                match self.b.next() {
+                    .None -> { return Option::None }
+                    .Some(vb) -> { return Option::Some((va, vb)) }
+                }
+            }
+        }
+    }
+}
+
+extend Zip<A, B>: ExactSizeIterator where A: ExactSizeIterator, B: ExactSizeIterator {
+    fn len(*self) -> u64 {
+        let la: u64 = self.a.len()
+        let lb: u64 = self.b.len()
+        if la < lb { return la }
+        return lb
+    }
+}
+
+/// Repeats an iterator endlessly by cloning its original state when exhausted.
+pub struct Cycle<I> {
+    orig: I,
+    iter: I,
+}
+
+extend Cycle<I>: Iterator where I: Iterator + Clone {
+    type Item = I::Item
+
+    fn next(*self) -> Option<I::Item> {
+        match self.iter.next() {
+            .Some(v) -> { return Option::Some(v) }
+            .None -> {
+                self.iter = self.orig.clone()
+                return self.iter.next()
+            }
+        }
+    }
+}
+
+// --- Sources -----------------------------------------------------------------
+
+/// An iterator that yields nothing.
+pub struct Empty<T> {
+    _marker: *T,
+}
+
+/// Create an iterator that immediately returns `None`.
+pub fn empty<T>() -> Empty<T> without Alloc = Empty::<T> { _marker: null::<*T>() }
+
+extend Empty<T>: Iterator {
+    type Item = T
+    fn next(*self) -> Option<T> without Alloc = Option::None
+}
+
+extend Empty<T>: DoubleEndedIterator {
+    fn next_back(*self) -> Option<T> without Alloc = Option::None
+}
+
+extend Empty<T>: ExactSizeIterator {
+    fn len(*self) -> u64 without Alloc = 0u64
+}
+
+/// An iterator that yields a single value once.
+pub struct Once<T> {
+    item: Option<T>,
+}
+
+/// Create an iterator that yields `value` once, then `None`.
+pub fn once<T>(value: T) -> Once<T> without Alloc = Once::<T> { item: Option::Some(value) }
+
+extend Once<T>: Iterator {
+    type Item = T
+
+    fn next(*self) -> Option<T> without Alloc {
+        let out: Option<T> = ptr_read::<Option<T>>(&self.item)
+        ptr_write::<Option<T>>(&self.item, Option::None)
+        return out
+    }
+}
+
+extend Once<T>: DoubleEndedIterator {
+    fn next_back(*self) -> Option<T> without Alloc = self.next()
+}
+
+extend Once<T>: ExactSizeIterator {
+    fn len(*self) -> u64 without Alloc {
+        if self.item.is_some() { return 1u64 }
+        return 0u64
+    }
+}
+
+/// An iterator that endlessly yields clones of a single value.
+pub struct Repeat<T> {
+    value: T,
+}
+
+/// Create an iterator that endlessly clones `value`.
+pub fn repeat<T: Clone>(value: T) -> Repeat<T> = Repeat::<T> { value: value }
+
+extend Repeat<T>: Iterator where T: Clone {
+    type Item = T
+    fn next(*self) -> Option<T> = Option::Some(self.value.clone())
+}
+
+extend Repeat<T>: DoubleEndedIterator where T: Clone {
+    fn next_back(*self) -> Option<T> = Option::Some(self.value.clone())
+}
+
+/// An iterator that yields `remaining` clones of a single value.
+pub struct RepeatN<T> {
+    value: T,
+    remaining: u64,
+}
+
+/// Create an iterator that yields `n` clones of `value`.
+pub fn repeat_n<T: Clone>(value: T, n: u64) -> RepeatN<T> =
+    RepeatN::<T> { value: value, remaining: n }
+
+extend RepeatN<T>: Iterator where T: Clone {
+    type Item = T
+
+    fn next(*self) -> Option<T> {
+        if self.remaining == 0u64 { return Option::None }
+        self.remaining -= 1u64
+        return Option::Some(self.value.clone())
+    }
+}
+
+extend RepeatN<T>: DoubleEndedIterator where T: Clone {
+    fn next_back(*self) -> Option<T> = self.next()
+}
+
+extend RepeatN<T>: ExactSizeIterator where T: Clone {
+    fn len(*self) -> u64 without Alloc = self.remaining
+}
+
+/// A half-open range `[start, end)` of `i64` values.
+pub struct Range {
+    start: i64,
+    end: i64,
+}
+
+/// Create a half-open range `[start, end)` of `i64` values.
+pub fn range(start: i64, end: i64) -> Range without Alloc = Range { start: start, end: end }
+
+extend Range: Iterator {
+    type Item = i64
+
+    fn next(*self) -> Option<i64> without Alloc {
+        if self.start >= self.end { return Option::None }
+        let v: i64 = self.start
+        self.start += 1i64
+        return Option::Some(v)
+    }
+}
+
+extend Range: DoubleEndedIterator {
+    fn next_back(*self) -> Option<i64> without Alloc {
+        if self.start >= self.end { return Option::None }
+        self.end -= 1i64
+        return Option::Some(self.end)
+    }
+}
+
+extend Range: ExactSizeIterator {
+    fn len(*self) -> u64 without Alloc {
+        if self.start >= self.end { return 0u64 }
+        return numerical_cast::<u64>(self.end - self.start)
+    }
+}
+
+/// A half-open range `[start, end)` of `u64` values.
+pub struct RangeU64 {
+    start: u64,
+    end: u64,
+}
+
+/// Create a half-open range `[start, end)` of `u64` values.
+pub fn range_u64(start: u64, end: u64) -> RangeU64 without Alloc =
+    RangeU64 { start: start, end: end }
+
+extend RangeU64: Iterator {
+    type Item = u64
+
+    fn next(*self) -> Option<u64> without Alloc {
+        if self.start >= self.end { return Option::None }
+        let v: u64 = self.start
+        self.start += 1u64
+        return Option::Some(v)
+    }
+}
+
+extend RangeU64: DoubleEndedIterator {
+    fn next_back(*self) -> Option<u64> without Alloc {
+        if self.start >= self.end { return Option::None }
+        self.end -= 1u64
+        return Option::Some(self.end)
+    }
+}
+
+extend RangeU64: ExactSizeIterator {
+    fn len(*self) -> u64 without Alloc {
+        if self.start >= self.end { return 0u64 }
+        return self.end - self.start
+    }
+}
+
+// --- Blanket combinators and consumers ---------------------------------------
+
+extend I where I: Iterator {
+    /// Pair each yielded item with its zero-based `u64` index.
+    pub fn enumerate(self) -> Enumerate<I> without Alloc =
+        Enumerate::<I> { iter: self, index: 0u64 }
+
+    /// Yield at most the first `n` items.
+    pub fn take(self, n: u64) -> Take<I> without Alloc =
+        Take::<I> { iter: self, remaining: n }
+
+    /// Skip the first `n` items, then yield the rest.
+    pub fn skip(self, n: u64) -> Skip<I> without Alloc =
+        Skip::<I> { iter: self, remaining: n }
+
+    /// Yield the first item, then every `step`-th item after it. Aborts if `step == 0`.
+    pub fn step_by(self, step: u64) -> StepBy<I> without Alloc {
+        if step == 0u64 {
+            abort("step_by: step cannot be zero")
+        }
+        return StepBy::<I> { iter: self, step: step, first_take: true }
+    }
+
+    /// Pair items from `self` and `other` until either iterator ends.
+    pub fn zip<B: Iterator>(self, other: B) -> Zip<I, B> without Alloc =
+        Zip::<I, B> { a: self, b: other }
+
+    /// Consume the iterator and return the number of items yielded.
+    pub fn count(*self) -> u64 {
+        let n: u64 = 0u64
+        while true {
+            match self.next() {
+                .Some(_) -> { n += 1u64 }
+                .None -> { return n }
+            }
+        }
+        return n
+    }
+
+    /// Consume the iterator and return its final item, or `None` if empty.
+    pub fn last(*self) -> Option<I::Item> {
+        let result: Option<I::Item> = Option::None
+        while true {
+            match self.next() {
+                .Some(v) -> { result = Option::Some(v) }
+                .None -> { return result }
+            }
+        }
+        return result
+    }
+
+    /// Return the `n`-th item (zero-based), advancing the iterator past it.
+    pub fn nth(*self, n: u64) -> Option<I::Item> {
+        let i: u64 = 0u64
+        while i < n {
+            match self.next() {
+                .Some(_) -> {}
+                .None -> { return Option::None }
+            }
+            i += 1u64
+        }
+        return self.next()
+    }
+}
+
+extend I where I: DoubleEndedIterator {
+    /// Reverse the direction of this iterator.
+    pub fn rev(self) -> Rev<I> without Alloc = Rev::<I> { iter: self }
+}
+
+extend I where I: Iterator + Clone {
+    /// Repeat this iterator endlessly from the beginning once exhausted.
+    pub fn cycle(self) -> Cycle<I> {
+        let orig: I = self.clone()
+        return Cycle::<I> { orig: orig, iter: self }
+    }
 }

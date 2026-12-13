@@ -119,11 +119,19 @@ enum Callee<'a> {
     Target(CallTarget<'a>),
 }
 
-fn generic_bounds<'a>(generics: &[GenericParam<'a>]) -> HashMap<&'a str, Vec<DefId>> {
+fn generic_bounds<'a>(
+    generics: &[GenericParam<'a>],
+    traits: Option<&HashMap<DefId, TraitDef<'a>>>,
+) -> HashMap<&'a str, Vec<DefId>> {
     let mut out = HashMap::new();
     for g in generics {
         if let GenericParam::Type { name, bounds } = g {
-            out.insert(*name, bounds.iter().map(|b| b.def).collect());
+            let ids = match traits {
+                Some(ts) => crate::typecheck::expand_supertraits(
+                    ts, bounds.iter().map(|b| b.def)),
+                None => bounds.iter().map(|b| b.def).collect(),
+            };
+            out.insert(*name, ids);
         }
     }
     out
@@ -198,7 +206,8 @@ fn classify_callee<'a>(
                         Type::Projection { trait_: Some(owner), assoc, .. } => traits.get(owner)
                             .and_then(|def| def.assoc_type(assoc))
                             .and_then(|decl| {
-                                let ids: Vec<DefId> = decl.bounds.iter().map(|b| b.def).collect();
+                                let ids = crate::typecheck::expand_supertraits(
+                                    traits, decl.bounds.iter().map(|b| b.def));
                                 trait_method_target(traits, &ids, field)
                             }),
                         _ => None,
@@ -466,7 +475,7 @@ fn call_graph<'a>(program: &[TopLevel<'a>], r: &Resolve<'_, 'a>) -> CallGraph<'a
             TopLevelNode::Function { name, generics, params, body, .. } => {
                 let mut callees = HashSet::new();
                 let mut locals: Vec<&'a str> = params.iter().map(|(p, _)| *p).collect();
-                let bounds = generic_bounds(generics);
+                let bounds = generic_bounds(generics, r.traits);
                 for s in body { collect_calls_stmt(&mut callees, &mut locals, &bounds, r, s); }
                 calls.insert(name, callees);
             }
@@ -667,7 +676,7 @@ fn check_program_inner<'a>(
         if conforming(CallTarget::Named(name)) { continue; }
 
         let mut locals: Vec<&'a str> = params.iter().map(|(p, _)| *p).collect();
-        let bounds = generic_bounds(generics);
+        let bounds = generic_bounds(generics, r.traits);
         let mut blamed: Vec<(CallTarget<'a>, Span)> = Vec::new();
         for s in body { blamed.extend(dirty_calls_stmt(&conforming, &mut locals, &bounds, r, s)); }
         for (callee, span) in blamed {

@@ -1,0 +1,11 @@
+//@ error: cyclic supertrait
+trait A: B {
+    fn a(*self)
+}
+
+trait B: A {
+    fn b(*self)
+}
+
+@export
+fn main() -> i32 = 0

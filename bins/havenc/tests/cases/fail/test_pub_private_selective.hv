@@ -1,9 +1,9 @@
-// a selective `import { sym }` of a non-`pub` item must be rejected. `rt_alloc`
+// a selective `import { sym }` of a non-`pub` item must be rejected. `rt_alloc_aligned`
 // is a runtime FFI hook inside std/alloc, deliberately kept private (the public
 // surface is `alloc`/`realloc`/`dealloc`). importing it names a real symbol that
 // just isn't exported, so the diagnostic says "is private", not "no such symbol".
 
-import std/alloc { rt_alloc }
+import std/alloc { rt_alloc_aligned }
 
 @export
 fn main() -> i32 {

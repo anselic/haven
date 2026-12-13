@@ -1,0 +1,9 @@
+//@ error: is not a trait
+struct NotATrait { x: i32 }
+
+trait Bad: NotATrait {
+    fn f(*self)
+}
+
+@export
+fn main() -> i32 = 0

@@ -66,38 +66,70 @@ fn describe(tok: Option<&Token>) -> String {
     }
 }
 
-fn literal_node<'a>(t: &Token<'a>) -> Option<ExprNode<'a>> {
+/// Convert a literal token to an `ExprNode` in positive (un-negated) position.
+/// Returns `Some(Err(msg))` when a signed literal holds the `MIN.unsigned_abs()`
+/// boundary (e.g. `128i8`) without a leading `-`.
+fn literal_node<'a>(t: &Token<'a>) -> Option<Result<ExprNode<'a>, String>> {
+    macro_rules! signed {
+        ($n:expr, $ty:ty, $node:expr) => {
+            <$ty>::try_from($n).map($node).map_err(|_|
+                format!("failed to parse literal: {} does not fit in {}", $n, stringify!($ty)))
+        };
+    }
     Some(match *t {
-        Token::Bool(b) => ExprNode::Bool(b),
-        Token::Int8(n) => ExprNode::Int8(n),
-        Token::Int16(n) => ExprNode::Int16(n),
-        Token::Int32(n) => ExprNode::Int32(n),
-        Token::Int64(n) => ExprNode::Int64(n),
-        Token::Uint8(n) => ExprNode::Uint8(n),
-        Token::Uint16(n) => ExprNode::Uint16(n),
-        Token::Uint32(n) => ExprNode::Uint32(n),
-        Token::Uint64(n) => ExprNode::Uint64(n),
-        Token::Float32(f) => ExprNode::Float32(f),
-        Token::Float64(f) => ExprNode::Float64(f),
-        Token::IntLit(n) => ExprNode::IntLit(n),
-        Token::FloatLit(f) => ExprNode::FloatLit(f),
-        Token::Str(s) => ExprNode::Str(s),
+        Token::Bool(b) => Ok(ExprNode::Bool(b)),
+        Token::Int8(n) => signed!(n, i8, ExprNode::Int8),
+        Token::Int16(n) => signed!(n, i16, ExprNode::Int16),
+        Token::Int32(n) => signed!(n, i32, ExprNode::Int32),
+        Token::Int64(n) => signed!(n, i64, ExprNode::Int64),
+        Token::Uint8(n) => Ok(ExprNode::Uint8(n)),
+        Token::Uint16(n) => Ok(ExprNode::Uint16(n)),
+        Token::Uint32(n) => Ok(ExprNode::Uint32(n)),
+        Token::Uint64(n) => Ok(ExprNode::Uint64(n)),
+        Token::Float32(f) => Ok(ExprNode::Float32(f)),
+        Token::Float64(f) => Ok(ExprNode::Float64(f)),
+        Token::IntLit(n) => Ok(ExprNode::IntLit(n)),
+        Token::FloatLit(f) => Ok(ExprNode::FloatLit(f)),
+        Token::Str(s) => Ok(ExprNode::Str(s)),
+        _ => return None,
+    })
+}
+
+/// If `t` is a signed integer literal at the `MIN.unsigned_abs()` boundary,
+/// return its negated `ExprNode` (`i8::MIN`, `i16::MIN`, `i32::MIN`, `i64::MIN`).
+fn negated_min_int<'a>(t: &Token<'a>) -> Option<ExprNode<'a>> {
+    Some(match *t {
+        Token::Int8(n) if n == i8::MIN.unsigned_abs() => ExprNode::Int8(i8::MIN),
+        Token::Int16(n) if n == i16::MIN.unsigned_abs() => ExprNode::Int16(i16::MIN),
+        Token::Int32(n) if n == i32::MIN.unsigned_abs() => ExprNode::Int32(i32::MIN),
+        Token::Int64(n) if n == i64::MIN.unsigned_abs() => ExprNode::Int64(i64::MIN),
         _ => return None,
     })
 }
 
 /// The value of an integer token of any width, for patterns and discriminants.
-fn int_value(t: &Token) -> Option<i128> {
+/// When `neg` is false, a signed token at `MIN.unsigned_abs()` (e.g. `128i8`)
+/// is rejected just like in expressions.
+fn int_value(t: &Token, neg: bool) -> Option<Result<i128, String>> {
+    macro_rules! signed {
+        ($n:expr, $ty:ty) => {
+            if neg || <$ty>::try_from($n).is_ok() {
+                Ok($n as i128)
+            } else {
+                Err(format!("failed to parse literal: {} does not fit in {}", $n, stringify!($ty)))
+            }
+        };
+    }
     Some(match *t {
-        Token::Int8(n) => n as i128,
-        Token::Int16(n) => n as i128,
-        Token::Int32(n) => n as i128,
-        Token::Int64(n) => n as i128,
-        Token::Uint8(n) => n as i128,
-        Token::Uint16(n) => n as i128,
-        Token::Uint32(n) => n as i128,
-        Token::Uint64(n) => n as i128,
-        Token::IntLit(n) => n,
+        Token::Int8(n) => signed!(n, i8),
+        Token::Int16(n) => signed!(n, i16),
+        Token::Int32(n) => signed!(n, i32),
+        Token::Int64(n) => signed!(n, i64),
+        Token::Uint8(n) => Ok(n as i128),
+        Token::Uint16(n) => Ok(n as i128),
+        Token::Uint32(n) => Ok(n as i128),
+        Token::Uint64(n) => Ok(n as i128),
+        Token::IntLit(n) => Ok(n),
         _ => return None,
     })
 }
@@ -677,10 +709,11 @@ impl<'a> Parser<'a> {
             let start = self.pos;
             self.pos += 1;
             let neg = self.eat(&Token::BinaryOp(BinaryOp::Sub));
-            let Some(n) = self.peek().and_then(int_value) else {
+            let Some(res) = self.peek().and_then(|t| int_value(t, neg)) else {
                 return Err(self.expected("an integer discriminant"));
             };
-            self.pos += 1;
+            let lit_span = self.bump().span;
+            let n = res.map_err(|msg| SyntaxError::new(lit_span, msg))?;
             let n = if neg { -n } else { n };
             Some(i64::try_from(n).map_err(|_| SyntaxError::new(self.span_from(start),
                 format!("enum discriminant {n} is out of range")))?)
@@ -713,11 +746,12 @@ impl<'a> Parser<'a> {
         Ok(TopLevelNode::Global { name, def: DefId::UNRESOLVED, is_pub, attributes, ty, value })
     }
 
-    /// `trait Name { type Item; fn m(...) -> Ret; ... }`. A method may have a
-    /// default body.
+    /// `trait Name [: Super1 + Super2] { type Item; fn m(...) -> Ret; ... }`. A
+    /// method may have a default body.
     fn trait_(&mut self, attributes: Vec<Attribute<'a>>, is_pub: bool) -> PResult<TopLevelNode<'a>> {
         self.pos += 1;
         let name = self.expect_var("a trait name")?;
+        let supertraits = if self.eat(&Token::Colon) { self.trait_bounds()? } else { Vec::new() };
         self.expect(&Token::LBrace, "`{` to start the trait's body")?;
         let mut assoc_types = Vec::new();
         let mut methods = Vec::new();
@@ -736,7 +770,9 @@ impl<'a> Parser<'a> {
             }
             self.semis();
         }
-        Ok(TopLevelNode::Trait { name, def: DefId::UNRESOLVED, is_pub, attributes, assoc_types, methods })
+        Ok(TopLevelNode::Trait {
+            name, def: DefId::UNRESOLVED, is_pub, attributes, supertraits, assoc_types, methods,
+        })
     }
 
     /// `fn name(receiver?, params...) [-> Ret] [effects]`, then a default body
@@ -1387,10 +1423,11 @@ impl<'a> Parser<'a> {
                 | Token::Int16(_) | Token::Int32(_) | Token::Int64(_) | Token::Uint8(_)
                 | Token::Uint16(_) | Token::Uint32(_) | Token::Uint64(_)), _, _) => {
                 let neg = self.eat(&Token::BinaryOp(BinaryOp::Sub));
-                let Some(n) = self.peek().and_then(int_value) else {
+                let Some(res) = self.peek().and_then(|t| int_value(t, neg)) else {
                     return Err(self.expected("an integer after `-`"));
                 };
-                self.pos += 1;
+                let lit_span = self.bump().span;
+                let n = res.map_err(|msg| SyntaxError::new(lit_span, msg))?;
                 let n = if neg { -n } else { n };
                 PatternNode::Int(i64::try_from(n).map_err(|_| SyntaxError::new(self.span_from(start),
                     format!("integer pattern {n} is out of range")))?)
@@ -1630,6 +1667,16 @@ impl<'a> Parser<'a> {
             _ => None,
         };
         if let Some(op) = op {
+            // Fold `-<min signed literal>` (e.g. `-128i8`) when no postfix
+            // operator follows, so `-128i8.abs()` still parses as `-(128i8.abs())`.
+            if op == UnaryOp::Neg
+                && !matches!(self.peek_at(2), Some(Token::Dot | Token::ColonColon | Token::LParen | Token::LBracket))
+            {
+                if let Some(node) = self.peek_at(1).and_then(negated_min_int) {
+                    self.pos += 2;
+                    return Ok(Metadata::new(node, self.span_from(start)));
+                }
+            }
             self.pos += 1;
             let operand = Box::new(self.unary(allow_struct)?);
             return Ok(Metadata::new(ExprNode::Unary { op, operand }, self.span_from(start)));
@@ -1734,8 +1781,9 @@ impl<'a> Parser<'a> {
         let Some(tok) = self.peek() else {
             return Err(self.expected("an expression"));
         };
-        if let Some(node) = literal_node(tok) {
+        if let Some(res) = literal_node(tok) {
             let span = self.bump().span;
+            let node = res.map_err(|msg| SyntaxError::new(span, msg))?;
             return Ok(Metadata::new(node, span));
         }
         let node = match tok {
@@ -2014,11 +2062,16 @@ fn build_interp<'a>(inner: &'a str, span: Span) -> Result<Expr<'a>, String> {
 
     match toks.as_slice() {
         [] => Err("empty f-string interpolation `{}`".to_string()),
-        [t] if literal_node(t).is_some() => Ok(mk(literal_node(t).unwrap())),
-        [Token::BinaryOp(BinaryOp::Sub), t] if is_numeric(t) => Ok(mk(ExprNode::Unary {
-            op: UnaryOp::Neg,
-            operand: Box::new(mk(literal_node(t).unwrap())),
-        })),
+        [t] if literal_node(t).is_some() => Ok(mk(literal_node(t).unwrap()?)),
+        [Token::BinaryOp(BinaryOp::Sub), t] if is_numeric(t) => {
+            if let Some(node) = negated_min_int(t) {
+                return Ok(mk(node));
+            }
+            Ok(mk(ExprNode::Unary {
+                op: UnaryOp::Neg,
+                operand: Box::new(mk(literal_node(t).unwrap()?)),
+            }))
+        }
         [Token::Var(head), rest @ ..] => {
             let mut expr = mk(ExprNode::Path(NameRef::new(Path { segments: vec![*head] })));
             let mut it = rest.iter();

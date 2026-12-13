@@ -14,6 +14,7 @@ mod vars;
 // Public surface re-exported for the rest of the crate (mil.rs) and the driver.
 pub use context::{Context, EnumDef, GenericFnSig, MethodCall, RecvAdjust, TraitDef, TraitMethodSig, ENUM_TAG_FIELD, ENUM_PAYLOAD_FIELD};
 
+pub(crate) use context::{expand_param_bounds, expand_supertraits};
 use generics::{check_const_scope, check_type_resolves, subst_self_assoc, subst_param_type};
 use enums::{enum_variant, enum_repr, enum_agg_deps_ready, payload_blob_type};
 use infer::{check_stmt, check_expr, always_returns};
@@ -334,13 +335,10 @@ fn check_toplevel<'a>(
                 GenericParam::Const(n, _) => Some(*n),
                 GenericParam::Type { .. } => None,
             }).collect();
-            // trait bounds on this fn's type params, so a method call on a
-            // `T`-typed receiver in the body resolves through the bound trait.
-            cx.generic_bounds = generics.iter().filter_map(|g| match g {
-                GenericParam::Type { name, bounds } if !bounds.is_empty() =>
-                    Some((*name, bounds.iter().map(|b| b.def).collect())),
-                _ => None,
-            }).collect();
+            // trait bounds on this fn's type params (expanded with transitive
+            // supertraits), so a method call on a `T`-typed receiver resolves
+            // through the bound trait and any of its supertraits.
+            cx.generic_bounds = expand_param_bounds(&cx.traits, generics);
             // every bound must name a declared trait.
             for g in generics {
                 if let GenericParam::Type { name: pn, bounds } = g {
@@ -787,7 +785,7 @@ pub fn typecheck_program<'a>(
     // the struct, an enum name -> `Type::Enum`); `Self` is left symbolic and
     // substituted per-impl / per-bound later.
     for node in program {
-        if let TopLevelNode::Trait { def, name, assoc_types, methods, .. } = &node.value {
+        if let TopLevelNode::Trait { def, name, supertraits, assoc_types, methods, .. } = &node.value {
             let mut ms: HashMap<&'a str, TraitMethodSig<'a>> = HashMap::new();
             let mut dup = false;
             for m in methods {
@@ -804,15 +802,27 @@ pub fn typecheck_program<'a>(
                 ms.insert(m.name, TraitMethodSig { receiver: m.receiver, generics: m.generics.clone(), params, return_type, effect_clause });
             }
             if dup { continue; }
-            cx.traits.insert(*def, TraitDef { methods: ms, assoc_types: assoc_types.clone() });
+            let supertraits = supertraits.iter().map(|b| b.def).collect();
+            cx.traits.insert(*def, TraitDef { supertraits, methods: ms, assoc_types: assoc_types.clone() });
         }
     }
 
     // Trait names were resolved by the front end, but the type namespace also
     // contains structs and enums. Once every trait has been registered, reject
-    // associated-type bounds that resolved to some other kind of definition.
+    // supertrait and associated-type bounds that resolved to non-traits, reject
+    // supertrait cycles, and resolve `Self::Assoc` inherited from supertraits.
     for node in program {
-        let TopLevelNode::Trait { assoc_types, .. } = &node.value else { continue };
+        let TopLevelNode::Trait { def, supertraits, assoc_types, .. } = &node.value else { continue };
+        for bound in supertraits {
+            if !cx.traits.contains_key(&bound.def) {
+                errors.push(Error::new(node.span, format!(
+                    "'{}' is not a trait", cx.name_of(bound.def))));
+            }
+        }
+        if has_supertrait_cycle(&cx.traits, *def) {
+            errors.push(Error::new(node.span, format!(
+                "cyclic supertrait dependency involving '{}'", cx.name_of(*def))));
+        }
         for decl in assoc_types {
             for bound in &decl.bounds {
                 if !cx.traits.contains_key(&bound.def) {
@@ -821,6 +831,19 @@ pub fn typecheck_program<'a>(
                 }
             }
         }
+    }
+    for node in program {
+        let TopLevelNode::Trait { def, supertraits, .. } = &node.value else { continue };
+        if supertraits.is_empty() { continue; }
+        let supers = expand_supertraits(&cx.traits, supertraits.iter().map(|b| b.def));
+        let Some(mut trait_def) = cx.traits.get(def).cloned() else { continue };
+        for sig in trait_def.methods.values_mut() {
+            for p in &mut sig.params {
+                resolve_supertrait_self_assoc(cx, *def, &supers, p, node.span, &mut errors);
+            }
+            resolve_supertrait_self_assoc(cx, *def, &supers, &mut sig.return_type, node.span, &mut errors);
+        }
+        cx.traits.insert(*def, trait_def);
     }
 
     // check every `extend T: Trait` conformance and record the satisfied impls,
@@ -978,11 +1001,14 @@ fn check_impl_conformance<'a>(
         }
     }
 
-    let impl_scope: ParamBounds<'a> = imp.generics.iter().filter_map(|generic| match generic {
-        GenericParam::Type { name, bounds } =>
-            Some((*name, bounds.iter().map(|bound| bound.def).collect())),
-        GenericParam::Const(..) => None,
-    }).collect();
+    let impl_scope: ParamBounds<'a> = expand_param_bounds(&cx.traits, &imp.generics);
+    for &sup in &trait_def.supertraits {
+        if !cx.implements_in_scope(&self_ty, sup, &impl_scope) {
+            errors.push(Error::new(imp.span, format!(
+                "type '{}' does not implement supertrait '{}' required by '{}'",
+                target, cx.name_of(sup), trait_)));
+        }
+    }
     for decl in &trait_def.assoc_types {
         let Some(binding) = assoc.get(decl.name) else { continue };
         for bound in &decl.bounds {
@@ -1074,8 +1100,13 @@ fn check_impl_conformance<'a>(
             Receiver::Value => expected.push(self_ty.clone()),
             Receiver::Pointer => expected.push(Type::Pointer(Box::new(self_ty.clone()))),
         }
-        for p in &sig.params { expected.push(subst_self_assoc(&rename(cx, p), &self_ty, &assoc)); }
-        let expected_ret = subst_self_assoc(&rename(cx, &sig.return_type), &self_ty, &assoc);
+        let norm = |t: Type<'a>| cx.normalize_type_in_scope(&t, &impl_scope).unwrap_or(t);
+        for p in &sig.params {
+            expected.push(norm(subst_self_assoc(&rename(cx, p), &self_ty, &assoc)));
+        }
+        let expected_ret = norm(subst_self_assoc(&rename(cx, &sig.return_type), &self_ty, &assoc));
+        let params: Vec<Type<'a>> = params.into_iter().map(norm).collect();
+        let return_type = norm(return_type);
 
         if params.len() != expected.len()
             || params.iter().zip(&expected).any(|(a, b)| a != b)
@@ -1141,5 +1172,73 @@ fn check_impl_conformance<'a>(
             .with_note("a primitive or structural type ([T], *T, [T; N]) is a value or a \
                         borrowed view, and destroying one would destroy something it does \
                         not own"));
+    }
+}
+
+/// True if `start` is reachable from its own `supertraits` (a cycle).
+fn has_supertrait_cycle(traits: &HashMap<DefId, TraitDef<'_>>, start: DefId) -> bool {
+    let mut visited = HashSet::new();
+    let mut stack = traits.get(&start).map(|d| d.supertraits.clone()).unwrap_or_default();
+    while let Some(cur) = stack.pop() {
+        if cur == start { return true; }
+        if visited.insert(cur)
+            && let Some(def) = traits.get(&cur)
+        {
+            stack.extend(&def.supertraits);
+        }
+    }
+    false
+}
+
+/// Resolve `Self::Assoc` projections in a subtrait's method signature that were
+/// left unowned (`trait_: None`) by the front end because `Assoc` comes from a
+/// supertrait rather than the trait itself.
+fn resolve_supertrait_self_assoc<'a>(
+    cx: &Context<'a>,
+    this_trait: DefId,
+    supers: &[DefId],
+    ty: &mut Type<'a>,
+    span: Span,
+    errors: &mut Vec<Error>,
+) {
+    match ty {
+        Type::Projection { base, trait_, assoc } => {
+            if matches!(base.as_ref(), Type::Param("Self")) && trait_.is_none() {
+                let matches: Vec<DefId> = supers.iter().copied()
+                    .filter(|&sup| sup != this_trait)
+                    .filter(|sup| cx.traits.get(sup)
+                        .is_some_and(|def| def.assoc_type(assoc).is_some()))
+                    .collect();
+                match matches.as_slice() {
+                    [owner] => *trait_ = Some(*owner),
+                    [] => errors.push(Error::new(span, format!(
+                        "trait '{}' has no associated type '{}'", cx.name_of(this_trait), assoc))),
+                    many => errors.push(Error::new(span, format!(
+                        "associated type 'Self::{}' in trait '{}' is ambiguous between supertraits {}",
+                        assoc, cx.name_of(this_trait),
+                        many.iter().map(|id| format!("'{}'", cx.name_of(*id)))
+                            .collect::<Vec<_>>().join(", ")))),
+                }
+                return;
+            }
+            resolve_supertrait_self_assoc(cx, this_trait, supers, base, span, errors);
+        }
+        Type::Pointer(inner) | Type::Array(inner, _) | Type::Slice(inner) | Type::Simd(inner, _) =>
+            resolve_supertrait_self_assoc(cx, this_trait, supers, inner, span, errors),
+        Type::Tuple(fields) => {
+            for f in fields { resolve_supertrait_self_assoc(cx, this_trait, supers, f, span, errors); }
+        }
+        Type::Function { params, return_type, .. } => {
+            for p in params { resolve_supertrait_self_assoc(cx, this_trait, supers, p, span, errors); }
+            resolve_supertrait_self_assoc(cx, this_trait, supers, return_type, span, errors);
+        }
+        Type::Named { args, .. } => {
+            for a in args {
+                if let GenericArg::Type(t) = a {
+                    resolve_supertrait_self_assoc(cx, this_trait, supers, t, span, errors);
+                }
+            }
+        }
+        _ => {}
     }
 }

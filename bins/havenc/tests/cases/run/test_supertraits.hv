@@ -1,0 +1,108 @@
+// Supertraits: single, transitive, multiple/diamond, default methods calling
+// supertrait methods, and subtraits projecting supertrait associated types.
+
+trait Resettable {
+    fn reset(*self)
+}
+
+trait Mono: Resettable {
+    fn process(*self, x: i32) -> i32
+}
+
+trait GainNode: Mono {
+    fn gain(*self) -> i32
+    fn process_after_reset(*self, x: i32) -> i32 {
+        self.reset()
+        return self.process(x)
+    }
+}
+
+struct Amp {
+    g: i32,
+    acc: i32,
+}
+
+extend Amp: Resettable {
+    fn reset(*self) { self.acc = 0 }
+}
+
+extend Amp: Mono {
+    fn process(*self, x: i32) -> i32 {
+        self.acc += x * self.g
+        return self.acc
+    }
+}
+
+extend Amp: GainNode {
+    fn gain(*self) -> i32 = self.g
+}
+
+fn call_reset<R: Resettable>(r: *R) { r.reset() }
+fn call_mono<M: Mono>(m: *M, x: i32) -> i32 = m.process(x)
+
+fn drive<N: GainNode>(n: *N) -> i32 {
+    let a = call_mono::<N>(n, 3)
+    call_reset::<N>(n)
+    let b = n.process(2)
+    return a + b + n.gain()
+}
+
+// Subtrait inheriting `Self::Item` from supertrait `Iterator`.
+trait DoubleEnded: Iterator {
+    fn next_back(*self) -> Option<Self::Item>
+}
+
+struct Range {
+    lo: i32,
+    hi: i32,
+}
+
+extend Range: Iterator {
+    type Item = i32
+    fn next(*self) -> Option<i32> {
+        if self.lo >= self.hi { return .None }
+        let v = self.lo
+        self.lo += 1
+        return .Some(v)
+    }
+}
+
+extend Range: DoubleEnded {
+    fn next_back(*self) -> Option<i32> {
+        if self.lo >= self.hi { return .None }
+        self.hi -= 1
+        return .Some(self.hi)
+    }
+}
+
+struct Rev<I> {
+    inner: I,
+}
+
+extend Rev<I>: Iterator where I: DoubleEnded {
+    type Item = I::Item
+    fn next(*self) -> Option<I::Item> = self.inner.next_back()
+}
+
+fn sum_both_ends<I: DoubleEnded>(it: *I) -> (Option<I::Item>, Option<I::Item>) {
+    let f = it.next()
+    let b = it.next_back()
+    return (f, b)
+}
+
+fn main() -> i32 {
+    let a = Amp { g: 10, acc: 5 }
+    println(drive::<Amp>(&a))
+    println(a.process_after_reset(4))
+
+    let r = Range { lo: 1, hi: 5 }
+    let ends = sum_both_ends::<Range>(&r)
+    println(ends.0.unwrap())
+    println(ends.1.unwrap())
+
+    let rev = Rev::<Range> { inner: Range { lo: 10, hi: 13 } }
+    for x in rev {
+        println(x)
+    }
+    return 0
+}

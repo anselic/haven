@@ -838,11 +838,28 @@ fn self_subst_type<'a>(ty: &mut Type<'a>, target: &Type<'a>, assoc: &[(&'a str, 
             // *default body* is copied into, so `assoc` carries the impl's
             // bindings; it is empty for an ordinary method, where nothing has
             // written a projection the resolver could not already handle.
-            if path.segments.len() == 2 && path.segments[0] == "Self"
-                && let Some((_, bound)) = assoc.iter().find(|(n, _)| *n == path.segments[1]) {
+            if path.segments.len() >= 2 && path.segments[0] == "Self" {
+                if path.segments.len() == 2
+                    && let Some((_, bound)) = assoc.iter().find(|(n, _)| *n == path.segments[1])
+                {
                     *ty = bound.clone();
                     return;
                 }
+                let mut proj = Type::Projection {
+                    base: Box::new(target.clone()),
+                    trait_: None,
+                    assoc: path.segments[1],
+                };
+                for seg in &path.segments[2..] {
+                    proj = Type::Projection {
+                        base: Box::new(proj),
+                        trait_: None,
+                        assoc: seg,
+                    };
+                }
+                *ty = proj;
+                return;
+            }
             for a in args {
                 if let GenericArg::Type(t) = a { self_subst_type(t, target, assoc); }
             }
@@ -2011,49 +2028,53 @@ impl<'x, 'a> Rewriter<'x, 'a> {
     /// type the trait never declared and is reported. Every other path is left
     /// for `ty` to resolve normally, so a module qualifier (`geo::Point`) is
     /// untouched and a bounded parameter projection can use the general path.
-    fn self_assoc(&mut self, ty: &mut Type<'a>, trait_: DefId, assoc: &HashSet<&'a str>) {
+    fn self_assoc(&mut self, ty: &mut Type<'a>, trait_: DefId, assoc: &HashSet<&'a str>, has_supertraits: bool) {
         match ty {
             Type::Path { path, args, .. } => {
                 let segs = &path.segments;
                 if segs.len() >= 2 && segs[0] == "Self" {
-                    if assoc.contains(segs[1]) {
-                        if !args.is_empty() {
-                            self.error_here(format!(
-                                "associated type '{}' takes no arguments", path.last()));
-                        }
-                        let mut projection = Type::Projection {
-                            base: Box::new(Type::Param("Self")),
-                            trait_: Some(trait_),
-                            assoc: segs[1],
-                        };
-                        for assoc in &segs[2..] {
-                            projection = Type::Projection {
-                                base: Box::new(projection),
-                                trait_: None,
-                                assoc,
-                            };
-                        }
-                        *ty = projection;
+                    let owner = if assoc.contains(segs[1]) {
+                        Some(trait_)
+                    } else if has_supertraits {
+                        None
                     } else {
                         self.error_here(format!(
                             "trait has no associated type '{}'", segs[1]));
+                        return;
+                    };
+                    if !args.is_empty() {
+                        self.error_here(format!(
+                            "associated type '{}' takes no arguments", path.last()));
                     }
+                    let mut projection = Type::Projection {
+                        base: Box::new(Type::Param("Self")),
+                        trait_: owner,
+                        assoc: segs[1],
+                    };
+                    for assoc in &segs[2..] {
+                        projection = Type::Projection {
+                            base: Box::new(projection),
+                            trait_: None,
+                            assoc,
+                        };
+                    }
+                    *ty = projection;
                     return;
                 }
                 for a in args.iter_mut() {
-                    if let GenericArg::Type(t) = a { self.self_assoc(t, trait_, assoc); }
+                    if let GenericArg::Type(t) = a { self.self_assoc(t, trait_, assoc, has_supertraits); }
                 }
             }
             Type::Pointer(inner)
             | Type::Array(inner, _)
             | Type::Slice(inner)
-            | Type::Simd(inner, _) => self.self_assoc(inner, trait_, assoc),
+            | Type::Simd(inner, _) => self.self_assoc(inner, trait_, assoc, has_supertraits),
             Type::Function { params, return_type, .. } => {
-                for p in params { self.self_assoc(p, trait_, assoc); }
-                self.self_assoc(return_type, trait_, assoc);
+                for p in params { self.self_assoc(p, trait_, assoc, has_supertraits); }
+                self.self_assoc(return_type, trait_, assoc, has_supertraits);
             }
-            Type::Tuple(fields) => for t in fields { self.self_assoc(t, trait_, assoc); },
-            Type::Projection { base, .. } => self.self_assoc(base, trait_, assoc),
+            Type::Tuple(fields) => for t in fields { self.self_assoc(t, trait_, assoc, has_supertraits); },
+            Type::Projection { base, .. } => self.self_assoc(base, trait_, assoc, has_supertraits),
             _ => {}
         }
     }
@@ -2638,11 +2659,13 @@ impl<'x, 'a> Rewriter<'x, 'a> {
             // `Self::Item` in a signature becomes a first-class projection tied
             // to this trait's identity. The impl binding is substituted during
             // conformance and concrete generic instantiation.
-            TopLevelNode::Trait { name, def, assoc_types, methods, .. } => {
+            TopLevelNode::Trait { name, def, supertraits, assoc_types, methods, .. } => {
                 let sym = *self.scopes.types.get(*name)
                     .expect("a module's own trait is always in its own scope");
                 *name = sym.name;
                 *def = sym.def;
+                self.bound_refs(supertraits);
+                let has_supertraits = !supertraits.is_empty();
                 let mut assoc: HashSet<&'a str> = HashSet::new();
                 for decl in assoc_types.iter_mut() {
                     if decl.name == "Self" {
@@ -2659,10 +2682,10 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                     let mut skip = assoc.clone();
                     skip.extend(generic_names(&m.generics));
                     for (_, ty) in m.params.iter_mut() {
-                        self.self_assoc(ty, sym.def, &assoc);
+                        self.self_assoc(ty, sym.def, &assoc, has_supertraits);
                         self.ty(ty, &skip);
                     }
-                    self.self_assoc(&mut m.return_type, sym.def, &assoc);
+                    self.self_assoc(&mut m.return_type, sym.def, &assoc, has_supertraits);
                     self.ty(&mut m.return_type, &skip);
                 }
             }
@@ -3003,7 +3026,8 @@ fn collect_path_heads<'a>(
                 walk_generics(generics, out);
                 walk_type(ty, out);
             }
-            TopLevelNode::Trait { assoc_types, methods, .. } => {
+            TopLevelNode::Trait { supertraits, assoc_types, methods, .. } => {
+                for s in supertraits { record(&s.path, out); }
                 for a in assoc_types {
                     for b in &a.bounds { record(&b.path, out); }
                 }
