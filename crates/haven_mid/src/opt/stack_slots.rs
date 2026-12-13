@@ -73,7 +73,12 @@ fn escapes(function: &Function<'_>, root: Register) -> bool {
                     contains(vec, &aliases) || contains(val, &aliases) || contains(index, &aliases),
                 Inst::Select { mask, a, b, .. } =>
                     contains(mask, &aliases) || contains(a, &aliases) || contains(b, &aliases),
+                Inst::AtomicStore { val, .. } | Inst::AtomicRmw { val, .. } => contains(val, &aliases),
+                Inst::AtomicCmpXchg { expected, desired, .. } =>
+                    contains(expected, &aliases) || contains(desired, &aliases),
                 Inst::Load { .. }
+                | Inst::AtomicLoad { .. }
+                | Inst::AtomicFence { .. }
                 | Inst::IndexArray { .. }
                 | Inst::FieldPtr { .. }
                 | Inst::TupleFieldPtr { .. }

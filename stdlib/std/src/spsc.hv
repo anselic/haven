@@ -11,17 +11,21 @@
 //! ```
 //!
 //! ## Concurrency & Layout
-//! - Strictly one producer (`push` / `try_push`) and one consumer (`pop` / `peek`).
-//! - Capacity is rounded up to a power of two; `try_push`, `pop`, and `peek`
-//!   are `without Alloc` and work with both `Copy` and owning `T`.
-//! - `head` and `tail` use acquire-release atomic ordering and are padded 128
-//!   bytes apart to prevent false sharing on 64B (x86-64) and 128B (Apple
-//!   Silicon) cache lines.
+//! - Strictly one producer (`push` / `try_push` / `push_slice`) and one
+//!   consumer (`pop` / `pop_slice` / `peek`).
+//! - Capacity is rounded up to a power of two; `try_push`, `push_slice`, `pop`,
+//!   `pop_slice`, and `peek` are `without Alloc` and `try_push` / `pop` / `peek`
+//!   work with both `Copy` and owning `T`.
+//! - `head` (with consumer-private `cached_tail`) and `tail` (with
+//!   producer-private `cached_head`) use acquire-release atomic ordering and are
+//!   padded 128 bytes apart to prevent false sharing on 64B (x86-64) and 128B
+//!   (Apple Silicon) cache lines.
 //! - Both threads must stop using the queue before it is dropped.
 
 // Do not add `@noalias`: producer and consumer access the same queue concurrently.
 
 import alloc { alloc, dealloc }
+import core { slice_len }
 import core/atomic { AtomicU64 }
 import numeric/u64
 import core/option { Option }
@@ -34,10 +38,12 @@ pub struct Spsc<T> {
     pad0: [u64; 13],
 
     head: AtomicU64,
-    pad1: [u64; 15],
+    cached_tail: u64,
+    pad1: [u64; 14],
 
     tail: AtomicU64,
-    pad2: [u64; 15],
+    cached_head: u64,
+    pad2: [u64; 14],
 
     /// Allocate a queue with capacity rounded up to a power of two.
     /// `cap == 0` allocates nothing. Aborts if `cap > 2^63`.
@@ -57,9 +63,11 @@ pub struct Spsc<T> {
             data: buf, mask: m, cap: n,
             pad0: [0u64; 13],
             head: AtomicU64::new(0u64),
-            pad1: [0u64; 15],
+            cached_tail: 0u64,
+            pad1: [0u64; 14],
             tail: AtomicU64::new(0u64),
-            pad2: [0u64; 15],
+            cached_head: 0u64,
+            pad2: [0u64; 14],
         }
     }
 
@@ -84,34 +92,115 @@ pub struct Spsc<T> {
     /// Producer only: append `value`. Returns `None` on success, or `Some(value)` if full.
     pub fn try_push(*self, value: T) -> Option<T> without Alloc {
         let tail: u64 = self.tail.load_relaxed()
-        let head: u64 = self.head.load_acquire()
-        if tail - head >= self.cap {
-            return Option::Some(value)
+        if tail - self.cached_head >= self.cap {
+            self.cached_head = self.head.load_acquire()
+            if tail - self.cached_head >= self.cap {
+                return Option::Some(value)
+            }
         }
         ptr_write::<T>(&self.data[tail & self.mask], value)
         self.tail.store_release(tail + 1u64)
         return Option::None
     }
 
+    /// Producer only: copy up to `slice_len(src)` elements from `src` into the
+    /// queue and return the number pushed. Publishes the whole batch with one
+    /// release store. Requires `Copy` `T`.
+    pub fn push_slice(*self, src: *[T]) -> u64 without Alloc {
+        let n: u64 = slice_len::<T>(src)
+        if n == 0u64 || self.cap == 0u64 {
+            return 0u64
+        }
+        let tail: u64 = self.tail.load_relaxed()
+        let avail: u64 = self.cap - (tail - self.cached_head)
+        if avail < n {
+            self.cached_head = self.head.load_acquire()
+            avail = self.cap - (tail - self.cached_head)
+            if avail == 0u64 {
+                return 0u64
+            }
+        }
+        let count: u64 = n
+        if avail < count { count = avail }
+        let view: [T] = *src
+        let start: u64 = tail & self.mask
+        let first: u64 = self.cap - start
+        if first > count { first = count }
+        let i: u64 = 0u64
+        while i < first {
+            ptr_write::<T>(&self.data[start + i], view[i])
+            i += 1u64
+        }
+        let rem: u64 = count - first
+        let j: u64 = 0u64
+        while j < rem {
+            ptr_write::<T>(&self.data[j], view[first + j])
+            j += 1u64
+        }
+        self.tail.store_release(tail + count)
+        return count
+    }
+
     /// Consumer only: remove and return the front element, or `None` if empty.
     pub fn pop(*self) -> Option<T> without Alloc {
         let head: u64 = self.head.load_relaxed()
-        let tail: u64 = self.tail.load_acquire()
-        if head == tail {
-            return Option::None
+        if head == self.cached_tail {
+            self.cached_tail = self.tail.load_acquire()
+            if head == self.cached_tail {
+                return Option::None
+            }
         }
         let value: T = ptr_read::<T>(&self.data[head & self.mask])
         self.head.store_release(head + 1u64)
         return Option::Some(value)
     }
 
+    /// Consumer only: pop up to `slice_len(dst)` elements into `dst` and return
+    /// the number popped. Releases the whole batch with one release store.
+    pub fn pop_slice(*self, dst: *[T]) -> u64 without Alloc {
+        let n: u64 = slice_len::<T>(dst)
+        if n == 0u64 || self.cap == 0u64 {
+            return 0u64
+        }
+        let head: u64 = self.head.load_relaxed()
+        let avail: u64 = self.cached_tail - head
+        if avail < n {
+            self.cached_tail = self.tail.load_acquire()
+            avail = self.cached_tail - head
+            if avail == 0u64 {
+                return 0u64
+            }
+        }
+        let count: u64 = n
+        if avail < count { count = avail }
+        let view: [T] = *dst
+        let start: u64 = head & self.mask
+        let first: u64 = self.cap - start
+        if first > count { first = count }
+        let i: u64 = 0u64
+        while i < first {
+            view[i] = ptr_read::<T>(&self.data[start + i])
+            i += 1u64
+        }
+        let rem: u64 = count - first
+        let j: u64 = 0u64
+        while j < rem {
+            view[first + j] = ptr_read::<T>(&self.data[j])
+            j += 1u64
+        }
+        self.head.store_release(head + count)
+        return count
+    }
+
     /// Consumer only: return a pointer to the front element, or `None` if empty.
     /// Valid until the next `pop` or drop.
     pub fn peek(*self) -> Option<*T> without Alloc {
         let head: u64 = self.head.load_relaxed()
-        let tail: u64 = self.tail.load_acquire()
-        if head == tail {
-            return Option::None
+        if head == self.cached_tail {
+            self.cached_tail = self.tail.load_acquire()
+            if head == self.cached_tail {
+                return Option::None
+            }
         }
         return Option::Some(&self.data[head & self.mask])
     }

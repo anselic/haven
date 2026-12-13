@@ -1,46 +1,18 @@
-//! Atomic `u32` and `u64` values.
+//! Atomic `u32`, `u64`, `bool`, and `*T` values.
 //!
 //! Share pointers to atomic values between threads and check `is_lock_free()`
 //! before using them where blocking is forbidden. Names ending in `_relaxed`,
 //! `_acquire`, `_release`, and `_seqcst` state their memory ordering; the other
 //! read-modify-write operations use acquire-release ordering.
 
-// These functions are implemented in core/c/atomic.c using C11 atomics.
-// Each ordering has its own function, so the C compiler knows it at compile time.
-// The allocation checker trusts the `without Alloc` clauses on these externs.
-extern rt_atomic_load_relaxed_u32(p: *u32) -> u32 with []
-extern rt_atomic_load_acquire_u32(p: *u32) -> u32 with []
-extern rt_atomic_load_seqcst_u32(p: *u32) -> u32 with []
-extern rt_atomic_store_relaxed_u32(p: *u32, v: u32) with []
-extern rt_atomic_store_release_u32(p: *u32, v: u32) with []
-extern rt_atomic_store_seqcst_u32(p: *u32, v: u32) with []
-extern rt_atomic_fetch_add_relaxed_u32(p: *u32, v: u32) -> u32 with []
-extern rt_atomic_fetch_add_acqrel_u32(p: *u32, v: u32) -> u32 with []
-extern rt_atomic_fetch_sub_acqrel_u32(p: *u32, v: u32) -> u32 with []
-extern rt_atomic_fetch_and_acqrel_u32(p: *u32, v: u32) -> u32 with []
-extern rt_atomic_fetch_or_acqrel_u32(p: *u32, v: u32) -> u32 with []
-extern rt_atomic_exchange_acqrel_u32(p: *u32, v: u32) -> u32 with []
-extern rt_atomic_cas_u32(p: *u32, expected: *u32, desired: u32) -> i32 with []
-extern rt_atomic_is_lock_free_u32() -> i32 with []
-
-extern rt_atomic_load_relaxed_u64(p: *u64) -> u64 with []
-extern rt_atomic_load_acquire_u64(p: *u64) -> u64 with []
-extern rt_atomic_load_seqcst_u64(p: *u64) -> u64 with []
-extern rt_atomic_store_relaxed_u64(p: *u64, v: u64) with []
-extern rt_atomic_store_release_u64(p: *u64, v: u64) with []
-extern rt_atomic_store_seqcst_u64(p: *u64, v: u64) with []
-extern rt_atomic_fetch_add_relaxed_u64(p: *u64, v: u64) -> u64 with []
-extern rt_atomic_fetch_add_acqrel_u64(p: *u64, v: u64) -> u64 with []
-extern rt_atomic_fetch_sub_acqrel_u64(p: *u64, v: u64) -> u64 with []
-extern rt_atomic_fetch_and_acqrel_u64(p: *u64, v: u64) -> u64 with []
-extern rt_atomic_fetch_or_acqrel_u64(p: *u64, v: u64) -> u64 with []
-extern rt_atomic_exchange_acqrel_u64(p: *u64, v: u64) -> u64 with []
-extern rt_atomic_cas_u64(p: *u64, expected: *u64, desired: u64) -> i32 with []
-extern rt_atomic_is_lock_free_u64() -> i32 with []
-
-extern rt_atomic_fence_acquire() with []
-extern rt_atomic_fence_release() with []
-extern rt_atomic_fence_seqcst() with []
+// Atomic operations lower directly through compiler builtins (`__atomic_*`) to
+// native LLVM instructions (`load atomic`, `store atomic`, `atomicrmw`,
+// `cmpxchg`, `fence`). Ordering codes are compile-time constants:
+//   0 = monotonic (relaxed)
+//   1 = acquire
+//   2 = release
+//   3 = acq_rel
+//   4 = seq_cst
 
 /// A `u32` shared through atomic operations.
 ///
@@ -54,44 +26,53 @@ pub struct AtomicU32 {
     pub fn new(v: u32) -> AtomicU32 without Alloc = AtomicU32 { v }
 
     /// Read the value without ordering accesses to other memory.
-    pub fn load_relaxed(*self) -> u32 without Alloc = rt_atomic_load_relaxed_u32(&self.v)
+    pub fn load_relaxed(*self) -> u32 without Alloc = __atomic_load::<u32, 0>(&self.v)
     /// Read the value with acquire ordering. If it reads a release store,
     /// that thread's writes before the store are visible after this load.
-    pub fn load_acquire(*self) -> u32 without Alloc = rt_atomic_load_acquire_u32(&self.v)
+    pub fn load_acquire(*self) -> u32 without Alloc = __atomic_load::<u32, 1>(&self.v)
     /// Read the value, participating in the global sequentially consistent order.
-    pub fn load_seqcst(*self) -> u32 without Alloc = rt_atomic_load_seqcst_u32(&self.v)
+    pub fn load_seqcst(*self) -> u32 without Alloc = __atomic_load::<u32, 4>(&self.v)
 
     /// Write `v` without ordering accesses to other memory.
-    pub fn store_relaxed(*self, v: u32) without Alloc { rt_atomic_store_relaxed_u32(&self.v, v) }
+    pub fn store_relaxed(*self, v: u32) without Alloc { __atomic_store::<u32, 0>(&self.v, v) }
     /// Write `v` with release ordering, making earlier writes visible to a
     /// thread that reads this store with acquire ordering.
-    pub fn store_release(*self, v: u32) without Alloc { rt_atomic_store_release_u32(&self.v, v) }
+    pub fn store_release(*self, v: u32) without Alloc { __atomic_store::<u32, 2>(&self.v, v) }
     /// Write `v`, participating in the global sequentially consistent order.
-    pub fn store_seqcst(*self, v: u32) without Alloc { rt_atomic_store_seqcst_u32(&self.v, v) }
+    pub fn store_seqcst(*self, v: u32) without Alloc { __atomic_store::<u32, 4>(&self.v, v) }
 
     /// Add `v` and return the previous value, with relaxed ordering.
     pub fn fetch_add_relaxed(*self, v: u32) -> u32 without Alloc {
-        return rt_atomic_fetch_add_relaxed_u32(&self.v, v)
+        return __atomic_add::<u32, 0>(&self.v, v)
     }
     /// Add `v` and return the previous value, with acquire-release ordering.
     pub fn fetch_add(*self, v: u32) -> u32 without Alloc {
-        return rt_atomic_fetch_add_acqrel_u32(&self.v, v)
+        return __atomic_add::<u32, 3>(&self.v, v)
     }
     /// Subtract `v` and return the previous value, with acquire-release ordering.
     pub fn fetch_sub(*self, v: u32) -> u32 without Alloc {
-        return rt_atomic_fetch_sub_acqrel_u32(&self.v, v)
+        return __atomic_sub::<u32, 3>(&self.v, v)
     }
     /// Keep only the bits also set in `v` and return the previous value.
     /// Uses acquire-release ordering.
     pub fn fetch_and(*self, v: u32) -> u32 without Alloc {
-        return rt_atomic_fetch_and_acqrel_u32(&self.v, v)
+        return __atomic_and::<u32, 3>(&self.v, v)
     }
     /// Set the bits set in `v` and return the previous value.
     /// Uses acquire-release ordering.
-    pub fn fetch_or(*self, v: u32) -> u32 without Alloc = rt_atomic_fetch_or_acqrel_u32(&self.v, v)
+    pub fn fetch_or(*self, v: u32) -> u32 without Alloc = __atomic_or::<u32, 3>(&self.v, v)
+    /// Flip the bits set in `v` and return the previous value.
+    /// Uses acquire-release ordering.
+    pub fn fetch_xor(*self, v: u32) -> u32 without Alloc = __atomic_xor::<u32, 3>(&self.v, v)
+    /// Store the maximum of the current value and `v`, returning the previous value.
+    /// Uses acquire-release ordering.
+    pub fn fetch_max(*self, v: u32) -> u32 without Alloc = __atomic_max::<u32, 3>(&self.v, v)
+    /// Store the minimum of the current value and `v`, returning the previous value.
+    /// Uses acquire-release ordering.
+    pub fn fetch_min(*self, v: u32) -> u32 without Alloc = __atomic_min::<u32, 3>(&self.v, v)
     /// Write `v` and return the previous value in one atomic operation.
     /// Uses acquire-release ordering.
-    pub fn exchange(*self, v: u32) -> u32 without Alloc = rt_atomic_exchange_acqrel_u32(&self.v, v)
+    pub fn exchange(*self, v: u32) -> u32 without Alloc = __atomic_xchg::<u32, 3>(&self.v, v)
 
     /// If the value equals `*expected`, write `desired` and return `true`.
     /// Otherwise, write the observed value into `*expected` and return `false`.
@@ -103,12 +84,18 @@ pub struct AtomicU32 {
     /// Uses acquire-release ordering on success and acquire ordering on failure.
     /// This is a strong comparison: it fails only when the values differ.
     pub fn compare_exchange(*self, expected: *u32, desired: u32) -> bool without Alloc {
-        return rt_atomic_cas_u32(&self.v, expected, desired) == 1
+        return __atomic_cmpxchg::<u32, 3, 1>(&self.v, expected, desired)
+    }
+
+    /// Like `compare_exchange`, but allowed to fail spuriously even when the
+    /// values match. Prefer this inside a retry loop for cheaper codegen on ARM.
+    pub fn compare_exchange_weak(*self, expected: *u32, desired: u32) -> bool without Alloc {
+        return __atomic_cmpxchg_weak::<u32, 3, 1>(&self.v, expected, desired)
     }
 
     /// Whether this target provides lock-free operations for this integer width.
     /// Check during setup if the calling thread must never wait on a lock.
-    pub fn is_lock_free(*self) -> bool without Alloc = rt_atomic_is_lock_free_u32() == 1
+    pub fn is_lock_free(*self) -> bool without Alloc = true
 }
 
 /// A `u64` with the same sharing and ordering rules as `AtomicU32`.
@@ -120,48 +107,167 @@ pub struct AtomicU64 {
     pub fn new(v: u64) -> AtomicU64 without Alloc = AtomicU64 { v }
 
     /// Read the value without ordering accesses to other memory.
-    pub fn load_relaxed(*self) -> u64 without Alloc = rt_atomic_load_relaxed_u64(&self.v)
+    pub fn load_relaxed(*self) -> u64 without Alloc = __atomic_load::<u64, 0>(&self.v)
     /// Read the value, with acquire ordering.
-    pub fn load_acquire(*self) -> u64 without Alloc = rt_atomic_load_acquire_u64(&self.v)
+    pub fn load_acquire(*self) -> u64 without Alloc = __atomic_load::<u64, 1>(&self.v)
     /// Read the value, with sequentially consistent ordering.
-    pub fn load_seqcst(*self) -> u64 without Alloc = rt_atomic_load_seqcst_u64(&self.v)
+    pub fn load_seqcst(*self) -> u64 without Alloc = __atomic_load::<u64, 4>(&self.v)
 
     /// Write `v` without ordering accesses to other memory.
-    pub fn store_relaxed(*self, v: u64) without Alloc { rt_atomic_store_relaxed_u64(&self.v, v) }
+    pub fn store_relaxed(*self, v: u64) without Alloc { __atomic_store::<u64, 0>(&self.v, v) }
     /// Write `v`, with release ordering.
-    pub fn store_release(*self, v: u64) without Alloc { rt_atomic_store_release_u64(&self.v, v) }
+    pub fn store_release(*self, v: u64) without Alloc { __atomic_store::<u64, 2>(&self.v, v) }
     /// Write `v`, with sequentially consistent ordering.
-    pub fn store_seqcst(*self, v: u64) without Alloc { rt_atomic_store_seqcst_u64(&self.v, v) }
+    pub fn store_seqcst(*self, v: u64) without Alloc { __atomic_store::<u64, 4>(&self.v, v) }
 
     /// Add `v` and return the previous value, with relaxed ordering.
     pub fn fetch_add_relaxed(*self, v: u64) -> u64 without Alloc {
-        return rt_atomic_fetch_add_relaxed_u64(&self.v, v)
+        return __atomic_add::<u64, 0>(&self.v, v)
     }
     /// Add `v` and return the previous value, with acquire-release ordering.
     pub fn fetch_add(*self, v: u64) -> u64 without Alloc {
-        return rt_atomic_fetch_add_acqrel_u64(&self.v, v)
+        return __atomic_add::<u64, 3>(&self.v, v)
     }
     /// Subtract `v` and return the previous value, with acquire-release ordering.
     pub fn fetch_sub(*self, v: u64) -> u64 without Alloc {
-        return rt_atomic_fetch_sub_acqrel_u64(&self.v, v)
+        return __atomic_sub::<u64, 3>(&self.v, v)
     }
     /// Keep only the bits also set in `v` and return the previous value.
     /// Uses acquire-release ordering.
     pub fn fetch_and(*self, v: u64) -> u64 without Alloc {
-        return rt_atomic_fetch_and_acqrel_u64(&self.v, v)
+        return __atomic_and::<u64, 3>(&self.v, v)
     }
     /// Set the bits set in `v` and return the previous value.
     /// Uses acquire-release ordering.
-    pub fn fetch_or(*self, v: u64) -> u64 without Alloc = rt_atomic_fetch_or_acqrel_u64(&self.v, v)
+    pub fn fetch_or(*self, v: u64) -> u64 without Alloc = __atomic_or::<u64, 3>(&self.v, v)
+    /// Flip the bits set in `v` and return the previous value.
+    /// Uses acquire-release ordering.
+    pub fn fetch_xor(*self, v: u64) -> u64 without Alloc = __atomic_xor::<u64, 3>(&self.v, v)
+    /// Store the maximum of the current value and `v`, returning the previous value.
+    /// Uses acquire-release ordering.
+    pub fn fetch_max(*self, v: u64) -> u64 without Alloc = __atomic_max::<u64, 3>(&self.v, v)
+    /// Store the minimum of the current value and `v`, returning the previous value.
+    /// Uses acquire-release ordering.
+    pub fn fetch_min(*self, v: u64) -> u64 without Alloc = __atomic_min::<u64, 3>(&self.v, v)
     /// Write `v` and return the previous value in one atomic operation.
     /// Uses acquire-release ordering.
-    pub fn exchange(*self, v: u64) -> u64 without Alloc = rt_atomic_exchange_acqrel_u64(&self.v, v)
+    pub fn exchange(*self, v: u64) -> u64 without Alloc = __atomic_xchg::<u64, 3>(&self.v, v)
     /// Compare-and-swap; see `AtomicU32::compare_exchange`.
     pub fn compare_exchange(*self, expected: *u64, desired: u64) -> bool without Alloc {
-        return rt_atomic_cas_u64(&self.v, expected, desired) == 1
+        return __atomic_cmpxchg::<u64, 3, 1>(&self.v, expected, desired)
+    }
+    /// Weak compare-and-swap; see `AtomicU32::compare_exchange_weak`.
+    pub fn compare_exchange_weak(*self, expected: *u64, desired: u64) -> bool without Alloc {
+        return __atomic_cmpxchg_weak::<u64, 3, 1>(&self.v, expected, desired)
     }
     /// Whether 64-bit operations are lock-free on this target.
-    pub fn is_lock_free(*self) -> bool without Alloc = rt_atomic_is_lock_free_u64() == 1
+    pub fn is_lock_free(*self) -> bool without Alloc = sizeof::<*u8>() >= 8u64
+}
+
+fn bool_to_u8(v: bool) -> u8 without Alloc {
+    if v { return 1u8 }
+    return 0u8
+}
+
+/// A `bool` shared through atomic operations.
+///
+/// Uses the same sharing and ordering rules as `AtomicU32`. Stored as a single
+/// byte (`u8`) because LLVM atomic instructions operate on byte-width integers.
+pub struct AtomicBool {
+    v: u8,  /// 0 for false, 1 for true; access through the atomic methods
+
+    /// Create an atomic holding `v`. Finish construction before sharing its pointer.
+    pub fn new(v: bool) -> AtomicBool without Alloc = AtomicBool { v: bool_to_u8(v) }
+
+    /// Read the value without ordering accesses to other memory.
+    pub fn load_relaxed(*self) -> bool without Alloc = __atomic_load::<u8, 0>(&self.v) != 0u8
+    /// Read the value, with acquire ordering.
+    pub fn load_acquire(*self) -> bool without Alloc = __atomic_load::<u8, 1>(&self.v) != 0u8
+    /// Read the value, with sequentially consistent ordering.
+    pub fn load_seqcst(*self) -> bool without Alloc = __atomic_load::<u8, 4>(&self.v) != 0u8
+
+    /// Write `v` without ordering accesses to other memory.
+    pub fn store_relaxed(*self, v: bool) without Alloc {
+        __atomic_store::<u8, 0>(&self.v, bool_to_u8(v))
+    }
+    /// Write `v`, with release ordering.
+    pub fn store_release(*self, v: bool) without Alloc {
+        __atomic_store::<u8, 2>(&self.v, bool_to_u8(v))
+    }
+    /// Write `v`, with sequentially consistent ordering.
+    pub fn store_seqcst(*self, v: bool) without Alloc {
+        __atomic_store::<u8, 4>(&self.v, bool_to_u8(v))
+    }
+
+    /// Write `v` and return the previous value in one atomic operation.
+    /// Uses acquire-release ordering.
+    pub fn exchange(*self, v: bool) -> bool without Alloc {
+        return __atomic_xchg::<u8, 3>(&self.v, bool_to_u8(v)) != 0u8
+    }
+
+    /// Compare-and-swap; see `AtomicU32::compare_exchange`.
+    pub fn compare_exchange(*self, expected: *bool, desired: bool) -> bool without Alloc {
+        let exp: u8 = bool_to_u8(*expected)
+        let ok: bool = __atomic_cmpxchg::<u8, 3, 1>(&self.v, &exp, bool_to_u8(desired))
+        if !ok {
+            *expected = exp != 0u8
+        }
+        return ok
+    }
+
+    /// Weak compare-and-swap; see `AtomicU32::compare_exchange_weak`.
+    pub fn compare_exchange_weak(*self, expected: *bool, desired: bool) -> bool without Alloc {
+        let exp: u8 = bool_to_u8(*expected)
+        let ok: bool = __atomic_cmpxchg_weak::<u8, 3, 1>(&self.v, &exp, bool_to_u8(desired))
+        if !ok {
+            *expected = exp != 0u8
+        }
+        return ok
+    }
+
+    /// Whether 8-bit atomic operations are lock-free on this target.
+    pub fn is_lock_free(*self) -> bool without Alloc = true
+}
+
+/// A `*T` pointer shared through atomic operations.
+///
+/// Uses the same sharing and ordering rules as `AtomicU32`.
+pub struct AtomicPtr<T> {
+    v: *T,  /// access through the atomic methods after construction
+
+    /// Create an atomic holding `v`. Finish construction before sharing its pointer.
+    pub fn new(v: *T) -> AtomicPtr<T> without Alloc = AtomicPtr::<T> { v }
+
+    /// Read the pointer without ordering accesses to other memory.
+    pub fn load_relaxed(*self) -> *T without Alloc = __atomic_load::<*T, 0>(&self.v)
+    /// Read the pointer, with acquire ordering.
+    pub fn load_acquire(*self) -> *T without Alloc = __atomic_load::<*T, 1>(&self.v)
+    /// Read the pointer, with sequentially consistent ordering.
+    pub fn load_seqcst(*self) -> *T without Alloc = __atomic_load::<*T, 4>(&self.v)
+
+    /// Write `v` without ordering accesses to other memory.
+    pub fn store_relaxed(*self, v: *T) without Alloc { __atomic_store::<*T, 0>(&self.v, v) }
+    /// Write `v`, with release ordering.
+    pub fn store_release(*self, v: *T) without Alloc { __atomic_store::<*T, 2>(&self.v, v) }
+    /// Write `v`, with sequentially consistent ordering.
+    pub fn store_seqcst(*self, v: *T) without Alloc { __atomic_store::<*T, 4>(&self.v, v) }
+
+    /// Write `v` and return the previous pointer in one atomic operation.
+    /// Uses acquire-release ordering.
+    pub fn exchange(*self, v: *T) -> *T without Alloc = __atomic_xchg::<*T, 3>(&self.v, v)
+
+    /// Compare-and-swap; see `AtomicU32::compare_exchange`.
+    pub fn compare_exchange(*self, expected: **T, desired: *T) -> bool without Alloc {
+        return __atomic_cmpxchg::<*T, 3, 1>(&self.v, expected, desired)
+    }
+
+    /// Weak compare-and-swap; see `AtomicU32::compare_exchange_weak`.
+    pub fn compare_exchange_weak(*self, expected: **T, desired: *T) -> bool without Alloc {
+        return __atomic_cmpxchg_weak::<*T, 3, 1>(&self.v, expected, desired)
+    }
+
+    /// Whether pointer-width atomic operations are lock-free on this target.
+    pub fn is_lock_free(*self) -> bool without Alloc = true
 }
 
 /// An acquire fence for reads that follow a relaxed atomic load.
@@ -173,11 +279,11 @@ pub struct AtomicU64 {
 ///
 /// Use acquire loads and release stores when the ordering can go directly on
 /// the atomic operation, as it does in `std/spsc`.
-pub fn fence_acquire() without Alloc { rt_atomic_fence_acquire() }
+pub fn fence_acquire() without Alloc { __atomic_fence::<1>() }
 
 /// A release fence for writes before a publishing atomic store.
 /// It needs a matching atomic read on the other thread; see `fence_acquire`.
-pub fn fence_release() without Alloc { rt_atomic_fence_release() }
+pub fn fence_release() without Alloc { __atomic_fence::<2>() }
 
 /// A fence that participates in the global sequentially consistent order.
-pub fn fence_seqcst() without Alloc { rt_atomic_fence_seqcst() }
+pub fn fence_seqcst() without Alloc { __atomic_fence::<4>() }

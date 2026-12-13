@@ -1,0 +1,73 @@
+// std/atomic: AtomicBool, AtomicPtr<T>, and AtomicU64 cmpxchg success + failure
+// (verifying `expected` is refreshed to the observed value on failure).
+import std/atomic { AtomicBool, AtomicPtr, AtomicU32, AtomicU64 }
+
+fn read_flag(f: *AtomicBool) -> bool without Alloc = f.load_acquire()
+fn read_ptr(p: *AtomicPtr<i32>) -> *i32 without Alloc = p.load_acquire()
+
+@export
+fn main() -> i32 {
+    // AtomicBool
+    let b: AtomicBool = AtomicBool::new(false)
+    println(b.is_lock_free())
+    println(b.load_relaxed())
+    b.store_release(true)
+    println(read_flag(&b))
+    println(b.load_seqcst())
+    println(b.exchange(false))
+    println(b.load_relaxed())
+    b.store_seqcst(true)
+    println(b.load_acquire())
+
+    // AtomicBool cmpxchg: failure refreshes expected, then success flips it
+    let bexp: bool = false
+    println(b.compare_exchange(&bexp, false))
+    println(bexp)
+    println(b.compare_exchange(&bexp, false))
+    println(b.load_relaxed())
+
+    // AtomicPtr<i32>
+    let x: i32 = 11
+    let y: i32 = 22
+    let z: i32 = 33
+    let p: AtomicPtr<i32> = AtomicPtr::<i32>::new(&x)
+    println(p.is_lock_free())
+    println(*p.load_relaxed())
+    p.store_release(&y)
+    println(*read_ptr(&p))
+    println(*p.load_seqcst())
+    let prev: *i32 = p.exchange(&z)
+    println(*prev)
+    println(*p.load_relaxed())
+
+    // AtomicPtr cmpxchg: failure refreshes expected to &z, then success swaps to &x
+    let pexp: *i32 = &y
+    println(p.compare_exchange(&pexp, &x))
+    println(*pexp)
+    println(p.compare_exchange(&pexp, &x))
+    println(*p.load_acquire())
+
+    // AtomicU64 cmpxchg failure + success
+    let u: AtomicU64 = AtomicU64::new(100u64)
+    let uexp: u64 = 50u64
+    println(u.compare_exchange(&uexp, 200u64))
+    println(uexp)
+    println(u.compare_exchange(&uexp, 200u64))
+    println(u.load_acquire())
+
+    // fetch_xor, fetch_max, fetch_min, and compare_exchange_weak retry loop
+    let m: AtomicU32 = AtomicU32::new(0x0fu32)
+    println(m.fetch_xor(0x33u32))
+    println(m.load_relaxed())
+    println(m.fetch_max(100u32))
+    println(m.fetch_max(20u32))
+    println(m.load_relaxed())
+    println(m.fetch_min(50u32))
+    println(m.fetch_min(80u32))
+    println(m.load_relaxed())
+    let cur: u32 = m.load_relaxed()
+    while !m.compare_exchange_weak(&cur, cur + 5u32) { }
+    println(m.load_relaxed())
+
+    return 0
+}

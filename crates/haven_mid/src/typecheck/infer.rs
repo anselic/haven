@@ -692,6 +692,78 @@ fn typecheck_intrinsic<'a>(
                 }
             }
         }
+        Intrinsic::AtomicLoad => {
+            // __atomic_load::<T, ORDER>(ptr: *T) -> T
+            let ty = tys[0].clone();
+            if let ConstVal::Lit(ord) = consts[0] {
+                if !matches!(ord, 0 | 1 | 4) {
+                    return Err(Error::new(span, format!(
+                        "{}() ordering must be relaxed (0), acquire (1), or seq_cst (4), got {}",
+                        intrinsic, ord)));
+                }
+            }
+            expect_pointer_to(cx, intrinsic, &ty, &args[0], "first")?;
+            cx.node_types.insert(expr_id, ty.clone());
+            Ok(ty)
+        }
+        Intrinsic::AtomicStore => {
+            // __atomic_store::<T, ORDER>(ptr: *T, val: T) -> ()
+            let ty = tys[0].clone();
+            if let ConstVal::Lit(ord) = consts[0] {
+                if !matches!(ord, 0 | 2 | 4) {
+                    return Err(Error::new(span, format!(
+                        "{}() ordering must be relaxed (0), release (2), or seq_cst (4), got {}",
+                        intrinsic, ord)));
+                }
+            }
+            expect_pointer_to(cx, intrinsic, &ty, &args[0], "first")?;
+            check_expr(cx, &ty, &args[1])?;
+            cx.node_types.insert(expr_id, Type::unit());
+            Ok(Type::unit())
+        }
+        Intrinsic::AtomicAdd
+        | Intrinsic::AtomicSub
+        | Intrinsic::AtomicAnd
+        | Intrinsic::AtomicOr
+        | Intrinsic::AtomicXor
+        | Intrinsic::AtomicMax
+        | Intrinsic::AtomicMin
+        | Intrinsic::AtomicXchg => {
+            // __atomic_<op>::<T, ORDER>(ptr: *T, val: T) -> T
+            let ty = tys[0].clone();
+            expect_pointer_to(cx, intrinsic, &ty, &args[0], "first")?;
+            check_expr(cx, &ty, &args[1])?;
+            cx.node_types.insert(expr_id, ty.clone());
+            Ok(ty)
+        }
+        Intrinsic::AtomicCmpXchg | Intrinsic::AtomicCmpXchgWeak => {
+            // __atomic_cmpxchg::<T, SUCC, FAIL>(ptr: *T, expected: *T, desired: T) -> bool
+            let ty = tys[0].clone();
+            if let ConstVal::Lit(fail_ord) = consts[1] {
+                if !matches!(fail_ord, 0 | 1 | 4) {
+                    return Err(Error::new(span, format!(
+                        "{}() failure ordering must be relaxed (0), acquire (1), or seq_cst (4), got {}",
+                        intrinsic, fail_ord)));
+                }
+            }
+            expect_pointer_to(cx, intrinsic, &ty, &args[0], "first")?;
+            expect_pointer_to(cx, intrinsic, &ty, &args[1], "second")?;
+            check_expr(cx, &ty, &args[2])?;
+            cx.node_types.insert(expr_id, Type::Bool);
+            Ok(Type::Bool)
+        }
+        Intrinsic::AtomicFence => {
+            // __atomic_fence::<ORDER>() -> ()
+            if let ConstVal::Lit(ord) = consts[0] {
+                if ord == 0 {
+                    return Err(Error::new(span, format!(
+                        "{}() ordering must be acquire (1), release (2), acq_rel (3), or seq_cst (4), got 0",
+                        intrinsic)));
+                }
+            }
+            cx.node_types.insert(expr_id, Type::unit());
+            Ok(Type::unit())
+        }
     }
 }
 

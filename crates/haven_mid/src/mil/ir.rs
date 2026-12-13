@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use haven_common::ast::*;
 use haven_common::defs::DefId;
+use haven_common::intrinsics::{AtomicOrdering, AtomicRmwOp};
 use haven_common::layout::TypeTable;
 
 // Unique SSA temps that will never be reassigned
@@ -155,6 +156,30 @@ pub enum Inst<'a> {
     ExtractLane { dst: Register, vec: Value, index: Value, index_ty: Type<'a>, ty: Type<'a>, size: usize },
     // %dst = insertelement <size x ty> %vec, ty %val, index_ty %index (write one lane)
     InsertLane { dst: Register, vec: Value, val: Value, index: Value, index_ty: Type<'a>, ty: Type<'a>, size: usize },
+
+    // Atomic instructions (lowered directly to LLVM atomic instructions)
+    // %dst = load atomic ty, ptr %ptr ordering, align N
+    AtomicLoad { dst: Register, ptr: Register, ty: Type<'a>, ordering: AtomicOrdering },
+    // store atomic ty %val, ptr %ptr ordering, align N
+    AtomicStore { ptr: Register, val: Value, ty: Type<'a>, ordering: AtomicOrdering },
+    // %dst = atomicrmw op ptr %ptr, ty %val ordering, align N
+    AtomicRmw { dst: Register, op: AtomicRmwOp, ptr: Register, val: Value, ty: Type<'a>, ordering: AtomicOrdering },
+    // %pair = cmpxchg ptr %ptr, ty %expected, ty %desired success failure, align N
+    // %dst_val = extractvalue { ty, i1 } %pair, 0
+    // %dst_ok  = extractvalue { ty, i1 } %pair, 1
+    AtomicCmpXchg {
+        dst_val: Register,
+        dst_ok: Register,
+        ptr: Register,
+        expected: Value,
+        desired: Value,
+        ty: Type<'a>,
+        success: AtomicOrdering,
+        failure: AtomicOrdering,
+        weak: bool,
+    },
+    // fence ordering
+    AtomicFence { ordering: AtomicOrdering },
 }
 
 #[derive(Clone, Debug)]

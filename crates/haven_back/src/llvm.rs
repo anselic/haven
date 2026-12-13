@@ -620,6 +620,34 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a, '_, '_>, inst: Inst<'a>) {
         Alloca { dst, ty, align } =>  emitln!(cx, "    {dst} = alloca {}{}", emit_type(&ty, &cx.types, &cx.symbols), align_suffix(align)),
         Store { ptr, val, ty, align } => emitln!(cx, "    store {} {}, ptr {ptr}{}", emit_type(&ty, &cx.types, &cx.symbols), emit_value(val), align_suffix(align)),
         Load { dst, ptr, ty, align } => emitln!(cx, "    {dst} = load {}, ptr {ptr}{}", emit_type(&ty, &cx.types, &cx.symbols), align_suffix(align)),
+        AtomicLoad { dst, ptr, ty, ordering } => {
+            let ty_str = emit_type(&ty, &cx.types, &cx.symbols);
+            let align = layout::size_of(&ty, &cx.types).max(1);
+            emitln!(cx, "    {dst} = load atomic {ty_str}, ptr {ptr} {}, align {align}", ordering.as_llvm());
+        }
+        AtomicStore { ptr, val, ty, ordering } => {
+            let ty_str = emit_type(&ty, &cx.types, &cx.symbols);
+            let align = layout::size_of(&ty, &cx.types).max(1);
+            emitln!(cx, "    store atomic {ty_str} {}, ptr {ptr} {}, align {align}", emit_value(val), ordering.as_llvm());
+        }
+        AtomicRmw { dst, op, ptr, val, ty, ordering } => {
+            let ty_str = emit_type(&ty, &cx.types, &cx.symbols);
+            let align = layout::size_of(&ty, &cx.types).max(1);
+            let signed = matches!(ty, Type::Int8 | Type::Int16 | Type::Int32 | Type::Int64);
+            emitln!(cx, "    {dst} = atomicrmw {} ptr {ptr}, {ty_str} {} {}, align {align}", op.as_llvm(signed), emit_value(val), ordering.as_llvm());
+        }
+        AtomicCmpXchg { dst_val, dst_ok, ptr, expected, desired, ty, success, failure, weak } => {
+            let ty_str = emit_type(&ty, &cx.types, &cx.symbols);
+            let align = layout::size_of(&ty, &cx.types).max(1);
+            let weak_kw = if weak { "weak " } else { "" };
+            emitln!(cx, "    {dst_ok}.pair = cmpxchg {weak_kw}ptr {ptr}, {ty_str} {}, {ty_str} {} {} {}, align {align}",
+                emit_value(expected), emit_value(desired), success.as_llvm(), failure.as_llvm());
+            emitln!(cx, "    {dst_val} = extractvalue {{ {ty_str}, i1 }} {dst_ok}.pair, 0");
+            emitln!(cx, "    {dst_ok} = extractvalue {{ {ty_str}, i1 }} {dst_ok}.pair, 1");
+        }
+        AtomicFence { ordering } => {
+            emitln!(cx, "    fence {}", ordering.as_llvm());
+        }
 
         // an array's elements are inline storage, so an array of structs is
         // `[N x %Name]` (matching a struct's array *field*, and `size_of`), not

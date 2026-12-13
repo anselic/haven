@@ -55,7 +55,15 @@ enum Origin {
 fn infer_pointer_params(function: &mut Function<'_>) {
     let instructions: Vec<_> = function.blocks.iter()
         .flat_map(|block| block.instructions.iter().map(|s| &s.inst)).collect();
-    if instructions.iter().any(|inst| matches!(inst, Inst::Call { .. })) {
+    if instructions.iter().any(|inst| matches!(
+        inst,
+        Inst::Call { .. }
+            | Inst::AtomicLoad { .. }
+            | Inst::AtomicStore { .. }
+            | Inst::AtomicRmw { .. }
+            | Inst::AtomicCmpXchg { .. }
+            | Inst::AtomicFence { .. }
+    )) {
         return;
     }
 
@@ -130,7 +138,12 @@ fn infer_pointer_params(function: &mut Function<'_>) {
                 expose_value(&mut exposed, val);
                 expose_value(&mut exposed, index);
             }
-            Inst::Call { .. } => unreachable!("calls excluded above"),
+            Inst::Call { .. }
+            | Inst::AtomicLoad { .. }
+            | Inst::AtomicStore { .. }
+            | Inst::AtomicRmw { .. }
+            | Inst::AtomicCmpXchg { .. }
+            | Inst::AtomicFence { .. } => unreachable!("calls and atomics excluded above"),
         }
     }
     slots.retain(|slot| !exposed.contains(slot)

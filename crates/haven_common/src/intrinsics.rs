@@ -1,3 +1,67 @@
+/// Compile-time memory ordering for atomic builtins.
+///
+/// The numeric code matches the const generic parameter in `__atomic_*` calls:
+/// `0 = monotonic (relaxed)`, `1 = acquire`, `2 = release`, `3 = acq_rel`, `4 = seq_cst`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AtomicOrdering {
+    Monotonic = 0,
+    Acquire = 1,
+    Release = 2,
+    AcqRel = 3,
+    SeqCst = 4,
+}
+
+impl AtomicOrdering {
+    pub fn from_code(code: usize) -> Option<Self> {
+        match code {
+            0 => Some(Self::Monotonic),
+            1 => Some(Self::Acquire),
+            2 => Some(Self::Release),
+            3 => Some(Self::AcqRel),
+            4 => Some(Self::SeqCst),
+            _ => None,
+        }
+    }
+
+    pub fn as_llvm(self) -> &'static str {
+        match self {
+            Self::Monotonic => "monotonic",
+            Self::Acquire => "acquire",
+            Self::Release => "release",
+            Self::AcqRel => "acq_rel",
+            Self::SeqCst => "seq_cst",
+        }
+    }
+}
+
+/// Read-modify-write operation for LLVM `atomicrmw`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AtomicRmwOp {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Max,
+    Min,
+    Xchg,
+}
+
+impl AtomicRmwOp {
+    pub fn as_llvm(self, signed: bool) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Sub => "sub",
+            Self::And => "and",
+            Self::Or => "or",
+            Self::Xor => "xor",
+            Self::Max => if signed { "max" } else { "umax" },
+            Self::Min => if signed { "min" } else { "umin" },
+            Self::Xchg => "xchg",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Intrinsic {
     /// `null::<T>() -> *T`
@@ -73,6 +137,33 @@ pub enum Intrinsic {
     /// `__simd_int_to_mask::<T, N>(v: simd<T, N>) -> simd<bool, N>`: a lane is true
     /// when it is not 0. `T` is an integer.
     SimdIntToMask,
+
+    /// `__atomic_load::<T, ORDER>(ptr: *T) -> T`
+    AtomicLoad,
+    /// `__atomic_store::<T, ORDER>(ptr: *T, val: T) -> ()`
+    AtomicStore,
+    /// `__atomic_add::<T, ORDER>(ptr: *T, val: T) -> T`
+    AtomicAdd,
+    /// `__atomic_sub::<T, ORDER>(ptr: *T, val: T) -> T`
+    AtomicSub,
+    /// `__atomic_and::<T, ORDER>(ptr: *T, val: T) -> T`
+    AtomicAnd,
+    /// `__atomic_or::<T, ORDER>(ptr: *T, val: T) -> T`
+    AtomicOr,
+    /// `__atomic_xor::<T, ORDER>(ptr: *T, val: T) -> T`
+    AtomicXor,
+    /// `__atomic_max::<T, ORDER>(ptr: *T, val: T) -> T`
+    AtomicMax,
+    /// `__atomic_min::<T, ORDER>(ptr: *T, val: T) -> T`
+    AtomicMin,
+    /// `__atomic_xchg::<T, ORDER>(ptr: *T, val: T) -> T`
+    AtomicXchg,
+    /// `__atomic_cmpxchg::<T, SUCC, FAIL>(ptr: *T, expected: *T, desired: T) -> bool`
+    AtomicCmpXchg,
+    /// `__atomic_cmpxchg_weak::<T, SUCC, FAIL>(ptr: *T, expected: *T, desired: T) -> bool`
+    AtomicCmpXchgWeak,
+    /// `__atomic_fence::<ORDER>() -> ()`
+    AtomicFence,
 }
 
 impl Intrinsic {
@@ -96,6 +187,19 @@ impl Intrinsic {
             "__simd_select" => Some(Self::SimdSelect),
             "__simd_mask_to_int" => Some(Self::SimdMaskToInt),
             "__simd_int_to_mask" => Some(Self::SimdIntToMask),
+            "__atomic_load" => Some(Self::AtomicLoad),
+            "__atomic_store" => Some(Self::AtomicStore),
+            "__atomic_add" => Some(Self::AtomicAdd),
+            "__atomic_sub" => Some(Self::AtomicSub),
+            "__atomic_and" => Some(Self::AtomicAnd),
+            "__atomic_or" => Some(Self::AtomicOr),
+            "__atomic_xor" => Some(Self::AtomicXor),
+            "__atomic_max" => Some(Self::AtomicMax),
+            "__atomic_min" => Some(Self::AtomicMin),
+            "__atomic_xchg" => Some(Self::AtomicXchg),
+            "__atomic_cmpxchg" => Some(Self::AtomicCmpXchg),
+            "__atomic_cmpxchg_weak" => Some(Self::AtomicCmpXchgWeak),
+            "__atomic_fence" => Some(Self::AtomicFence),
             _ => None,
         }
     }
@@ -122,6 +226,19 @@ impl std::fmt::Display for Intrinsic {
             Self::SimdSelect => "__simd_select",
             Self::SimdMaskToInt => "__simd_mask_to_int",
             Self::SimdIntToMask => "__simd_int_to_mask",
+            Self::AtomicLoad => "__atomic_load",
+            Self::AtomicStore => "__atomic_store",
+            Self::AtomicAdd => "__atomic_add",
+            Self::AtomicSub => "__atomic_sub",
+            Self::AtomicAnd => "__atomic_and",
+            Self::AtomicOr => "__atomic_or",
+            Self::AtomicXor => "__atomic_xor",
+            Self::AtomicMax => "__atomic_max",
+            Self::AtomicMin => "__atomic_min",
+            Self::AtomicXchg => "__atomic_xchg",
+            Self::AtomicCmpXchg => "__atomic_cmpxchg",
+            Self::AtomicCmpXchgWeak => "__atomic_cmpxchg_weak",
+            Self::AtomicFence => "__atomic_fence",
         };
         write!(f, "{}", name)
     }
@@ -141,6 +258,11 @@ pub enum TyConstraint {
     /// A numeric scalar, or a `simd<T, N>` of one. Used by `numerical_cast`,
     /// which converts a vector lane by lane.
     NumericOrVector,
+    /// An integer scalar (`i8`..`i64`, `u8`..`u64`) valid for integer `atomicrmw`.
+    AtomicInt,
+    /// An integer scalar (`i8`..`u64`) or pointer (`*T`) valid for atomic
+    /// load/store/xchg/cmpxchg.
+    Atomic,
 }
 
 /// Bound on an intrinsic's const parameter: an inclusive range plus a
@@ -158,6 +280,8 @@ pub struct ConstBound {
 pub const LANES: ConstBound = ConstBound { min: 1, max: 64, multiple_of: 1 };
 /// An even SIMD lane count: an even value in `1..=64`.
 pub const EVEN_LANES: ConstBound = ConstBound { min: 1, max: 64, multiple_of: 2 };
+/// An atomic memory ordering code: `0..=4`.
+pub const ATOMIC_ORDER: ConstBound = ConstBound { min: 0, max: 4, multiple_of: 1 };
 
 /// The generic header of an intrinsic: its type and const parameters, then
 /// `value_arity` value arguments.
@@ -200,6 +324,19 @@ impl Intrinsic {
             Self::SimdSelect    => (&[Numeric], &[LANES],      3),
             Self::SimdMaskToInt => (&[Numeric], &[LANES],      1),
             Self::SimdIntToMask => (&[Numeric], &[LANES],      1),
+            Self::AtomicLoad    => (&[Atomic],    &[ATOMIC_ORDER],               1),
+            Self::AtomicStore   => (&[Atomic],    &[ATOMIC_ORDER],               2),
+            Self::AtomicAdd     => (&[AtomicInt], &[ATOMIC_ORDER],               2),
+            Self::AtomicSub     => (&[AtomicInt], &[ATOMIC_ORDER],               2),
+            Self::AtomicAnd     => (&[AtomicInt], &[ATOMIC_ORDER],               2),
+            Self::AtomicOr          => (&[AtomicInt], &[ATOMIC_ORDER],               2),
+            Self::AtomicXor         => (&[AtomicInt], &[ATOMIC_ORDER],               2),
+            Self::AtomicMax         => (&[AtomicInt], &[ATOMIC_ORDER],               2),
+            Self::AtomicMin         => (&[AtomicInt], &[ATOMIC_ORDER],               2),
+            Self::AtomicXchg        => (&[Atomic],    &[ATOMIC_ORDER],               2),
+            Self::AtomicCmpXchg     => (&[Atomic],    &[ATOMIC_ORDER, ATOMIC_ORDER], 3),
+            Self::AtomicCmpXchgWeak => (&[Atomic],    &[ATOMIC_ORDER, ATOMIC_ORDER], 3),
+            Self::AtomicFence       => (&[],          &[ATOMIC_ORDER],               0),
         };
         IntrinsicSig { type_params, const_params, value_arity }
     }

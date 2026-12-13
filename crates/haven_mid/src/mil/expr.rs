@@ -1,5 +1,5 @@
 use haven_common::ast::*;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{AtomicOrdering, AtomicRmwOp, Intrinsic};
 use crate::typecheck::RecvAdjust;
 use super::ir::*;
 use haven_common::defs::DefId;
@@ -311,6 +311,113 @@ fn lower_intrinsic<'a>(
                 },
             });
             Value::Reg(dst)
+        }
+        Intrinsic::AtomicLoad => {
+            let ty = ta_type(type_args, 0);
+            let ordering = AtomicOrdering::from_code(ta_const(type_args, 1))
+                .expect("atomic ordering validated by typecheck");
+            let ptr_val = lower_expr(cx, &args[0]);
+            let ptr = as_register(cx, ptr_val, &Type::Pointer(Box::new(ty.clone())));
+            let dst = cx.fresh_reg();
+            cx.emit(Inst::AtomicLoad { dst, ptr, ty, ordering });
+            Value::Reg(dst)
+        }
+        Intrinsic::AtomicStore => {
+            let ty = ta_type(type_args, 0);
+            let ordering = AtomicOrdering::from_code(ta_const(type_args, 1))
+                .expect("atomic ordering validated by typecheck");
+            let ptr_val = lower_expr(cx, &args[0]);
+            let ptr = as_register(cx, ptr_val, &Type::Pointer(Box::new(ty.clone())));
+            let val = lower_expr(cx, &args[1]);
+            let val_ty = cx.node_types[&args[1].id].clone();
+            let val = coerce(cx, val, &val_ty, &ty);
+            cx.emit(Inst::AtomicStore { ptr, val, ty, ordering });
+            Value::Const(Const::Undef)
+        }
+        Intrinsic::AtomicAdd
+        | Intrinsic::AtomicSub
+        | Intrinsic::AtomicAnd
+        | Intrinsic::AtomicOr
+        | Intrinsic::AtomicXor
+        | Intrinsic::AtomicMax
+        | Intrinsic::AtomicMin
+        | Intrinsic::AtomicXchg => {
+            let ty = ta_type(type_args, 0);
+            let ordering = AtomicOrdering::from_code(ta_const(type_args, 1))
+                .expect("atomic ordering validated by typecheck");
+            let op = match intrinsic {
+                Intrinsic::AtomicAdd => AtomicRmwOp::Add,
+                Intrinsic::AtomicSub => AtomicRmwOp::Sub,
+                Intrinsic::AtomicAnd => AtomicRmwOp::And,
+                Intrinsic::AtomicOr => AtomicRmwOp::Or,
+                Intrinsic::AtomicXor => AtomicRmwOp::Xor,
+                Intrinsic::AtomicMax => AtomicRmwOp::Max,
+                Intrinsic::AtomicMin => AtomicRmwOp::Min,
+                Intrinsic::AtomicXchg => AtomicRmwOp::Xchg,
+                _ => unreachable!(),
+            };
+            let ptr_val = lower_expr(cx, &args[0]);
+            let ptr = as_register(cx, ptr_val, &Type::Pointer(Box::new(ty.clone())));
+            let val = lower_expr(cx, &args[1]);
+            let val_ty = cx.node_types[&args[1].id].clone();
+            let val = coerce(cx, val, &val_ty, &ty);
+            let dst = cx.fresh_reg();
+            cx.emit(Inst::AtomicRmw { dst, op, ptr, val, ty, ordering });
+            Value::Reg(dst)
+        }
+        Intrinsic::AtomicCmpXchg | Intrinsic::AtomicCmpXchgWeak => {
+            let weak = intrinsic == Intrinsic::AtomicCmpXchgWeak;
+            let ty = ta_type(type_args, 0);
+            let success = AtomicOrdering::from_code(ta_const(type_args, 1))
+                .expect("atomic success ordering validated by typecheck");
+            let failure = AtomicOrdering::from_code(ta_const(type_args, 2))
+                .expect("atomic failure ordering validated by typecheck");
+            let ptr_ty = Type::Pointer(Box::new(ty.clone()));
+            let ptr_val = lower_expr(cx, &args[0]);
+            let ptr = as_register(cx, ptr_val, &ptr_ty);
+            let exp_ptr_val = lower_expr(cx, &args[1]);
+            let exp_ptr = as_register(cx, exp_ptr_val, &ptr_ty);
+            let desired = lower_expr(cx, &args[2]);
+            let desired_ty = cx.node_types[&args[2].id].clone();
+            let desired = coerce(cx, desired, &desired_ty, &ty);
+
+            let exp_val = cx.fresh_reg();
+            cx.emit(Inst::Load { dst: exp_val, ptr: exp_ptr, ty: ty.clone(), align: None });
+
+            let dst_val = cx.fresh_reg();
+            let dst_ok = cx.fresh_reg();
+            cx.emit(Inst::AtomicCmpXchg {
+                dst_val,
+                dst_ok,
+                ptr,
+                expected: Value::Reg(exp_val),
+                desired,
+                ty: ty.clone(),
+                success,
+                failure,
+                weak,
+            });
+
+            // On failure, refresh `*expected` with the observed value.
+            let fail_block = cx.fresh_block();
+            let merge_block = cx.fresh_block();
+            cx.terminate(Terminator::Branch {
+                cond: Value::Reg(dst_ok),
+                then_block: merge_block,
+                else_block: fail_block,
+            });
+            cx.current_block = fail_block;
+            cx.emit(Inst::Store { ptr: exp_ptr, val: Value::Reg(dst_val), ty, align: None });
+            cx.terminate(Terminator::Jump(merge_block));
+            cx.current_block = merge_block;
+
+            Value::Reg(dst_ok)
+        }
+        Intrinsic::AtomicFence => {
+            let ordering = AtomicOrdering::from_code(ta_const(type_args, 0))
+                .expect("atomic ordering validated by typecheck");
+            cx.emit(Inst::AtomicFence { ordering });
+            Value::Const(Const::Undef)
         }
     }
 }

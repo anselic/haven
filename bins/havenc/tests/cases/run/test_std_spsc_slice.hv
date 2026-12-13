@@ -1,0 +1,83 @@
+// std/spsc: batch push_slice / pop_slice and cached_head / cached_tail behavior
+// across empty, full, zero-cap, and ring wrap-around boundaries.
+import std/spsc { Spsc }
+
+fn batch_push(q: *Spsc<i32>, s: *[i32]) -> u64 without Alloc = q.push_slice(s)
+fn batch_pop(q: *Spsc<i32>, s: *[i32]) -> u64 without Alloc = q.pop_slice(s)
+
+@export
+fn main() -> i32 {
+    // zero-capacity queue
+    let z: Spsc<i32> = Spsc::<i32>::with_capacity(0u64)
+    let one_v: Vec<i32> = Vec::<i32>::new()
+    one_v.push(7)
+    let one: [i32] = one_v.as_slice()
+    println(batch_push(&z, &one))
+    println(batch_pop(&z, &one))
+
+    // empty slices
+    let q: Spsc<i32> = Spsc::<i32>::with_capacity(4u64)
+    let empty: [i32] = slice_slice::<i32>(&one, 0u64, 0u64)
+    println(batch_push(&q, &empty))
+    println(batch_pop(&q, &empty))
+
+    // push more than capacity -> partial push of 4, then 0 when full
+    let src6_v: Vec<i32> = Vec::<i32>::new()
+    src6_v.push(10); src6_v.push(20); src6_v.push(30)
+    src6_v.push(40); src6_v.push(50); src6_v.push(60)
+    let src6: [i32] = src6_v.as_slice()
+    println(batch_push(&q, &src6))
+    println(batch_push(&q, &src6))
+    println(q.len())
+
+    // pop 2 -> head=2, tail=4
+    let dst2_v: Vec<i32> = Vec::<i32>::new()
+    dst2_v.push(0); dst2_v.push(0)
+    let dst2: [i32] = dst2_v.as_slice()
+    println(batch_pop(&q, &dst2))
+    println(dst2[0])
+    println(dst2[1])
+
+    // push 3 when only 2 free -> wraps around ring boundary (slots 0, 1)
+    let src3_v: Vec<i32> = Vec::<i32>::new()
+    src3_v.push(100); src3_v.push(200); src3_v.push(300)
+    let src3: [i32] = src3_v.as_slice()
+    println(batch_push(&q, &src3))
+    println(q.len())
+
+    // pop into 6-elem dst -> gets all 4 across wrap boundary: 30, 40, 100, 200
+    let dst6_v: Vec<i32> = Vec::<i32>::new()
+    dst6_v.push(0); dst6_v.push(0); dst6_v.push(0)
+    dst6_v.push(0); dst6_v.push(0); dst6_v.push(0)
+    let dst6: [i32] = dst6_v.as_slice()
+    println(batch_pop(&q, &dst6))
+    println(dst6[0])
+    println(dst6[1])
+    println(dst6[2])
+    println(dst6[3])
+    println(batch_pop(&q, &dst6))
+
+    // 1000 batch rounds of 3 through 4-slot ring to exercise cursor wrap + cache refresh
+    let round: i32 = 0
+    let total: i64 = 0i64
+    let in_v: Vec<i32> = Vec::<i32>::new()
+    in_v.push(0); in_v.push(0); in_v.push(0)
+    let out_v: Vec<i32> = Vec::<i32>::new()
+    out_v.push(0); out_v.push(0); out_v.push(0)
+    let in_s: [i32] = in_v.as_slice()
+    let out_s: [i32] = out_v.as_slice()
+    while round < 1000 {
+        in_s[0] = round * 3
+        in_s[1] = round * 3 + 1
+        in_s[2] = round * 3 + 2
+        let pushed: u64 = batch_push(&q, &in_s)
+        let popped: u64 = batch_pop(&q, &out_s)
+        if pushed != 3u64 || popped != 3u64 {
+            return 1
+        }
+        total += numerical_cast::<i64>(out_s[0] + out_s[1] + out_s[2])
+        round += 1
+    }
+    println(total)
+    return 0
+}

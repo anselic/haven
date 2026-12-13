@@ -50,6 +50,18 @@ fn check_type_arg<'a>(
                     "{}() expects a pointer type, got `{}`", intrinsic, cx.show(&ty))));
             }
         }
+        TyConstraint::AtomicInt => {
+            if !ty.is_integer() && !matches!(ty, Type::Param(_)) {
+                return Err(Error::new(*span, format!(
+                    "{}() expects an integer type, got `{}`", intrinsic, cx.show(&ty))));
+            }
+        }
+        TyConstraint::Atomic => {
+            if !ty.is_integer() && !matches!(ty, Type::Pointer(_) | Type::Param(_)) {
+                return Err(Error::new(*span, format!(
+                    "{}() expects an integer or pointer type, got `{}`", intrinsic, cx.show(&ty))));
+            }
+        }
     }
     Ok(ty)
 }
