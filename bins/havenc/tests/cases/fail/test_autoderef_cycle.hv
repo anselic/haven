@@ -1,0 +1,26 @@
+// Two types that deref to each other: a lookup through them gives up after a
+// fixed number of steps instead of looping, and reports the receiver as written.
+//@ error: no method 'missing' on type 'A'
+//@ error: Struct 'A' has no field 'nope'
+
+struct A { n: i32 }
+struct B { n: i32 }
+
+extend A: Deref {
+    type Target = B
+    fn deref(*self) -> *B without Alloc = ptr_cast::<*B>(self)
+}
+
+extend B: Deref {
+    type Target = A
+    fn deref(*self) -> *A without Alloc = ptr_cast::<*A>(self)
+}
+
+fn field(a: A) -> i32 = a.nope
+
+@export
+fn main() -> i32 {
+    let a = A { n: 1 }
+    a.missing()
+    return 0
+}

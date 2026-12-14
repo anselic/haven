@@ -3841,6 +3841,7 @@ pub fn load_and_merge<'a>(entry: &FilePath, package: Option<&str>, prelude: Prel
                 "clone" => &mut lang.clone,
                 "eq" => &mut lang.eq,
                 "ord" => &mut lang.ord,
+                "deref" => &mut lang.deref,
                 "option" => &mut lang.option,
                 "result" => &mut lang.result,
                 // reachable only if `LANG_ITEMS` grew without an arm here.

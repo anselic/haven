@@ -8,11 +8,13 @@ pub import core/clone { Clone }
 pub import fmt { Display, print, println }
 pub import string { String }
 pub import vec { Vec }
+pub import box { Box }
 pub import core { Delete, abort, slice_len, slice_ptr, slice_slice }
 pub import core/result { Result }
 pub import core/option { Option }
 pub import core/iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator } // needed for `for` loops
 pub import core/cmp { Eq, Ord, Ordering } // what `==` and `<` dispatch through
+pub import core/ops { Deref } // what `*` dispatches through on a non-pointer
 
 pub import core/option
 pub import core/copy
@@ -20,6 +22,7 @@ pub import core/clone
 pub import core/result
 pub import core/iter
 pub import core/cmp
+pub import core/ops
 pub import math // core/math plus the libm functions
 pub import core/mem
 pub import core/simd

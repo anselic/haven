@@ -1,0 +1,17 @@
+// `*b` through `Deref` is a borrowed place: moving an owner out of it is the
+// same error as moving out of any pointer.
+//@ error: out of a pointer or an element
+
+struct Holder<T> { value: T }
+
+extend Holder<T>: Deref {
+    type Target = T
+    fn deref(*self) -> *T without Alloc = &self.value
+}
+
+@export
+fn main() -> i32 with Alloc {
+    let h = Holder::<String> { value: String::from_str("x") }
+    let s = *h
+    return 0
+}

@@ -1,0 +1,84 @@
+// `Box<T>` (std/box): one heap value, one pointer wide, reached through `Deref`.
+
+// a recursive type, through `Option<Box<_>>`.
+struct Node {
+    value: i32,
+    next: Option<Box<Node>>,
+}
+
+fn sum(node: *Node) -> i32 {
+    match node.next {
+        Some(next) -> return node.value + sum(&*next)
+        None -> return node.value
+    }
+}
+
+// says when it is destroyed.
+struct Loud { id: i32 }
+
+extend Loud: Delete {
+    fn delete(*self) { println(f"drop {self.id}") }
+}
+
+// zero-sized, and destroyed all the same.
+struct Marker {}
+
+extend Marker: Delete {
+    fn delete(*self) { println("drop marker") }
+}
+
+// each drops its box at its end.
+fn scoped() with Alloc, IO {
+    let one = Box::new(Loud { id: 1 })
+    println(one.id)
+}
+
+fn scoped_marker() with Alloc, IO {
+    let marker = Box::new(Marker {})
+}
+
+@export
+fn main() -> i32 with Alloc, IO {
+    let b = Box::new(41)
+    println(*b + 1)                     // 42
+    *b = 7
+    println(*b)                         // 7
+    println(sizeof::<Box<Node>>() == sizeof::<*Node>())  // true
+
+    let list = Node { value: 1, next: Some(Box::new(Node { value: 2, next: Some(Box::new(Node { value: 3, next: None })) })) }
+    println(sum(&list))                 // 6
+
+    // methods and fields of the value, through the box.
+    let v = Box::new(Vec::<i32>::new())
+    v.push(10)
+    v.push(20)
+    println(v.len())                    // 2
+    let s = Box::new(String::from_str("haven"))
+    println(s.len())                    // 5
+    let n = Box::new(Node { value: 9, next: None })
+    println(n.value)                    // 9
+
+    // a box in a box.
+    let bb = Box::new(Box::new(3))
+    println(**bb)                       // 3
+
+    // traits compare and format the values.
+    let c = b.clone()
+    *c = 8
+    println(*b)                         // 7
+    println(*c)                         // 8
+    println(b == Box::new(7))           // true
+    println(b < c)                      // true
+    println(c)                          // 8
+
+    // ownership: dropped once at scope end, or handed back out.
+    scoped()                            // 1, drop 1
+    let two = Box::into_inner(Box::new(Loud { id: 2 }))
+    println(two.id)                     // 2
+    let raw = Box::into_raw(Box::new(Loud { id: 3 }))
+    println((*raw).id)                  // 3
+    let three = Box::from_raw(raw)
+    scoped_marker()                     // drop marker
+    println("end")
+    return 0
+}                                       // drop 3, drop 2 (reverse order)

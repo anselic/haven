@@ -572,6 +572,7 @@ pub fn typecheck_program<'a>(
     cx.copy_trait = defs.lang().copy;
     cx.eq_trait = defs.lang().eq;
     cx.ord_trait = defs.lang().ord;
+    cx.deref_trait = defs.lang().deref;
     cx.option_enum = defs.lang().option;
     cx.result_enum = defs.lang().result;
 

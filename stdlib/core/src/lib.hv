@@ -8,6 +8,7 @@ pub import clone { Clone }
 pub import result { Result }
 pub import iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator }
 pub import cmp { Eq, Ord, Ordering }
+pub import ops { Deref }
 pub import slice { slice_len, slice_ptr, slice_from_raw }
 
 import math

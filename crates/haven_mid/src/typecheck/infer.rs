@@ -1036,6 +1036,108 @@ fn lane_compare<'a>(ty: &Type<'a>) -> Option<Type<'a>> {
     }
 }
 
+/// The `Target` that `*` on `ty` yields through `ty`'s `Deref` impl, or `None`
+/// when `ty` has none (or is not known yet). A type parameter bounded by
+/// `Deref` yields the symbolic `P::Target`.
+fn deref_target<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Option<Type<'a>> {
+    let trait_ = cx.deref_trait?;
+    let ty = cx.resolve(ty);
+    if contains_var(&ty) || !cx.implements(&ty, trait_) {
+        return None;
+    }
+    cx.normalize_type(&Type::Projection { base: Box::new(ty), trait_: Some(trait_), assoc: "Target" }).ok()
+}
+
+/// The type of field `field` on `base_ty`: a tuple index, or a struct field,
+/// seen through one raw pointer level (like C's `->`).
+fn field_type<'a>(cx: &Context<'a>, base_ty: &Type<'a>, field: &str, span: Span) -> Result<Type<'a>, Error> {
+    let tuple = match base_ty {
+        Type::Tuple(fields) => Some(fields),
+        Type::Pointer(inner) => match inner.as_ref() { Type::Tuple(fields) => Some(fields), _ => None },
+        _ => None,
+    };
+    if let Some(fields) = tuple {
+        let Some(index) = field.parse::<usize>().ok() else {
+            return Err(Error::new(span, format!("tuple field must be a numeric index, got `{field}`")));
+        };
+        let Some(ty) = fields.get(index).cloned() else {
+            return Err(Error::new(span, format!("tuple has {} fields; index {} is out of bounds", fields.len(), index)));
+        };
+        return Ok(ty);
+    }
+    let (struct_def, struct_args) = match base_ty {
+        Type::Named { def, args } => (*def, args.as_slice()),
+        // auto-deref one level of pointer to a struct (like C's `->`)
+        Type::Pointer(inner) => match inner.as_ref() {
+            Type::Named { def, args } => (*def, args.as_slice()),
+            _ => return Err(Error::new(span, format!(
+                "Cannot access field '{}' on type {}", field, cx.show(base_ty)))),
+        },
+        _ => return Err(Error::new(span, format!(
+            "Cannot access field '{}' on type {}", field, cx.show(base_ty)))),
+    };
+
+    let def = match cx.types.get(&struct_def).map(|i| &i.fields) {
+        Some(d) => d,
+        None => return Err(Error::new(span, format!("Unknown struct '{}'", cx.name_of(struct_def)))),
+    };
+
+    let field_ty = match def.iter().find(|(n, _)| *n == field) {
+        Some((_, ty)) => ty.clone(),
+        None => return Err(Error::new(span, format!(
+            "Struct '{}' has no field '{}'", cx.name_of(struct_def), field))),
+    };
+    // for a generic-struct instance (`Option<i32>`, `Buf<i32, 8>`), the
+    // field type is stored with `Param`s (`value: T`, `[T; N]`); substitute
+    // the struct's args so the access yields the concrete field type. mono
+    // later flattens both.
+    Ok(if struct_args.is_empty() {
+        field_ty
+    } else {
+        let mut type_subst: HashMap<&'a str, Type<'a>> = HashMap::new();
+        let mut const_subst: HashMap<&'a str, ConstVal<'a>> = HashMap::new();
+        if let Some(params) = cx.generic_structs.get(&struct_def) {
+            for (gp, ga) in params.iter().zip(struct_args.iter()) {
+                match (gp, ga) {
+                    (GenericParam::Type { name: n, .. }, GenericArg::Type(t)) => { type_subst.insert(*n, t.clone()); }
+                    (GenericParam::Const(n, _), GenericArg::Const(ConstVal::Lit(v))) => { const_subst.insert(*n, ConstVal::Lit(*v)); }
+                    _ => {}
+                }
+            }
+        }
+        subst_param_type(cx, &type_subst, &const_subst, &field_ty)
+    })
+}
+
+/// How many `Deref` steps a method call or field access may take before
+/// giving up, so a cyclic or runaway chain of impls ends in an error.
+const MAX_AUTODEREF: u32 = 8;
+
+/// One auto-deref step for a method or field lookup on `ty`: through one raw
+/// pointer level (which lookup already sees past), then `Deref::Target`.
+fn deref_step<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Option<Type<'a>> {
+    let value = match ty { Type::Pointer(inner) => inner.as_ref(), t => t };
+    deref_target(cx, value)
+}
+
+/// Remember that the access node `id` reached its method or field through
+/// `derefs` `Deref` steps, for mono to spell out.
+fn record_autoderef(cx: &mut Context<'_>, id: usize, derefs: u32) {
+    if derefs > 0 {
+        cx.autoderefs.insert(id, derefs);
+    }
+}
+
+/// Whether `ty` (or what it points to) is a struct with a field `field`.
+fn has_field_named<'a>(cx: &Context<'a>, ty: &Type<'a>, field: &str) -> bool {
+    let value = match ty { Type::Pointer(inner) => inner.as_ref(), t => t };
+    match value {
+        Type::Named { def, .. } => cx.types.get(def)
+            .is_some_and(|i| i.fields.iter().any(|(n, _)| *n == field)),
+        _ => false,
+    }
+}
+
 /// Does `op` compare `ty` with a machine instruction, needing no impl? A
 /// field-less enum is its tag, so `==` on one compares tags, as it always has.
 pub(crate) fn operator_native<'a>(cx: &Context<'a>, op: BinaryOp, ty: &Type<'a>) -> bool {
@@ -1969,11 +2071,16 @@ fn infer_node<'a>(
                             .with_label(span, "cast it to a concrete pointer type first"));
                     }
                     Type::Pointer(inner) => *inner,
-                    _ => {
-                        return Err(Error::new(span, "this type cannot be dereferenced")
-                            .with_label(span, format!("expected a pointer, got `{}`",
-                                cx.show(&operand_ty))));
-                    }
+                    // a library pointer: mono rewrites `*b` to `*b.deref()`.
+                    _ => match deref_target(cx, &operand_ty) {
+                        Some(target) => target,
+                        None => {
+                            return Err(Error::new(span, "this type cannot be dereferenced")
+                                .with_label(span, format!("expected a pointer, got `{}`",
+                                    cx.show(&operand_ty)))
+                                .with_note("`*` takes a raw pointer or a type that implements `Deref`"));
+                        }
+                    },
                 },
                 UnaryOp::Neg => if operand_ty.is_numeric() || cx.is_numeric_var(&operand_ty) {
                     operand_ty
@@ -2138,62 +2245,26 @@ fn infer_node<'a>(
 
         ExprNode::Access { base, field } => {
             let base_ty = infer(cx, base)?;
-            let tuple = match &base_ty {
-                Type::Tuple(fields) => Some(fields),
-                Type::Pointer(inner) => match inner.as_ref() { Type::Tuple(fields) => Some(fields), _ => None },
-                _ => None,
-            };
-            if let Some(fields) = tuple {
-                let Some(index) = field.parse::<usize>().ok() else {
-                    return Err(Error::new(span, format!("tuple field must be a numeric index, got `{field}`")));
-                };
-                let Some(ty) = fields.get(index).cloned() else {
-                    return Err(Error::new(span, format!("tuple has {} fields; index {} is out of bounds", fields.len(), index)));
-                };
-                cx.node_types.insert(metadata.id, ty.clone());
-                return Ok(ty);
-            }
-            let (struct_def, struct_args) = match &base_ty {
-                Type::Named { def, args } => (*def, args.as_slice()),
-                // auto-deref one level of pointer to a struct (like C's `->`)
-                Type::Pointer(inner) => match inner.as_ref() {
-                    Type::Named { def, args } => (*def, args.as_slice()),
-                    _ => return Err(Error::new(span, format!(
-                        "Cannot access field '{}' on type {}", field, cx.show(&base_ty)))),
-                },
-                _ => return Err(Error::new(span, format!(
-                    "Cannot access field '{}' on type {}", field, cx.show(&base_ty)))),
-            };
-
-            let def = match cx.types.get(&struct_def).map(|i| &i.fields) {
-                Some(d) => d,
-                None => return Err(Error::new(span, format!("Unknown struct '{}'", cx.name_of(struct_def)))),
-            };
-
-            let field_ty = match def.iter().find(|(n, _)| n == field) {
-                Some((_, ty)) => ty.clone(),
-                None => return Err(Error::new(span, format!(
-                    "Struct '{}' has no field '{}'", cx.name_of(struct_def), field))),
-            };
-            // for a generic-struct instance (`Option<i32>`, `Buf<i32, 8>`), the
-            // field type is stored with `Param`s (`value: T`, `[T; N]`); substitute
-            // the struct's args so the access yields the concrete field type. mono
-            // later flattens both.
-            if struct_args.is_empty() {
-                field_ty
-            } else {
-                let mut type_subst: HashMap<&'a str, Type<'a>> = HashMap::new();
-                let mut const_subst: HashMap<&'a str, ConstVal<'a>> = HashMap::new();
-                if let Some(params) = cx.generic_structs.get(&struct_def) {
-                    for (gp, ga) in params.iter().zip(struct_args.iter()) {
-                        match (gp, ga) {
-                            (GenericParam::Type { name: n, .. }, GenericArg::Type(t)) => { type_subst.insert(*n, t.clone()); }
-                            (GenericParam::Const(n, _), GenericArg::Const(ConstVal::Lit(v))) => { const_subst.insert(*n, ConstVal::Lit(*v)); }
-                            _ => {}
+            // the base as written first, then each `Deref` target in turn:
+            // `b.x` on a `Box<Point>` is `(*b.deref()).x`, spelled out by mono.
+            // A miss reports against the base as written.
+            let mut ty = base_ty.clone();
+            let mut derefs: u32 = 0;
+            loop {
+                match field_type(cx, &ty, field, span) {
+                    Ok(found) => {
+                        record_autoderef(cx, metadata.id, derefs);
+                        break found;
+                    }
+                    Err(err) => {
+                        let next = if derefs < MAX_AUTODEREF { deref_step(cx, &ty) } else { None };
+                        match next {
+                            Some(next) => { ty = next; derefs += 1; }
+                            None if derefs == 0 => return Err(err),
+                            None => return field_type(cx, &base_ty, field, span),
                         }
                     }
                 }
-                subst_param_type(cx, &type_subst, &const_subst, &field_ty)
             }
         },
 
@@ -2215,88 +2286,96 @@ fn infer_node<'a>(
                 let base_ty = infer(cx, base)?;
                 let base_ty = cx.normalize_type(&base_ty)
                     .map_err(|message| Error::new(span, message))?;
-                // a bounded type-param receiver: `x.m(...)` where `x: T` (or
-                // `*T`) and `T: SomeTrait`. Resolve through the bound and yield
-                // the trait method's result type. The generic body itself is
-                // never lowered - monomorphization substitutes `T` and the
-                // concrete call re-resolves via the path below - so we only
-                // typecheck here and record nothing in `method_calls`.
-                if let Some(ret) = resolve_bounded_method(
-                    cx, &base_ty, field, type_args, args, metadata.id, &span)? {
-                    cx.node_types.insert(metadata.id, ret.clone());
-                    return Ok(ret);
-                }
-                // an associated fn (no `self`) is not callable as
-                // `value.assoc()`, so it falls through rather than
-                // misbinding. The member record says which it is outright;
-                // this used to be inferred by checking whether the first
-                // parameter looked like a `self` of the right type.
-                let resolved = match receiver_member(cx, &base_ty, field) {
-                    Some((m, u)) if m.receiver != Receiver::Associated => {
-                        // a private method is reachable only from its own module,
-                        // the same rule top-level functions follow (trait-impl
-                        // methods are always public - see `Member::is_pub`).
-                        if !m.is_pub && m.module != cx.current_module {
-                            return Err(Error::new(span,
-                                format!("method '{}' is private to its module", field))
-                                .with_note("mark it `pub` to call it from another module"));
+                // a field of that name keeps the call on the field path below
+                // (a fn pointer called as `x.f()`), so it is never looked past.
+                let own_field = has_field_named(cx, &base_ty, field);
+                // the receiver as written first, then each `Deref` target in
+                // turn: `b.len()` on a `Box<Vec<T>>` finds `Vec::len`. Mono
+                // rewrites the base to `*b.deref()` once per recorded step.
+                let mut recv_ty = base_ty.clone();
+                let mut derefs: u32 = 0;
+                loop {
+                    // a bounded type-param receiver: `x.m(...)` where `x: T` (or
+                    // `*T`) and `T: SomeTrait`. Resolve through the bound and yield
+                    // the trait method's result type. The generic body itself is
+                    // never lowered - monomorphization substitutes `T` and the
+                    // concrete call re-resolves via the path below - so we only
+                    // typecheck here and record nothing in `method_calls`.
+                    if let Some(ret) = resolve_bounded_method(
+                        cx, &recv_ty, field, type_args, args, metadata.id, &span)? {
+                        record_autoderef(cx, func.id, derefs);
+                        cx.node_types.insert(metadata.id, ret.clone());
+                        return Ok(ret);
+                    }
+                    // an associated fn (no `self`) is not callable as
+                    // `value.assoc()`, so it falls through rather than
+                    // misbinding. The member record says which it is outright;
+                    // this used to be inferred by checking whether the first
+                    // parameter looked like a `self` of the right type.
+                    let resolved = match receiver_member(cx, &recv_ty, field) {
+                        Some((m, u)) if m.receiver != Receiver::Associated => {
+                            // a private method is reachable only from its own module,
+                            // the same rule top-level functions follow (trait-impl
+                            // methods are always public - see `Member::is_pub`).
+                            if !m.is_pub && m.module != cx.current_module {
+                                return Err(Error::new(span,
+                                    format!("method '{}' is private to its module", field))
+                                    .with_note("mark it `pub` to call it from another module"));
+                            }
+                            method_signature(cx, &m, &u, field, type_args, Some(args), &span)?
                         }
-                        method_signature(cx, &m, &u, field, type_args, Some(args), &span)?
-                    }
-                    _ => None,
-                };
-                if let Some(((target, params, return_type), inferred)) = resolved {
-                    // a call with its method generics inferred keeps an empty
-                    // turbofish on the node; record them for mono, the same
-                    // channel a bare generic free-fn call uses.
-                    if let Some(targs) = inferred {
-                        cx.inferred_type_args.insert(metadata.id, targs);
-                    }
-                    // params[0] is the receiver `self`; args match the rest.
-                    let arg_params = &params[1..];
-                    if args.len() != arg_params.len() {
-                        return Err(Error::new(span, format!("method '{}' expects {} argument(s), got {}",
-                            field, arg_params.len(), args.len())));
-                    }
-                    for (param_ty, arg) in arg_params.iter().zip(args.iter()) {
-                        check_expr(cx, param_ty, arg)?;
-                    }
-
-                    // The base must become a `self` of type `params[0]`. If it
-                    // already has that type it passes straight through; if `self`
-                    // is one pointer deeper, take its address. Comparing the exact
-                    // types (rather than just "is either a pointer?") is what tells
-                    // an auto-`->` receiver - `extend Point`'s `*self` reached via a
-                    // `*Point` base, where base already *is* `*Point` - apart from
-                    // an `extend *T` receiver, where the base *is* the `*T` self and
-                    // the method's `*self` wants `**T`.
-                    let want = &params[0];
-                    let adjust = if &base_ty == want {
-                        RecvAdjust::AsIs
-                    } else if matches!(want, Type::Pointer(inner) if inner.as_ref() == &base_ty) {
-                        RecvAdjust::AddrOf
-                    } else {
-                        RecvAdjust::AsIs
+                        _ => None,
                     };
-                    cx.method_calls.insert(metadata.id, MethodCall {
-                        target, adjust, param_tys: params, return_type: return_type.clone(),
-                    });
-                    cx.node_types.insert(metadata.id, return_type.clone());
-                    return Ok(return_type);
+                    if let Some(((target, params, return_type), inferred)) = resolved {
+                        // a call with its method generics inferred keeps an empty
+                        // turbofish on the node; record them for mono, the same
+                        // channel a bare generic free-fn call uses.
+                        if let Some(targs) = inferred {
+                            cx.inferred_type_args.insert(metadata.id, targs);
+                        }
+                        // params[0] is the receiver `self`; args match the rest.
+                        let arg_params = &params[1..];
+                        if args.len() != arg_params.len() {
+                            return Err(Error::new(span, format!("method '{}' expects {} argument(s), got {}",
+                                field, arg_params.len(), args.len())));
+                        }
+                        for (param_ty, arg) in arg_params.iter().zip(args.iter()) {
+                            check_expr(cx, param_ty, arg)?;
+                        }
+
+                        // The base must become a `self` of type `params[0]`. If it
+                        // already has that type it passes straight through; if `self`
+                        // is one pointer deeper, take its address. Comparing the exact
+                        // types (rather than just "is either a pointer?") is what tells
+                        // an auto-`->` receiver - `extend Point`'s `*self` reached via a
+                        // `*Point` base, where base already *is* `*Point` - apart from
+                        // an `extend *T` receiver, where the base *is* the `*T` self and
+                        // the method's `*self` wants `**T`.
+                        let want = &params[0];
+                        let adjust = if &recv_ty == want {
+                            RecvAdjust::AsIs
+                        } else if matches!(want, Type::Pointer(inner) if inner.as_ref() == &recv_ty) {
+                            RecvAdjust::AddrOf
+                        } else {
+                            RecvAdjust::AsIs
+                        };
+                        cx.method_calls.insert(metadata.id, MethodCall {
+                            target, adjust, param_tys: params, return_type: return_type.clone(),
+                        });
+                        record_autoderef(cx, func.id, derefs);
+                        cx.node_types.insert(metadata.id, return_type.clone());
+                        return Ok(return_type);
+                    }
+                    if own_field || derefs >= MAX_AUTODEREF { break }
+                    match deref_step(cx, &recv_ty) {
+                        Some(next) => { recv_ty = next; derefs += 1; }
+                        None => break,
+                    }
                 }
                 // no method by that name. The path below only helps when it is
                 // a struct field holding a fn pointer; otherwise it would
                 // report a missing *field*, when what was written is a call.
-                let fields_ty = match &base_ty {
-                    Type::Pointer(inner) => inner.as_ref(),
-                    t => t,
-                };
-                let has_field = match fields_ty {
-                    Type::Named { def, .. } => cx.types.get(def)
-                        .is_some_and(|i| i.fields.iter().any(|(n, _)| n == field)),
-                    _ => false,
-                };
-                if !has_field {
+                if !own_field {
                     return Err(Error::new(span, format!(
                         "no method '{}' on type '{}'", field, cx.show(&base_ty)))
                         .with_label(span, "called here"));

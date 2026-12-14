@@ -1,0 +1,11 @@
+// `*` on a type that is neither a raw pointer nor `Deref` says which it needs.
+//@ error: this type cannot be dereferenced
+//@ error: a raw pointer or a type that implements `Deref`
+
+struct Meters { value: i32 }
+
+@export
+fn main() -> i32 {
+    let m = Meters { value: 1 }
+    return *m
+}

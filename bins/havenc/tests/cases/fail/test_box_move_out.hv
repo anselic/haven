@@ -1,0 +1,10 @@
+// moving an owner out of a `Box` through `*` is rejected; `Box::into_inner`
+// is the way to take the value back.
+//@ error: out of a pointer or an element
+
+@export
+fn main() -> i32 with Alloc {
+    let b = Box::new(String::from_str("x"))
+    let s = *b
+    return 0
+}

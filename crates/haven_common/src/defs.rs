@@ -28,7 +28,7 @@ use bumpalo::Bump;
 use crate::ast::{FileId, GenericArg, GenericParam, Receiver, Span, Type};
 
 /// Names accepted by `@lang(...)`.
-pub const LANG_ITEMS: &[&str] = &["delete", "copy", "clone", "eq", "ord", "option", "result"];
+pub const LANG_ITEMS: &[&str] = &["delete", "copy", "clone", "eq", "ord", "deref", "option", "result"];
 
 /// Compiler-known definitions resolved from the prelude.
 /// Fields are `None` only when compiling without a prelude.
@@ -47,6 +47,9 @@ pub struct LangItems {
     /// `trait Ord` - what `<`, `<=`, `>` and `>=` call on a type the machine
     /// can't order by itself (anything but a number or a vector of them).
     pub ord: Option<DefId>,
+    /// `trait Deref` - what unary `*` calls on a type that is not a raw
+    /// pointer: `*b` is `*b.deref()`.
+    pub deref: Option<DefId>,
     /// `enum Option<T>` - what `else` unwraps for optional values.
     pub option: Option<DefId>,
     /// `enum Result<T, E>` - what `else` unwraps for fallible values.

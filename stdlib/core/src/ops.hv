@@ -1,0 +1,28 @@
+//! Traits behind operators that work on library types.
+//!
+//! `Deref` lets a type that owns or guards a value be dereferenced like a
+//! pointer to it: unary `*b` on a type that is not a raw pointer is
+//! `*b.deref()`.
+//!
+//! ```hv
+//! struct Wrapper { value: i32 }
+//!
+//! extend Wrapper: Deref {
+//!     type Target = i32
+//!     fn deref(*self) -> *i32 without Alloc = &self.value
+//! }
+//!
+//! let w = Wrapper { value: 41 }
+//! println(*w + 1)
+//! ```
+//!
+//! The result is a place reached through a pointer, so reading a `Copy` value
+//! out of it works and moving an owner out of it does not; a type that holds
+//! an owner offers its own way to give the value up.
+
+/// A type that can be dereferenced like a pointer to a `Target`.
+@lang(deref)
+pub trait Deref {
+    type Target
+    fn deref(*self) -> *Self::Target without Alloc
+}

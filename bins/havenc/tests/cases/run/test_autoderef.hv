@@ -1,0 +1,63 @@
+// A method call or field access that finds nothing on its receiver looks
+// through `Deref` (core/ops), as many steps as it takes: `h.len()` on a
+// `Holder<Vec<i32>>` is `(*h.deref()).len()`. The receiver's own methods and
+// fields come first.
+
+struct Point { x: i32, y: i32 }
+
+extend Point {
+    fn sum(*self) -> i32 = self.x + self.y
+    fn name(*self) -> i32 = 1
+}
+
+struct Holder<T> { value: T }
+
+extend Holder<T> {
+    // shadows `Point::name` for a `Holder<Point>`.
+    fn name(*self) -> i32 = 2
+}
+
+extend Holder<T>: Deref {
+    type Target = T
+    fn deref(*self) -> *T without Alloc = &self.value
+}
+
+// a generic receiver whose method is found through `Deref`.
+fn count<T>(h: *Holder<Vec<T>>) -> u64 = h.len()
+
+// the deref the call goes through does not allocate.
+fn first(h: *Holder<Vec<i32>>) -> i32 without Alloc = h.get(0u64).unwrap()
+
+@export
+fn main() -> i32 with Alloc, IO {
+    // fields: read, write, and the holder's own field still direct.
+    let hp = Holder::<Point> { value: Point { x: 3, y: 4 } }
+    println(hp.x + hp.y)          // 7
+    hp.y = 10
+    println(hp.value.y)           // 10
+
+    // methods: through `Deref`, and the receiver's own first.
+    println(hp.sum())             // 13
+    println(hp.name())            // 2
+    println(hp.value.name())      // 1
+
+    // a generic impl's method on an owner, through a pointer receiver too.
+    let hv = Holder::<Vec<i32>> { value: Vec::<i32>::new() }
+    hv.push(5)
+    hv.push(6)
+    let p = &hv
+    p.push(7)
+    println(hv.len())             // 3
+    println(count(&hv))           // 3
+    println(first(&hv))           // 5
+
+    // two steps.
+    let hh = Holder::<Holder<Point>> { value: Holder::<Point> { value: Point { x: 1, y: 2 } } }
+    println(hh.x)                 // 1
+    println(hh.sum())             // 3
+    println(hh.name())            // 2: the outer holder's own
+
+    let hs = Holder::<String> { value: String::from_str("haven") }
+    println(hs.len())             // 5
+    return 0
+}

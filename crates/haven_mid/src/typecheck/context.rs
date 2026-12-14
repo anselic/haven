@@ -153,6 +153,11 @@ pub struct Context<'a> {
     /// or - for `.Variant(args)` - the call's callee. Monomorphization writes
     /// these back into the tree, so no later pass meets an unnamed enum.
     pub variant_enums: HashMap<usize, DefId>,
+    /// How many `Deref` steps each method-call or field-access node (keyed by
+    /// its `Access` node) took to find its member: `b.len()` on a
+    /// `Box<Vec<T>>` is 1. Mono rewrites the base to `*b.deref()` that many
+    /// times, so nothing after it sees an auto-deref.
+    pub autoderefs: HashMap<usize, u32>,
     /// Name resolution: maps each `Var` use's node id to the specific param/local
     /// binding it refers to. Globals are absent (they fall back to the global
     /// namespace). Consumed by MIL lowering to key variable storage, which makes
@@ -225,6 +230,9 @@ pub struct Context<'a> {
     /// machine can't compare by itself.
     pub eq_trait: Option<DefId>,
     pub ord_trait: Option<DefId>,
+    /// `Deref`, which unary `*` dispatches through on a type that is not a
+    /// raw pointer.
+    pub deref_trait: Option<DefId>,
     /// `Option` and `Result`, which `else` unwraps.
     pub option_enum: Option<DefId>,
     pub result_enum: Option<DefId>,
@@ -323,6 +331,7 @@ impl<'a> Context<'a> {
             node_types: HashMap::new(),
             inferred_type_args: HashMap::new(),
             variant_enums: HashMap::new(),
+            autoderefs: HashMap::new(),
             resolved: HashMap::new(),
             types: TypeTable::new(),
             generic_structs: std::collections::HashMap::new(),
@@ -340,6 +349,7 @@ impl<'a> Context<'a> {
             copy_trait: None,
             eq_trait: None,
             ord_trait: None,
+            deref_trait: None,
             option_enum: None,
             result_enum: None,
             current_return_type: None,

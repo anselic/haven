@@ -1,0 +1,117 @@
+//! A single heap-allocated value (`Box<T>`).
+//!
+//! ```hv
+//! struct Node {
+//!     value: i32,
+//!     next: Option<Box<Node>>,
+//! }
+//!
+//! let b = Box::new(41)
+//! println(*b + 1)
+//!
+//! let list = Node { value: 1, next: Some(Box::new(Node { value: 2, next: None })) }
+//! ```
+//!
+//! ## Behavior
+//! - A `Box<T>` is one pointer wide whatever `T` is, which is what lets a type
+//!   contain itself through one (`next: Option<Box<Node>>`).
+//! - It dereferences to its value through `Deref`: `*b` is the value, and
+//!   `b.method()` / `b.field` reach the value's methods and fields when `Box`
+//!   has none of that name. Reading a `Copy` value out of `*b` works; moving
+//!   an owner out of it does not, so use `Box::into_inner`.
+//! - Its own operations are associated functions (`Box::into_inner(b)`, not
+//!   `b.into_inner()`), so they never hide a method of the value.
+//! - Dropping a `Box` drops the value and frees its storage. `new` allocates;
+//!   dereferencing never does.
+//! - A zero-sized `T` still takes a one-byte allocation, so every `Box` has a
+//!   distinct, non-null address.
+
+import alloc { alloc, dealloc }
+import core/cmp { Eq, Ord, Ordering }
+import core/ops { Deref }
+
+pub struct Box<T> {
+    slot: *T,  /// heap storage for the value; null once given up by `into_inner`/`into_raw`
+
+    /// Move `value` to the heap.
+    pub fn new(value: T) -> Box<T> {
+        let slot: *T = Box::<T>::allocate()
+        ptr_write::<T>(slot, value)
+        return Box::<T> { slot }
+    }
+
+    /// Move the value back out of the heap, freeing its storage.
+    pub fn into_inner(b: Box<T>) -> T {
+        let value: T = ptr_read::<T>(b.slot)
+        Box::<T>::release(b.slot)
+        b.slot = null::<*T>()
+        return value
+    }
+
+    /// Give up the storage without dropping the value or freeing it. The
+    /// caller owns both, and can hand them back with `from_raw`.
+    ///
+    /// Not `without Alloc`: `b` is still destroyed at the end, and the effect
+    /// check can't see that the null slot makes that a no-op.
+    pub fn into_raw(b: Box<T>) -> *T {
+        let slot: *T = b.slot
+        b.slot = null::<*T>()
+        return slot
+    }
+
+    /// Take ownership of storage from `into_raw`. Anything else, including
+    /// memory from `std/alloc`, is undefined behavior when the `Box` frees it,
+    /// since a zero-sized `T` is allocated differently.
+    pub fn from_raw(slot: *T) -> Box<T> without Alloc = Box::<T> { slot }
+
+    // a zero-sized `T` gets one byte, since an allocation of nothing may come
+    // back null.
+    fn allocate() -> *T {
+        if sizeof::<T>() == 0u64 {
+            return ptr_cast::<*T>(alloc::<u8>(1u64).unwrap())
+        }
+        return alloc::<T>(1u64).unwrap()
+    }
+
+    fn release(slot: *T) {
+        if sizeof::<T>() == 0u64 {
+            dealloc::<u8>(ptr_cast::<*u8>(slot))
+        } else {
+            dealloc::<T>(slot)
+        }
+    }
+}
+
+extend Box<T>: Deref {
+    type Target = T
+    fn deref(*self) -> *T without Alloc = self.slot
+}
+
+extend Box<T>: Delete {
+    fn delete(*self) {
+        // given up by `into_inner` or `into_raw`.
+        if self.slot == null::<*T>() { return }
+        drop_in_place::<T>(self.slot, 1u64)
+        Box::<T>::release(self.slot)
+    }
+}
+
+/// A new `Box` holding a clone of the value.
+extend Box<T>: Clone where T: Clone {
+    fn clone(*self) -> Box<T> = Box::<T>::new((**self).clone())
+}
+
+/// Compares the values, not the addresses.
+extend Box<T>: Eq where T: Eq {
+    fn eq(*self, other: *Box<T>) -> bool = (**self).eq(&**other)
+}
+
+/// Orders by the values.
+extend Box<T>: Ord where T: Ord {
+    fn cmp(*self, other: *Box<T>) -> Ordering = (**self).cmp(&**other)
+}
+
+/// Formats as the value.
+extend Box<T>: Display where T: Display {
+    fn display(*self) -> String = (**self).display()
+}

@@ -1,0 +1,51 @@
+// Unary `*` on a type that is not a raw pointer goes through its `Deref` impl
+// (core/ops): `*b` is `*b.deref()`, a place reached through a pointer.
+
+struct Meters { value: i32 }
+
+extend Meters: Deref {
+    type Target = i32
+    fn deref(*self) -> *i32 without Alloc = &self.value
+}
+
+struct Point { x: i32, y: i32 }
+
+struct Holder<T> { value: T }
+
+extend Holder<T>: Deref {
+    type Target = T
+    fn deref(*self) -> *T without Alloc = &self.value
+}
+
+// a type parameter bounded by `Deref` dereferences to its symbolic `P::Target`.
+fn target_of<P: Deref>(p: *P) -> *P::Target = &**p
+
+@export
+fn main() -> i32 with Alloc, IO {
+    // a concrete impl: read, write through, and take the address.
+    let m = Meters { value: 41 }
+    println(*m + 1)                 // 42
+    *m = 7
+    println(m.value)                // 7
+    let p: *i32 = &*m
+    *p += 1
+    println(*m)                     // 8
+
+    // a generic impl, instantiated at a scalar and at a struct.
+    let h = Holder::<f64> { value: 1.5 }
+    println(*h * 2.0)               // 3
+
+    let hp = Holder::<Point> { value: Point { x: 3, y: 4 } }
+    println((*hp).x + (*hp).y)      // 7
+    (*hp).y = 10
+    println(hp.value.y)             // 10
+
+    // an owning target: borrowed through `*`, never moved out.
+    let hs = Holder::<String> { value: String::from_str("haven") }
+    println((*hs).len())            // 5
+
+    // through a bound: the same address the impl hands out.
+    println(target_of(&m) == &m.value)    // true
+    println((*target_of(&hp)).x)        // 3
+    return 0
+}

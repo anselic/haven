@@ -147,7 +147,7 @@ pub fn concretize<'a>(program: &mut Program<'a>, arena: &'a Bump)
     // the template) against a scrutinee whose type names the instance.
     let mut concrete = mono::monomorphize(
         ast, defs, arena, &template_cx.node_types, &template_cx.inferred_type_args,
-        &template_cx.variant_enums, impls,
+        &template_cx.variant_enums, &template_cx.autoderefs, impls,
     ).map_err(|e| errors("Monomorphization error", &[e]))?;
 
     // mono dropped every trait node and substituted every bounded type param,

@@ -138,6 +138,12 @@ struct Mono<'p, 'a> {
     inferred_type_args: &'p HashMap<usize, Vec<GenericArg<'a>>>,
     /// The enum behind each `.Variant` shorthand, from the typechecker.
     variant_enums: &'p HashMap<usize, DefId>,
+    /// How many `Deref` steps each `Access` node's method or field lookup took,
+    /// from the typechecker. Mono spells each step out as `*base.deref()`.
+    autoderefs: &'p HashMap<usize, u32>,
+    /// Types of the nodes mono synthesizes for those steps, which the
+    /// typechecker never saw. Read through [`Self::type_of`] with `node_types`.
+    synth_types: HashMap<usize, Type<'a>>,
     /// Every `extend T: Trait` in the program, for deciding whether a
     /// *conditional* impl covers the instance being minted — see
     /// [`Self::impl_applies`]. Only destructors consult this: they are the one
@@ -764,7 +770,7 @@ impl<'p, 'a> Mono<'p, 'a> {
         // what the receiver is *here*: its type in the template, with this
         // instantiation's parameters bound but generic types left generic, since
         // that is the form an impl is written against.
-        let recv_ty = self.node_types.get(&base.id)?.clone();
+        let recv_ty = self.type_of(base.id)?;
         // Full substitution also normalizes an associated-type projection to
         // its concrete binding. It may produce a generic instance (`Vec$i32`)
         // rather than `Vec<i32>`; `deinstance` restores template form so head
@@ -940,7 +946,7 @@ impl<'p, 'a> Mono<'p, 'a> {
             Ge => "ge",
             _ => return None,
         };
-        let ty = self.node_types.get(&left.id)?.clone();
+        let ty = self.type_of(left.id)?;
         let ty = self.subst_ty(&ty, b);
         // a field-less enum is its tag: `==` compares tags, as the
         // typechecker's `operator_native` agrees.
@@ -979,6 +985,65 @@ impl<'p, 'a> Mono<'p, 'a> {
         })
     }
 
+    /// `*b` on a type that is not a raw pointer goes through its `Deref` impl:
+    /// the operand becomes `b.deref()`, a pointer the `*` then reads through as
+    /// usual. The typechecker has already checked the impl exists (or that a
+    /// type parameter is bounded by it). Like [`Self::comparison_call`], the
+    /// call is built in source form and rebuilt like any method call.
+    fn deref_call(&mut self, operand: &Expr<'a>, b: &Bindings<'a>) -> Option<Expr<'a>> {
+        let ty = self.type_of(operand.id)?;
+        let ty = self.subst_ty(&ty, b);
+        if matches!(ty, Type::Pointer(_) | Type::Never) { return None; }
+
+        let callee = Metadata::new(
+            ExprNode::Access { base: Box::new(operand.clone()), field: "deref" },
+            operand.span,
+        );
+        let call = Metadata::new(
+            ExprNode::Call { func: Box::new(callee), type_args: Vec::new(), args: Vec::new(), type_prefix: 0 },
+            operand.span,
+        );
+        Some(self.rebuild_expr(&call, b))
+    }
+
+    /// A node's type as the typechecker recorded it, or as mono recorded it for
+    /// a node it synthesized.
+    fn type_of(&self, id: usize) -> Option<Type<'a>> {
+        self.node_types.get(&id).or_else(|| self.synth_types.get(&id)).cloned()
+    }
+
+    /// The base of the `Access` node `access_id`, with each `Deref` step the
+    /// typechecker recorded spelled out: `b` becomes `*b.deref()`, then
+    /// `*(*b.deref()).deref()`, and so on. Returned in template form, its
+    /// synthesized nodes typed in `synth_types`, for the caller to rebuild like
+    /// the base itself. With no steps recorded it is the base unchanged.
+    fn autoderef_base(&mut self, access_id: usize, base: &Expr<'a>, b: &Bindings<'a>) -> Expr<'a> {
+        let steps = self.autoderefs.get(&access_id).copied().unwrap_or(0);
+        let mut cur = base.clone();
+        for _ in 0..steps {
+            let Some(ty) = self.type_of(cur.id) else { break };
+            let ty = self.subst_ty(&ty, b);
+            let value = match ty { Type::Pointer(inner) => *inner, t => t };
+            let target = self.subst_ty(&Type::Projection {
+                base: Box::new(value),
+                trait_: self.defs.lang().deref,
+                assoc: "Target",
+            }, &Bindings::empty());
+
+            let span = cur.span;
+            let callee = Metadata::new(ExprNode::Access { base: Box::new(cur), field: "deref" }, span);
+            let call = Metadata::new(
+                ExprNode::Call { func: Box::new(callee), type_args: Vec::new(), args: Vec::new(), type_prefix: 0 },
+                span,
+            );
+            self.synth_types.insert(call.id, Type::Pointer(Box::new(target.clone())));
+            let place = Metadata::new(ExprNode::Unary { op: UnaryOp::Deref, operand: Box::new(call) }, span);
+            self.synth_types.insert(place.id, target);
+            cur = place;
+        }
+        cur
+    }
+
     fn rebuild_expr(&mut self, expr: &Expr<'a>, b: &Bindings<'a>) -> Expr<'a> {
         if let Some(named) = self.name_shorthand(expr) {
             return self.rebuild_expr(&named, b);
@@ -1000,12 +1065,14 @@ impl<'p, 'a> Mono<'p, 'a> {
                 } else {
                     type_args
                 };
-                if let ExprNode::Access { base, field } = &func.value
-                    && let Some(call) =
-                        self.generic_method_call(base, field, method_targs, &new_args, b, &expr.span)
+                if let ExprNode::Access { base, field } = &func.value {
+                    let base = self.autoderef_base(func.id, base, b);
+                    if let Some(call) =
+                        self.generic_method_call(&base, field, method_targs, &new_args, b, &expr.span)
                     {
                         return Metadata::new(call, expr.span);
                     }
+                }
                 // sub type params inside the turbofish (user generic calls +
                 // intrinsics like `sizeof::<T>()`). A bare generic call carries an
                 // empty turbofish on the node; the typechecker recovered its args
@@ -1194,15 +1261,22 @@ impl<'p, 'a> Mono<'p, 'a> {
                     ExprNode::Struct { name: new_name, type_args: Vec::new(), fields: new_fields }
                 }
             }
-            ExprNode::Access { base, field } =>
-                ExprNode::Access { base: Box::new(self.rebuild_expr(base, b)), field },
+            ExprNode::Access { base, field } => {
+                let base = self.autoderef_base(expr.id, base, b);
+                ExprNode::Access { base: Box::new(self.rebuild_expr(&base, b)), field }
+            }
             ExprNode::Tuple(fields) => ExprNode::Tuple(fields.iter().map(|e| self.rebuild_expr(e, b)).collect()),
             ExprNode::Index { slice, index } => ExprNode::Index {
                 slice: Box::new(self.rebuild_expr(slice, b)),
                 index: Box::new(self.rebuild_expr(index, b)),
             },
-            ExprNode::Unary { op, operand } =>
-                ExprNode::Unary { op: *op, operand: Box::new(self.rebuild_expr(operand, b)) },
+            ExprNode::Unary { op, operand } => {
+                let operand = match op {
+                    UnaryOp::Deref => self.deref_call(operand, b),
+                    _ => None,
+                }.unwrap_or_else(|| self.rebuild_expr(operand, b));
+                ExprNode::Unary { op: *op, operand: Box::new(operand) }
+            }
             ExprNode::Binary { op, left, right } => {
                 if let Some(call) = self.comparison_call(*op, left, right, b, expr.span) {
                     return call;
@@ -1455,6 +1529,7 @@ pub fn monomorphize<'a>(
     node_types: &HashMap<usize, Type<'a>>,
     inferred_type_args: &HashMap<usize, Vec<GenericArg<'a>>>,
     variant_enums: &HashMap<usize, DefId>,
+    autoderefs: &HashMap<usize, u32>,
     impls: &[ImplDecl<'a>],
 ) -> Result<Vec<TopLevel<'a>>, Error> {
     // functions stay keyed by emitted name: a call site names its callee, and
@@ -1494,6 +1569,8 @@ pub fn monomorphize<'a>(
         node_types,
         inferred_type_args,
         variant_enums,
+        autoderefs,
+        synth_types: HashMap::new(),
         impls,
     };
     let empty = Bindings::empty();
