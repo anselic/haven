@@ -27,8 +27,8 @@ err: number too large to fit in target type
 -- f64
 ok 1.5
 ok -0.25
-ok 3
-ok 1
+ok 3.0
+ok 1.0
 ok 0.5
 ok 6.02e+23
 ok 0.001
@@ -44,7 +44,7 @@ err: invalid character in number
 nan is nan: true
 -- f32
 ok 0.1
-ok -250
+ok -250.0
 -- String
 ok 123
 ok 4.5

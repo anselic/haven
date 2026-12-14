@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <locale.h>
+#include <math.h>
 
 #ifdef _WIN32
   #define WIN32_LEAN_AND_MEAN
@@ -95,11 +96,161 @@ static uint64_t rt_fmt_double(double d, int32_t precision, char* buf, uint64_t c
     return (uint64_t)n >= cap ? cap - 1 : (uint64_t)n;
 }
 
+// `snprintf(buf, cap, "%.*e", prec, d)` in the C locale.
+static void rt_fmt_exp(double d, int prec, char* buf, size_t cap) {
+#ifdef _WIN32
+    _snprintf_l(buf, cap, "%.*e", rt_c_locale(), prec, d);
+#elif defined(__APPLE__)
+    snprintf_l(buf, cap, NULL, "%.*e", prec, d);
+#else
+    locale_t loc = rt_c_locale();
+    locale_t prev = loc ? uselocale(loc) : (locale_t)0;
+    snprintf(buf, cap, "%.*e", prec, d);
+    if (prev) uselocale(prev);
+#endif
+    buf[cap - 1] = '\0';
+}
+
+// Does `m * 10^e` read back (with correct rounding) as exactly `v`? For an
+// f32 the text is read as an f32, so the check is against f32 rounding.
+static int rt_digits_round_trip(uint64_t m, int e, double v, int is_f32) {
+    char s[48];
+    snprintf(s, sizeof s, "%llue%d", (unsigned long long)m, e);
+#ifdef _WIN32
+    if (is_f32) return _strtof_l(s, NULL, rt_c_locale()) == (float)v;
+    return _strtod_l(s, NULL, rt_c_locale()) == v;
+#elif defined(__APPLE__)
+    if (is_f32) return strtof_l(s, NULL, NULL) == (float)v;
+    return strtod_l(s, NULL, NULL) == v;
+#else
+    locale_t loc = rt_c_locale();
+    locale_t prev = loc ? uselocale(loc) : (locale_t)0;
+    int ok = is_f32 ? (strtof(s, NULL) == (float)v) : (strtod(s, NULL) == v);
+    if (prev) uselocale(prev);
+    return ok;
+#endif
+}
+
+// The value of `m * 10^e` as text, for comparing it with `v` without a parse.
+static double rt_digits_value(uint64_t m, int e) {
+    char s[48];
+    snprintf(s, sizeof s, "%llue%d", (unsigned long long)m, e);
+#ifdef _WIN32
+    return _strtod_l(s, NULL, rt_c_locale());
+#elif defined(__APPLE__)
+    return strtod_l(s, NULL, NULL);
+#else
+    locale_t loc = rt_c_locale();
+    locale_t prev = loc ? uselocale(loc) : (locale_t)0;
+    double r = strtod(s, NULL);
+    if (prev) uselocale(prev);
+    return r;
+#endif
+}
+
+// Shortest round-trip text, written the way serde_json (1.0.154+, which
+// formats with the `zmij` crate) writes floats: the fewest significant digits
+// that read back as exactly the same value, closest to it when several do,
+// exact ties to the even digit. Plain decimal for 1e-5 <= |v| < 1e16 (f64) or
+// 1e-6 <= |v| < 1e13 (f32), with ".0" on whole numbers; exponent form
+// outside, unpadded, with an explicit "+" on positive exponents. 1.0 -> "1.0",
+// 0.1 -> "0.1", 1e16 -> "1e+16", 1e-7 -> "1e-7", 6.02e23 -> "6.02e+23",
+// -0.0 -> "-0.0". serde_json writes non-finite values as null; here NaN ->
+// "NaN" and infinities -> "inf" / "-inf". The longest output is 25 bytes.
+//
+// For each digit count n, the nearest n-digit decimal comes from "%.*e"
+// (which breaks exact ties to even, as serde_json does) and is checked by reading it
+// back. Near a power of two the rounding interval is lopsided, so the nearest
+// n-digit decimal can miss while its neighbour on the other side of the value
+// hits; that neighbour is tried too. 17 digits (9 for f32) always read back,
+// so the loop always ends.
+static uint64_t rt_fmt_shortest(double d, int is_f32, char* buf, uint64_t cap) {
+    if (!buf || cap == 0) return 0;
+    char out[64];
+    size_t len = 0;
+    if (d != d) {
+        memcpy(out, "NaN", 3); len = 3;
+    } else {
+        int neg = signbit(d) != 0;
+        double v = neg ? -d : d;
+        if (neg) out[len++] = '-';
+        if (v == 0.0) {
+            memcpy(out + len, "0.0", 3); len += 3;
+        } else if (v - v != 0.0) {
+            memcpy(out + len, "inf", 3); len += 3;
+        } else {
+            int max_digits = is_f32 ? 9 : 17;
+            uint64_t m = 0;
+            int e = 0;
+            for (int n = 1; n <= max_digits; n++) {
+                char s[64];
+                rt_fmt_exp(v, n - 1, s, sizeof s);
+                // "d.ddde[+-]xx": gather the digits, then the exponent.
+                const char* p = s;
+                uint64_t mm = 0;
+                for (; *p && *p != 'e'; p++)
+                    if (*p >= '0' && *p <= '9') mm = mm * 10u + (uint64_t)(*p - '0');
+                int x = (*p == 'e') ? atoi(p + 1) : 0;
+                int ee = x - (n - 1);
+                if (rt_digits_round_trip(mm, ee, v, is_f32)) { m = mm; e = ee; break; }
+                uint64_t other = rt_digits_value(mm, ee) > v ? mm - 1u : mm + 1u;
+                if (other != 0 && rt_digits_round_trip(other, ee, v, is_f32)) {
+                    m = other; e = ee; break;
+                }
+                if (n == max_digits) { m = mm; e = ee; }
+            }
+            while (m % 10u == 0u) { m /= 10u; e++; }
+            char digits[24];
+            int k = snprintf(digits, sizeof digits, "%llu", (unsigned long long)m);
+            int kk = k + e; // 10^(kk-1) <= v < 10^kk
+            // serde_json's limits: plain decimal for 1e-5 <= v < 1e16 (f64) or
+            // 1e-6 <= v < 1e13 (f32), exponent form outside.
+            int fixed_max = is_f32 ? 13 : 16;
+            int small_min = is_f32 ? -6 : -5;
+            if (e >= 0 && kk <= fixed_max) {
+                // 1234e7 -> 12340000000.0
+                memcpy(out + len, digits, (size_t)k); len += (size_t)k;
+                for (int i = 0; i < e; i++) out[len++] = '0';
+                out[len++] = '.';
+                out[len++] = '0';
+            } else if (kk > 0 && kk <= fixed_max) {
+                // 1234e-2 -> 12.34
+                memcpy(out + len, digits, (size_t)kk); len += (size_t)kk;
+                out[len++] = '.';
+                memcpy(out + len, digits + kk, (size_t)(k - kk)); len += (size_t)(k - kk);
+            } else if (kk > small_min && kk <= 0) {
+                // 1234e-6 -> 0.001234
+                out[len++] = '0';
+                out[len++] = '.';
+                for (int i = 0; i < -kk; i++) out[len++] = '0';
+                memcpy(out + len, digits, (size_t)k); len += (size_t)k;
+            } else {
+                // 1e30, 1234e30 -> 1.234e33
+                out[len++] = digits[0];
+                if (k > 1) {
+                    out[len++] = '.';
+                    memcpy(out + len, digits + 1, (size_t)(k - 1)); len += (size_t)(k - 1);
+                }
+                len += (size_t)snprintf(out + len, 8, kk - 1 >= 0 ? "e+%d" : "e%d", kk - 1);
+            }
+        }
+    }
+    if (len > cap - 1) len = (size_t)(cap - 1);
+    memcpy(buf, out, len);
+    buf[len] = '\0';
+    return (uint64_t)len;
+}
+
+// A negative `precision` gives the shortest round-trip text (what `Display`
+// uses, see `rt_fmt_shortest`). A precision of 0 or more keeps the old
+// "%.*g" output, for callers that ask for a digit count.
 uint64_t rt_f32_to_str(float f, int32_t precision, uint8_t* buf, uint64_t cap) {
+    if (precision < 0) return rt_fmt_shortest((double)f, 1, (char*)buf, cap);
     return rt_fmt_double((double)f, precision, (char*)buf, cap);
 }
 
 uint64_t rt_f64_to_str(double d, int32_t precision, uint8_t* buf, uint64_t cap) {
+    if (precision < 0) return rt_fmt_shortest(d, 0, (char*)buf, cap);
     return rt_fmt_double(d, precision, (char*)buf, cap);
 }
 

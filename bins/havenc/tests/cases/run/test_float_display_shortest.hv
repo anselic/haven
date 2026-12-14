@@ -1,0 +1,113 @@
+// f32 / f64 `Display` (and so `f"{x}"`) prints the shortest text that parses
+// back to exactly the same value, written the way serde_json writes it: plain
+// decimal in the middle range, exponent form for very big and very small
+// values. The golden list below was checked against serde_json 1.0.157
+// (`serde_json::to_string`) for the same bit patterns; serde_json writes
+// non-finite values as null, so NaN and the infinities are Haven's own text. The second half parses the printed text back for many
+// random bit patterns and counts any value that does not come back the same.
+import std/rand { Rng }
+
+fn show64(bits: u64) {
+    let x: f64 = f64::from_bits(bits)
+    println(f"{x}")
+}
+
+fn show32(bits: u32) {
+    let x: f32 = f32::from_bits(bits)
+    println(f"{x}")
+}
+
+fn round_trip64(x: f64) -> bool {
+    let text: String = x.display()
+    match text.parse::<f64>() {
+        .Ok(y)  -> { return y.to_bits() == x.to_bits() }
+        .Err(_) -> { return false }
+    }
+}
+
+fn round_trip32(x: f32) -> bool {
+    let text: String = x.display()
+    match text.parse::<f32>() {
+        .Ok(y)  -> { return y.to_bits() == x.to_bits() }
+        .Err(_) -> { return false }
+    }
+}
+
+@export
+fn main() -> i32 {
+    println("-- f64")
+    let a: f64 = 0.123456789f64
+    println(f"{a}")
+    let one: f64 = 1.0f64
+    println(f"{one}")
+    let neg6: f64 = -6.0f64
+    println(f"{neg6}")
+    let big: f64 = 1234567.0f64
+    println(f"{big}")
+    let tenth: f64 = 0.1f64
+    let fifth: f64 = 0.2f64
+    let sum: f64 = tenth + fifth
+    println(f"{sum}")
+    let third: f64 = 1.0f64 / 3.0f64
+    println(f"{third}")
+    show64(0x3FF0000000000001u64)      // 1 + 1 ulp
+    show64(0x4340000000000000u64)      // 2^53
+    show64(0x444B1AE4D6E2EF50u64)      // 1e21
+    show64(0x3E7AD7F29ABCAF48u64)      // 1e-7
+    show64(0x0000000000000001u64)      // smallest subnormal
+    show64(0x0010000000000000u64)      // smallest normal
+    show64(0x7FEFFFFFFFFFFFFFu64)      // MAX
+    show64(0x4415AF1D78B58C40u64)      // 1e20
+    show64(0x3EE4F8B588E368F1u64)      // 1e-5 (last plain)
+    show64(0x3EB0C6F7A0B5ED8Du64)      // 1e-6 (first exponent)
+    show64(0x430C6BF526340000u64)      // 1e15 (last plain)
+    show64(0x4341C37937E08000u64)      // 1e16 (first exponent)
+    show64(0x44DFDE9F10A8D361u64)      // 6.02e23
+    show64(0x000FFFFFFFFFFFFFu64)      // largest subnormal
+    show64(0x8000000000000000u64)      // -0.0
+    show64(0x0000000000000000u64)      // 0.0
+    show64(0x7FF0000000000000u64)      // inf
+    show64(0xFFF0000000000000u64)      // -inf
+    show64(0x7FF8000000000000u64)      // NaN
+    show64(0xFFF8000000000000u64)      // NaN with the sign bit set
+
+    println("-- f32")
+    let t32: f32 = 0.1f32
+    println(f"{t32}")
+    let pi32: f32 = 3.14159265f32
+    println(f"{pi32}")
+    show32(0x4B800000u32)              // 2^24
+    show32(0x00000001u32)              // smallest subnormal
+    show32(0x00800000u32)              // smallest normal
+    show32(0x7F7FFFFFu32)              // MAX
+    show32(0x3F800001u32)              // 1 + 1 ulp
+    show32(0x358637BDu32)              // 1e-6 (last plain)
+    show32(0x33D6BF95u32)              // 1e-7 (first exponent)
+    show32(0x5368D4A5u32)              // 1e12 (last plain)
+    show32(0x551184E7u32)              // 1e13 (first exponent)
+    show32(0x007FFFFFu32)              // largest subnormal
+    show32(0x80000000u32)              // -0.0
+    show32(0x7F800000u32)              // inf
+    show32(0xFF800000u32)              // -inf
+    show32(0x7FC00000u32)              // NaN
+
+    println("-- round trip")
+    let r: Rng = Rng::new(2026u64)
+    let bad64: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 20000u64 {
+        let x: f64 = f64::from_bits(r.next_u64())
+        if !x.is_nan() && !round_trip64(x) { bad64 = bad64 + 1u64 }
+        i = i + 1u64
+    }
+    println(f"f64 mismatches: {bad64}")
+    let bad32: u64 = 0u64
+    let j: u64 = 0u64
+    while j < 20000u64 {
+        let y: f32 = f32::from_bits(r.next_u32())
+        if !y.is_nan() && !round_trip32(y) { bad32 = bad32 + 1u64 }
+        j = j + 1u64
+    }
+    println(f"f32 mismatches: {bad32}")
+    return 0
+}

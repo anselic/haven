@@ -26,6 +26,11 @@ import core/parse { FromStr, ParseError }
 extern rt_f32_to_str(f: f32, precision: i32, buf: *u8, cap: u64) -> u64 with Alloc
 extern rt_bytes_as_str(p: *u8) -> str with []
 
+// Prints the shortest text that `parse` reads back as exactly the same f32,
+// written the way serde_json writes it: plain decimal for 1e-6 <= |x| < 1e13
+// with ".0" on whole numbers, and exponent form outside.
+// `0.1f32` -> "0.1" (not the f64 digits of the same value), `1.0` -> "1.0",
+// `-0.0` -> "-0.0", NaN -> "NaN", infinities -> "inf" / "-inf".
 extend f32: Display {
     fn display(*self) -> String {
         let buf: [u8; 64] = [0u8; 64]
