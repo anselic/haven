@@ -1,0 +1,58 @@
+// std/time: the monotonic clock moves forward and never back, `elapsed` and
+// `duration_since` agree with each other, Duration unit conversions are exact,
+// subtraction saturates at zero, `<` works through the derived Ord, and the
+// wall clock reads a plausible date.
+// Clock values themselves are never printed, so the output is deterministic.
+// Also checks that Duration/Instant math is usable from a `without Alloc, IO`
+// fn (the audio-thread shape): only reading a clock is IO.
+import std/time { Duration, Instant, unix_time }
+
+fn budget_left(used: Duration, budget: Duration) -> Duration without Alloc, IO =
+    budget.saturating_sub(used)
+
+fn spin(n: u64) -> u64 without Alloc, IO {
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        acc = acc * 6364136223846793005u64 + i
+        i += 1u64
+    }
+    return acc
+}
+
+@export
+fn main() -> i32 {
+    // conversions
+    let d: Duration = Duration::from_millis(1500u64)
+    println(d.as_nanos())
+    println(d.as_micros())
+    println(d.as_millis())
+    println(d.as_secs())
+    println(d.as_secs_f64() == 1.5)
+    println(Duration::from_secs(2u64) == Duration::from_micros(2000000u64))
+    println(Duration::from_nanos(7u64).add(Duration::from_nanos(5u64)).as_nanos())
+
+    // saturating subtraction and comparison
+    println(budget_left(Duration::from_millis(3u64), Duration::from_millis(10u64)).as_millis())
+    println(budget_left(Duration::from_millis(30u64), Duration::from_millis(10u64)) == Duration::zero())
+    println(Duration::from_nanos(1u64) < Duration::from_nanos(2u64))
+
+    // monotonic clock
+    let a: Instant = Instant::now()
+    let sink: u64 = spin(2000000u64)
+    let b: Instant = Instant::now()
+    println(a <= b)
+    println(a.duration_since(b) == Duration::zero())
+    let span: Duration = b.duration_since(a)
+    println(span.as_secs() < 60u64)
+    let later: Duration = a.elapsed()
+    println(span <= later)
+    println(a.add(span) == b)
+
+    // wall clock: after 2020-01-01 and before 2200-01-01
+    let now: u64 = unix_time().as_secs()
+    println(now > 1577836800u64 && now < 7258118400u64)
+
+    if sink == 1u64 { println("unlikely") }
+    return 0
+}

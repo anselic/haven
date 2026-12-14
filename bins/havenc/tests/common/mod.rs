@@ -46,6 +46,7 @@ pub fn std_meta() -> &'static Path {
             .arg("--c-file").arg(std_dir.join("c/env.c"))
             .arg("--c-file").arg(std_dir.join("c/fs.c"))
             .arg("--c-file").arg(std_dir.join("c/process.c"))
+            .arg("--c-file").arg(std_dir.join("c/time.c"))
             .args(["--link-lib", "m"])
             .arg("-o").arg(&meta)
             .output()

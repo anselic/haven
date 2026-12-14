@@ -1,0 +1,11 @@
+//@ error: has effect clause `without IO`
+// Reading a clock comes from outside the program's memory, so it is IO, and a
+// `without IO` fn may not call Instant::now() even though it never allocates.
+import std/time { Instant }
+
+fn stamp() -> Instant without IO = Instant::now()
+
+@export
+fn main() {
+    let t: Instant = stamp()
+}

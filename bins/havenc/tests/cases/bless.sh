@@ -26,7 +26,7 @@ HAVEN_STD= "$bin" "$root/stdlib/core/src/lib.hv" --lib --package-name core --pre
 "$bin" "$root/stdlib/std/src/lib.hv" --lib --package-name std --prelude std \
     --dep "core=$tmp/core.hvmeta" \
     --c-file "$root/stdlib/std/c/rt.c" --c-file "$root/stdlib/std/c/env.c" \
-    --c-file "$root/stdlib/std/c/fs.c" --c-file "$root/stdlib/std/c/process.c" \
+    --c-file "$root/stdlib/std/c/fs.c" --c-file "$root/stdlib/std/c/process.c" --c-file "$root/stdlib/std/c/time.c" \
     --link-lib m -o "$HAVEN_STD"
 
 for f in "$here/run"/*.hv; do

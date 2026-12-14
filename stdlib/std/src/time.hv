@@ -1,0 +1,113 @@
+//! Clocks: a monotonic `Instant` for measuring time, a `Duration` span, and the
+//! wall-clock time since the Unix epoch.
+//!
+//! ```hv
+//! import std/time { Instant, Duration }
+//!
+//! let start = Instant::now()
+//! do_work()
+//! let took: Duration = start.elapsed()
+//! if took.as_millis() > 16u64 {
+//!     println("slow frame")
+//! }
+//! ```
+//!
+//! ## Notes
+//! - `Instant` never goes backwards and is unaffected by changes to the system
+//!   clock, so use it for timeouts, autosave timers and profiling. Its values
+//!   only mean something relative to each other, within one process.
+//! - `unix_time()` is the wall clock. It can jump when the user or NTP changes
+//!   the system time, so do not use it to measure how long something took.
+//! - Reading a clock is `IO`: the value comes from outside the program's
+//!   memory. Building and comparing `Duration`s and `Instant`s you already have
+//!   is pure (`without Alloc, IO`).
+//! - Both types are `Copy` and `Ord`, so `<`, `<=` and `==` compare them.
+//! - All spans are whole nanoseconds in a `u64` (about 584 years). Subtraction
+//!   saturates at zero instead of wrapping.
+//! - Backed by `std/c/time.c` (`QueryPerformanceCounter` and
+//!   `GetSystemTimePreciseAsFileTime` on Windows, `clock_gettime` elsewhere).
+
+extern rt_time_monotonic_ns() -> u64 with IO
+extern rt_time_system_ns() -> u64 with IO
+
+fn nanos_per_micro() -> u64 without Alloc, IO = 1000u64
+fn nanos_per_milli() -> u64 without Alloc, IO = 1000000u64
+fn nanos_per_sec() -> u64 without Alloc, IO = 1000000000u64
+
+/// A span of time, in whole nanoseconds.
+@derive(Copy, Clone, Eq, Ord)
+pub struct Duration {
+    nanos: u64,
+
+    /// The empty span.
+    pub fn zero() -> Duration without Alloc, IO = Duration { nanos: 0u64 }
+
+    /// A span of `n` nanoseconds.
+    pub fn from_nanos(n: u64) -> Duration without Alloc, IO = Duration { nanos: n }
+
+    /// A span of `n` microseconds.
+    pub fn from_micros(n: u64) -> Duration without Alloc, IO = Duration { nanos: n * nanos_per_micro() }
+
+    /// A span of `n` milliseconds.
+    pub fn from_millis(n: u64) -> Duration without Alloc, IO = Duration { nanos: n * nanos_per_milli() }
+
+    /// A span of `n` seconds.
+    pub fn from_secs(n: u64) -> Duration without Alloc, IO = Duration { nanos: n * nanos_per_sec() }
+
+    /// The span in nanoseconds.
+    pub fn as_nanos(*self) -> u64 without Alloc, IO = self.nanos
+
+    /// The span in whole microseconds, rounded down.
+    pub fn as_micros(*self) -> u64 without Alloc, IO = self.nanos / nanos_per_micro()
+
+    /// The span in whole milliseconds, rounded down.
+    pub fn as_millis(*self) -> u64 without Alloc, IO = self.nanos / nanos_per_milli()
+
+    /// The span in whole seconds, rounded down.
+    pub fn as_secs(*self) -> u64 without Alloc, IO = self.nanos / nanos_per_sec()
+
+    /// The span in seconds, as a float.
+    pub fn as_secs_f64(*self) -> f64 without Alloc, IO =
+        numerical_cast::<f64>(self.nanos) / 1000000000.0
+
+    /// The sum of two spans.
+    pub fn add(*self, other: Duration) -> Duration without Alloc, IO =
+        Duration { nanos: self.nanos + other.nanos }
+
+    /// `self - other`, or zero if `other` is longer.
+    pub fn saturating_sub(*self, other: Duration) -> Duration without Alloc, IO {
+        if other.nanos >= self.nanos {
+            return Duration { nanos: 0u64 }
+        }
+        return Duration { nanos: self.nanos - other.nanos }
+    }
+}
+
+/// A reading of the monotonic clock. Only useful relative to another `Instant`
+/// taken in the same process.
+@derive(Copy, Clone, Eq, Ord)
+pub struct Instant {
+    nanos: u64,
+
+    /// Read the monotonic clock.
+    pub fn now() -> Instant with IO = Instant { nanos: rt_time_monotonic_ns() }
+
+    /// Time since `earlier`, or zero if `earlier` is actually later.
+    pub fn duration_since(*self, earlier: Instant) -> Duration without Alloc, IO {
+        if earlier.nanos >= self.nanos {
+            return Duration::zero()
+        }
+        return Duration::from_nanos(self.nanos - earlier.nanos)
+    }
+
+    /// Time since this instant was taken.
+    pub fn elapsed(*self) -> Duration with IO = Instant::now().duration_since(*self)
+
+    /// This instant moved `d` later.
+    pub fn add(*self, d: Duration) -> Instant without Alloc, IO =
+        Instant { nanos: self.nanos + d.as_nanos() }
+}
+
+/// The wall-clock time as a span since 1970-01-01 00:00:00 UTC. Can jump
+/// forwards or backwards when the system clock is changed.
+pub fn unix_time() -> Duration with IO = Duration::from_nanos(rt_time_system_ns())
