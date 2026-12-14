@@ -9,8 +9,8 @@
 //!
 //! ## Behavior & Layout
 //! - `String::new()` does not allocate until bytes are pushed.
-//! - Currently stores raw bytes with no UTF-8 validation (`len()` is the byte
-//!   count).
+//! - Stores raw bytes (`len()` is the byte count). `from_utf8` checks that
+//!   the bytes are UTF-8; `from_bytes`, `from_str` and `push_*` do not.
 //! - Maintains a trailing NUL byte at `buf[len]` whenever allocated, so
 //!   `as_str()` borrows without allocating or mutating.
 //! - Owned buffer is freed automatically via `Vec<u8>`'s `Delete` impl.
@@ -20,6 +20,7 @@
 
 import vec { Vec }
 import core/parse { FromStr, ParseError }
+import core/str { Utf8Error, validate_utf8 }
 
 extern strlen(s: str) -> u64 with []
 extern rt_str_as_bytes(s: str) -> *u8 with []
@@ -60,6 +61,24 @@ pub struct String {
             s.buf.set(s.buf.len(), 0u8)
         }
         return s
+    }
+
+    /// Adopt `bytes` as a `String` if they are valid UTF-8, or return where
+    /// they are not (see `validate_utf8` for what is rejected). On an error
+    /// `bytes` is dropped, so check `validate_utf8(bytes.as_slice())` first
+    /// if you need to keep it.
+    ///
+    /// ```hv
+    /// match String::from_utf8(bytes) {
+    ///     .Ok(s)  -> { println(s.as_str()) }
+    ///     .Err(e) -> { println(f"not utf-8: {e}") }
+    /// }
+    /// ```
+    pub fn from_utf8(bytes: Vec<u8>) -> Result<String, Utf8Error> {
+        match validate_utf8(bytes.as_slice()) {
+            .Ok(_)  -> { return .Ok(String::from_bytes(bytes)) }
+            .Err(e) -> { return .Err(e) }
+        }
     }
 
     /// Number of bytes, excluding the trailing NUL.

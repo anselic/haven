@@ -1,0 +1,46 @@
+empty: ok, 0 bytes
+ascii: ok, 2 bytes
+nul: ok, 3 bytes
+2-byte min U+0080: ok, 2 bytes
+2-byte max U+07FF: ok, 2 bytes
+3-byte min U+0800: ok, 3 bytes
+before surrogates U+D7FF: ok, 3 bytes
+after surrogates U+E000: ok, 3 bytes
+U+FFFD: ok, 3 bytes
+U+FFFF: ok, 3 bytes
+4-byte min U+10000: ok, 4 bytes
+max U+10FFFF: ok, 4 bytes
+mixed: ok, 10 bytes
+overlong / C0: err at 0 len 1
+overlong NUL C0 80: err at 0 len 1
+overlong C1 BF: err at 0 len 1
+overlong 3-byte E0 80 AF: err at 0 len 1
+overlong 3-byte E0 9F BF: err at 0 len 1
+overlong 4-byte F0 80 80 AF: err at 0 len 1
+overlong 4-byte F0 8F BF BF: err at 0 len 1
+high surrogate U+D800: err at 0 len 1
+low surrogate U+DFFF: err at 0 len 1
+surrogate pair: err at 0 len 1
+U+110000: err at 0 len 1
+F5 lead: err at 0 len 1
+F8 5-byte lead: err at 0 len 1
+FC 6-byte lead: err at 0 len 1
+FE: err at 1 len 1
+FF: err at 0 len 1
+lone continuation: err at 0 len 1
+continuation after ascii: err at 1 len 1
+2-byte then ascii: err at 0 len 1
+3-byte bad third: err at 0 len 2
+4-byte bad fourth: err at 0 len 3
+4-byte bad second: err at 0 len 1
+truncated 2-byte: err at 1 len none
+truncated 3-byte: err at 0 len none
+truncated 4-byte after 1: err at 0 len none
+truncated 4-byte after 3: err at 1 len none
+truncated but already bad: err at 0 len 1
+truncated surrogate: err at 0 len 1
+display: invalid utf-8 sequence of 1 bytes from index 2
+display: incomplete utf-8 byte sequence from index 0
+prefix: hé
+random: 0 mismatches, many rejected: true
+all code points: 0 wrong

@@ -1,4 +1,7 @@
-//! `std` methods and `Display` impl for `str`.
+//! `std` methods and `Display` impls for `str`, plus a re-export of the UTF-8
+//! check from `core/str` (`validate_utf8`, `Utf8Error`).
+
+pub import core/str { Utf8Error, validate_utf8 }
 
 extend str {
     /// Copy this `str` into a new owned `String`.
@@ -8,4 +11,16 @@ extend str {
 
 extend str: Display {
     fn display(*self) -> String = String::from_str(*self)
+}
+
+/// Like Rust's: `invalid utf-8 sequence of 1 bytes from index 3`, or
+/// `incomplete utf-8 byte sequence from index 3`.
+extend Utf8Error: Display {
+    fn display(*self) -> String {
+        let at = self.valid_up_to()
+        match self.error_len() {
+            .Some(len) -> { return f"invalid utf-8 sequence of {len} bytes from index {at}" }
+            .None      -> { return f"incomplete utf-8 byte sequence from index {at}" }
+        }
+    }
 }

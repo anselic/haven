@@ -1,9 +1,12 @@
-//! The `core` impls for `str`. `to_string` and `Display`, which allocate, are
-//! in `std/str`.
+//! The `core` impls for `str`, and UTF-8 validation (`validate_utf8`,
+//! `Utf8Error`). `to_string` and the `Display` impls, which allocate, are in
+//! `std/str`.
 
 import self/cmp { order }
 import self/parse { FromStr, ParseError }
-import self/slice { slice_from_raw }
+import self/slice { slice_from_raw, slice_len, slice_ptr }
+import self/copy { Copy }
+import self/clone { Clone }
 
 extern rt_str_as_bytes(s: str) -> *u8 with []
 
@@ -61,4 +64,105 @@ extend str {
     /// Linear in the length, like [`str::len`].
     pub fn as_bytes(*self) -> [u8] without Alloc =
         slice_from_raw::<u8>(rt_str_as_bytes(*self), self.len())
+}
+
+/// Why a byte sequence is not valid UTF-8. Returned by `validate_utf8` and
+/// `String::from_utf8`.
+@derive(Copy, Clone, Eq)
+pub struct Utf8Error {
+    valid_up_to: u64,
+    error_len: u8,  // 0: the input ended in the middle of a sequence
+
+    /// The number of bytes before the error. Those bytes are valid UTF-8,
+    /// so `bytes[0..valid_up_to]` can be used as is.
+    pub fn valid_up_to(*self) -> u64 without Alloc, IO = self.valid_up_to
+
+    /// The length of the bad sequence at `valid_up_to`: 1, 2 or 3 bytes,
+    /// which a decoder skips (or replaces with U+FFFD) to resync. `None`
+    /// means the input ended in the middle of a sequence that could still
+    /// be valid with more bytes, for example a read that cut a character
+    /// in two.
+    pub fn error_len(*self) -> Option<u8> without Alloc, IO {
+        if self.error_len == 0u8 { return .None }
+        return .Some(self.error_len)
+    }
+}
+
+/// Check that `bytes` is well-formed UTF-8, as the Unicode standard (table
+/// 3-7) defines it. Rejects overlong forms (`C0 80`, `E0 80 80`, ...), the
+/// surrogates U+D800..U+DFFF (`ED A0 80` ...), anything past U+10FFFF (`F4 90
+/// 80 80`, `F5`..`FF`), stray continuation bytes, and a sequence that the
+/// input cuts short. The same bytes are accepted and rejected as Rust's
+/// `std::str::from_utf8`, with the same `Utf8Error` values.
+///
+/// A NUL byte is valid UTF-8 (U+0000), so it is accepted here. A `str` stops
+/// at the first NUL; a `String` keeps it.
+///
+/// Never allocates or aborts, so it can run on the audio thread.
+///
+/// ```hv
+/// match validate_utf8(bytes.as_slice()) {
+///     .Ok(_)  -> { println("ok") }
+///     .Err(e) -> { println(f"bad byte at {e.valid_up_to()}") }
+/// }
+/// ```
+pub fn validate_utf8(bytes: [u8]) -> Result<(), Utf8Error> without Alloc, IO {
+    let n = slice_len::<u8>(&bytes)
+    if n == 0u64 { return .Ok(()) }
+    let p = slice_ptr::<u8>(&bytes)
+    let i = 0u64
+    while i < n {
+        let b = p[i]
+        if b < 0x80u8 {
+            i += 1u64
+            continue
+        }
+        // `need` is the number of continuation bytes; `lo` and `hi` are the
+        // allowed range of the first one, which is narrower than 80..BF after
+        // E0 (no overlongs), ED (no surrogates), F0 (no overlongs) and F4 (no
+        // code points past U+10FFFF).
+        let need = 0u64
+        let lo = 0x80u8
+        let hi = 0xBFu8
+        if b >= 0xC2u8 && b <= 0xDFu8 {
+            need = 1u64
+        } else if b == 0xE0u8 {
+            need = 2u64
+            lo = 0xA0u8
+        } else if b == 0xEDu8 {
+            need = 2u64
+            hi = 0x9Fu8
+        } else if b >= 0xE1u8 && b <= 0xEFu8 {
+            need = 2u64
+        } else if b == 0xF0u8 {
+            need = 3u64
+            lo = 0x90u8
+        } else if b == 0xF4u8 {
+            need = 3u64
+            hi = 0x8Fu8
+        } else if b >= 0xF1u8 && b <= 0xF3u8 {
+            need = 3u64
+        } else {
+            // 80..C1 (a stray continuation byte, or the lead of an overlong
+            // 2-byte form) and F5..FF never start a sequence.
+            return .Err(Utf8Error { valid_up_to: i, error_len: 1u8 })
+        }
+        // Check each continuation byte that is there. The first bad one ends
+        // the error, so the error length is the count of good bytes before it.
+        let k = 1u64
+        while k <= need {
+            if i + k >= n {
+                return .Err(Utf8Error { valid_up_to: i, error_len: 0u8 })
+            }
+            let c = p[i + k]
+            let ok = c >= 0x80u8 && c <= 0xBFu8
+            if k == 1u64 { ok = c >= lo && c <= hi }
+            if !ok {
+                return .Err(Utf8Error { valid_up_to: i, error_len: numerical_cast::<u8>(k) })
+            }
+            k += 1u64
+        }
+        i += need + 1u64
+    }
+    return .Ok(())
 }

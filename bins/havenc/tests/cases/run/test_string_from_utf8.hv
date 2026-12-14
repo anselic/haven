@@ -1,0 +1,214 @@
+// `validate_utf8` and `String::from_utf8`: well-formed UTF-8 is accepted
+// (NUL included); overlongs, surrogates, code points past U+10FFFF, stray
+// continuation bytes, bad lead bytes and cut-short sequences are rejected, and
+// `Utf8Error` says where (`valid_up_to`) and how long the bad part is
+// (`error_len`, `None` when the input ends mid-sequence). The values match
+// Rust's `std::str::from_utf8`. The second half is a seeded property loop
+// against a slow reference decoder.
+
+import std/str { Utf8Error, validate_utf8 }
+import std/rand { Rng }
+
+fn bytes(xs: [u8]) -> Vec<u8> = Vec::<u8>::from_slice(&xs)
+
+fn check(name: str, xs: [u8]) {
+    let bytes = bytes(xs)
+    match String::from_utf8(bytes) {
+        .Ok(s) -> {
+            let n = s.len()
+            println(f"{name}: ok, {n} bytes")
+        }
+        .Err(e) -> {
+            let at = e.valid_up_to()
+            match e.error_len() {
+                .Some(l) -> { println(f"{name}: err at {at} len {l}") }
+                .None    -> { println(f"{name}: err at {at} len none") }
+            }
+        }
+    }
+}
+
+// The slow reference: decode the code point by bit maths, then apply the
+// rules after the fact (shortest form, no surrogates, at most U+10FFFF).
+// Only the ok/err answer and `valid_up_to` are compared; the error length
+// is pinned by the table above and by the out-of-tree fuzz against Rust.
+fn reference(p: *u8, n: u64) -> Option<u64> {
+    let i = 0u64
+    while i < n {
+        let b = numerical_cast::<u32>(p[i])
+        let len = 0u64
+        let cp = 0u32
+        let min = 0u32
+        if b < 0x80u32 { len = 1u64; cp = b }
+        else if (b & 0xE0u32) == 0xC0u32 { len = 2u64; cp = b & 0x1Fu32; min = 0x80u32 }
+        else if (b & 0xF0u32) == 0xE0u32 { len = 3u64; cp = b & 0x0Fu32; min = 0x800u32 }
+        else if (b & 0xF8u32) == 0xF0u32 { len = 4u64; cp = b & 0x07u32; min = 0x10000u32 }
+        else { return .Some(i) }
+        if i + len > n { return .Some(i) }
+        let k = 1u64
+        while k < len {
+            let c = numerical_cast::<u32>(p[i + k])
+            if (c & 0xC0u32) != 0x80u32 { return .Some(i) }
+            cp = (cp << 6u32) | (c & 0x3Fu32)
+            k += 1u64
+        }
+        if cp < min { return .Some(i) }
+        if cp >= 0xD800u32 && cp <= 0xDFFFu32 { return .Some(i) }
+        if cp > 0x10FFFFu32 { return .Some(i) }
+        i += len
+    }
+    return .None
+}
+
+// Bytes near every boundary the rules care about, so random strings hit the
+// edge cases far more often than uniform bytes would.
+fn pick(rng: *Rng) -> u8 {
+    let edges: [u8; 26] = [0x00u8, 0x41u8, 0x7Fu8, 0x80u8, 0x8Fu8, 0x90u8, 0x9Fu8,
+        0xA0u8, 0xBFu8, 0xC0u8, 0xC1u8, 0xC2u8, 0xDFu8, 0xE0u8, 0xE1u8, 0xECu8,
+        0xEDu8, 0xEEu8, 0xEFu8, 0xF0u8, 0xF1u8, 0xF3u8, 0xF4u8, 0xF5u8, 0xF8u8, 0xFFu8]
+    if rng.next_bool() { return edges[numerical_cast::<u64>(rng.below(26u32))] }
+    return numerical_cast::<u8>(rng.below(256u32))
+}
+
+// Encode `cp` with the plain bit layout, valid or not (used for surrogates).
+fn encode(cp: u32, out: *Vec<u8>) {
+    if cp < 0x80u32 {
+        out.push(numerical_cast::<u8>(cp))
+    } else if cp < 0x800u32 {
+        out.push(numerical_cast::<u8>(0xC0u32 | (cp >> 6u32)))
+        out.push(numerical_cast::<u8>(0x80u32 | (cp & 0x3Fu32)))
+    } else if cp < 0x10000u32 {
+        out.push(numerical_cast::<u8>(0xE0u32 | (cp >> 12u32)))
+        out.push(numerical_cast::<u8>(0x80u32 | ((cp >> 6u32) & 0x3Fu32)))
+        out.push(numerical_cast::<u8>(0x80u32 | (cp & 0x3Fu32)))
+    } else {
+        out.push(numerical_cast::<u8>(0xF0u32 | (cp >> 18u32)))
+        out.push(numerical_cast::<u8>(0x80u32 | ((cp >> 12u32) & 0x3Fu32)))
+        out.push(numerical_cast::<u8>(0x80u32 | ((cp >> 6u32) & 0x3Fu32)))
+        out.push(numerical_cast::<u8>(0x80u32 | (cp & 0x3Fu32)))
+    }
+}
+
+fn main() -> i32 {
+    // accepted
+    check("empty", [])
+    check("ascii", [0x68u8, 0x69u8])
+    check("nul", [0x61u8, 0x00u8, 0x62u8])
+    check("2-byte min U+0080", [0xC2u8, 0x80u8])
+    check("2-byte max U+07FF", [0xDFu8, 0xBFu8])
+    check("3-byte min U+0800", [0xE0u8, 0xA0u8, 0x80u8])
+    check("before surrogates U+D7FF", [0xEDu8, 0x9Fu8, 0xBFu8])
+    check("after surrogates U+E000", [0xEEu8, 0x80u8, 0x80u8])
+    check("U+FFFD", [0xEFu8, 0xBFu8, 0xBDu8])
+    check("U+FFFF", [0xEFu8, 0xBFu8, 0xBFu8])
+    check("4-byte min U+10000", [0xF0u8, 0x90u8, 0x80u8, 0x80u8])
+    check("max U+10FFFF", [0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8])
+    check("mixed", [0x41u8, 0xC3u8, 0xA9u8, 0xE2u8, 0x82u8, 0xACu8, 0xF0u8, 0x9Fu8, 0x8Eu8, 0xB5u8])
+
+    // overlong forms
+    check("overlong / C0", [0xC0u8, 0xAFu8])
+    check("overlong NUL C0 80", [0xC0u8, 0x80u8])
+    check("overlong C1 BF", [0xC1u8, 0xBFu8])
+    check("overlong 3-byte E0 80 AF", [0xE0u8, 0x80u8, 0xAFu8])
+    check("overlong 3-byte E0 9F BF", [0xE0u8, 0x9Fu8, 0xBFu8])
+    check("overlong 4-byte F0 80 80 AF", [0xF0u8, 0x80u8, 0x80u8, 0xAFu8])
+    check("overlong 4-byte F0 8F BF BF", [0xF0u8, 0x8Fu8, 0xBFu8, 0xBFu8])
+
+    // surrogates
+    check("high surrogate U+D800", [0xEDu8, 0xA0u8, 0x80u8])
+    check("low surrogate U+DFFF", [0xEDu8, 0xBFu8, 0xBFu8])
+    check("surrogate pair", [0xEDu8, 0xA0u8, 0xBDu8, 0xEDu8, 0xB2u8, 0xA9u8])
+
+    // past U+10FFFF and bytes that never start anything
+    check("U+110000", [0xF4u8, 0x90u8, 0x80u8, 0x80u8])
+    check("F5 lead", [0xF5u8, 0x80u8, 0x80u8, 0x80u8])
+    check("F8 5-byte lead", [0xF8u8, 0x88u8, 0x80u8, 0x80u8, 0x80u8])
+    check("FC 6-byte lead", [0xFCu8, 0x84u8, 0x80u8, 0x80u8, 0x80u8, 0x80u8])
+    check("FE", [0x61u8, 0xFEu8])
+    check("FF", [0xFFu8])
+
+    // stray and missing continuation bytes
+    check("lone continuation", [0x80u8])
+    check("continuation after ascii", [0x61u8, 0xBFu8])
+    check("2-byte then ascii", [0xC3u8, 0x41u8])
+    check("3-byte bad third", [0xE2u8, 0x82u8, 0x41u8])
+    check("4-byte bad fourth", [0xF0u8, 0x9Fu8, 0x8Eu8, 0x41u8])
+    check("4-byte bad second", [0xF0u8, 0x41u8, 0x8Eu8, 0xB5u8])
+
+    // cut short at the end
+    check("truncated 2-byte", [0x61u8, 0xC3u8])
+    check("truncated 3-byte", [0xE2u8, 0x82u8])
+    check("truncated 4-byte after 1", [0xF0u8])
+    check("truncated 4-byte after 3", [0x41u8, 0xF0u8, 0x9Fu8, 0x8Eu8])
+    check("truncated but already bad", [0xE0u8, 0x80u8])
+    check("truncated surrogate", [0xEDu8, 0xA0u8])
+
+    // Display
+    match validate_utf8([0x61u8, 0x62u8, 0xFFu8]) {
+        .Ok(_)  -> { println("display: unexpected ok") }
+        .Err(e) -> { println(f"display: {e}") }
+    }
+    match validate_utf8([0xE2u8, 0x82u8]) {
+        .Ok(_)  -> { println("display: unexpected ok") }
+        .Err(e) -> { println(f"display: {e}") }
+    }
+
+    // The valid prefix of a bad input is itself valid.
+    let bad = bytes([0x68u8, 0xC3u8, 0xA9u8, 0xEDu8, 0xA0u8, 0x80u8])
+    let e = validate_utf8(bad.as_slice()).unwrap_err()
+    bad.truncate(e.valid_up_to())
+    match String::from_utf8(bad) {
+        .Ok(s)  -> { println(f"prefix: {s}") }
+        .Err(_) -> { println("prefix: unexpected err") }
+    }
+
+    // Property loop: random byte strings against the reference.
+    let rng = Rng::new(0x5EEDu64)
+    let mismatches = 0u64
+    let rejected = 0u64
+    let round = 0u64
+    while round < 20000u64 {
+        let v = Vec::<u8>::new()
+        let len = rng.below(9u32)
+        let j = 0u32
+        while j < len {
+            v.push(pick(&rng))
+            j += 1u32
+        }
+        let want = reference(v.as_ptr(), v.len())
+        match validate_utf8(v.as_slice()) {
+            .Ok(_) -> {
+                match want {
+                    .Some(_) -> { mismatches += 1u64 }
+                    .None    -> {}
+                }
+            }
+            .Err(e) -> {
+                rejected += 1u64
+                match want {
+                    .Some(at) -> { if at != e.valid_up_to() { mismatches += 1u64 } }
+                    .None     -> { mismatches += 1u64 }
+                }
+            }
+        }
+        round += 1u64
+    }
+    let many = rejected > 1000u64
+    println(f"random: {mismatches} mismatches, many rejected: {many}")
+
+    // Every scalar value, encoded, is accepted; every surrogate is rejected.
+    let bad_scalars = 0u64
+    let cp = 0u32
+    while cp <= 0x10FFFFu32 {
+        let v = Vec::<u8>::new()
+        encode(cp, &v)
+        let surrogate = cp >= 0xD800u32 && cp <= 0xDFFFu32
+        match validate_utf8(v.as_slice()) {
+            .Ok(_)  -> { if surrogate { bad_scalars += 1u64 } }
+            .Err(_) -> { if !surrogate { bad_scalars += 1u64 } }
+        }
+        cp += 1u32
+    }
+    println(f"all code points: {bad_scalars} wrong")
+    return 0
+}
