@@ -13,7 +13,9 @@
 //! - `Vec::new()` does not allocate until the first `push` or `reserve`.
 //! - Capacity doubles on growth (starting at 4).
 //! - For `without Alloc` paths (such as audio callbacks), pre-allocate with
-//!   `with_capacity` and use `push_within_capacity` / `pop`.
+//!   `with_capacity` and use `push_within_capacity` / `pop` / `remove`.
+//!   `iter()`, `get_ptr`, `get` and `remove` never abort, so they also work
+//!   `without IO`.
 //! - `iter()` borrows elements as `*T`; `for x in v` consumes the `Vec` and
 //!   moves each `T` out. Dropping a `Vec` drops all live elements and frees the
 //!   buffer.
@@ -25,6 +27,19 @@ import core/option { Option }
 import core/iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator }
 import core/cmp { Eq, Ord, Ordering }
 import core/sort
+
+// `mem::copy_overlapping` checks the byte count for overflow and may abort
+// (IO). Inside a live buffer the count cannot overflow, so `insert` and
+// `remove` call `memmove` directly and `remove` stays `without IO`.
+extern memmove(dst: *opaque, src: *opaque, n: u64) -> *opaque with []
+
+/// Move `count` elements from `src` to `dst` (may overlap). Both ranges must
+/// lie inside one allocation.
+@noalias
+fn shift<T>(dst: *T, src: *T, count: u64) without Alloc, IO {
+    if count == 0u64 { return }
+    memmove(ptr_cast::<*opaque>(dst), ptr_cast::<*opaque>(src), count * sizeof::<T>())
+}
 
 pub struct Vec<T> {
     data: *T,  /// heap buffer (null when `cap == 0`)
@@ -103,15 +118,6 @@ pub struct Vec<T> {
         self.len = len
     }
 
-    /// Copy the element at `i`, or return `None` if out of bounds. Requires `Copy` `T`.
-    @noalias
-    pub fn get(*self, i: u64) -> Option<T> without Alloc {
-        if i >= self.len {
-            return Option::None
-        }
-        return Option::Some(self.data[i])
-    }
-
     /// Return a pointer to the element at `i`, or `None` if out of bounds.
     @noalias
     pub fn get_ptr(*self, i: u64) -> Option<*T> without Alloc {
@@ -145,6 +151,34 @@ pub struct Vec<T> {
         }
         self.len -= 1u64
         let value: T = ptr_read::<T>(&self.data[self.len])
+        return Option::Some(value)
+    }
+
+    /// Insert `value` at `index`, shifting later elements one slot right,
+    /// growing the buffer if full. `index == len()` appends. Aborts if
+    /// `index > len()`, like `push` aborts when allocation fails.
+    @noalias
+    pub fn insert(*self, index: u64, value: T) {
+        if index > self.len {
+            abort("Vec::insert: index out of bounds")
+        }
+        self.reserve(self.len + 1u64)
+        shift::<T>(&self.data[index + 1u64], &self.data[index], self.len - index)
+        ptr_write::<T>(&self.data[index], value)
+        self.len += 1u64
+    }
+
+    /// Remove and return the element at `index`, shifting later elements one
+    /// slot left. Returns `None` if `index >= len()`. Keeps capacity, so it is
+    /// safe on the audio thread.
+    @noalias
+    pub fn remove(*self, index: u64) -> Option<T> without Alloc, IO {
+        if index >= self.len {
+            return Option::None
+        }
+        let value: T = ptr_read::<T>(&self.data[index])
+        shift::<T>(&self.data[index], &self.data[index + 1u64], self.len - index - 1u64)
+        self.len -= 1u64
         return Option::Some(value)
     }
 
@@ -194,7 +228,9 @@ extend VecIter<T>: Iterator {
         if self.pos >= self.end {
             return Option::None
         }
-        let p: *T = self.vec.get_ptr(self.pos).unwrap()
+        // `else` instead of `unwrap`: `unwrap` may abort (IO), and this must
+        // run on the audio thread. A Vec shrunk mid-iteration just ends it.
+        let p: *T = self.vec.get_ptr(self.pos) else { return Option::None }
         self.pos += 1u64
         return Option::Some(p)
     }
@@ -207,7 +243,8 @@ extend VecIter<T>: DoubleEndedIterator {
             return Option::None
         }
         self.end -= 1u64
-        return Option::Some(self.vec.get_ptr(self.end).unwrap())
+        let p: *T = self.vec.get_ptr(self.end) else { return Option::None }
+        return Option::Some(p)
     }
 }
 
@@ -332,6 +369,16 @@ extend Vec<T> where T: Ord {
 }
 
 extend Vec<T> where T: Copy {
+    /// Copy the element at `i`, or return `None` if out of bounds. For a
+    /// non-`Copy` `T` use `get_ptr` (borrow) or `get_cloned`.
+    @noalias
+    pub fn get(*self, i: u64) -> Option<T> without Alloc {
+        if i >= self.len {
+            return Option::None
+        }
+        return Option::Some(self.data[i])
+    }
+
     /// Append copies of every element of `src` with one bulk copy.
     pub fn extend_from_slice(*self, src: *[T]) {
         let n: u64 = slice_len::<T>(src)

@@ -1,6 +1,8 @@
 // An element type decided after the comparison still has its `Eq` checked.
 //@ error: Option<Point>` does not implement `Eq`, so `==` can't compare it
 
+// `@derive(Copy)` because `Vec::get` copies the element out (`T: Copy`).
+@derive(Copy)
 struct Point { x: i32 }
 
 @export

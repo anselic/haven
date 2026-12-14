@@ -1,0 +1,16 @@
+// `Vec::get` copies the element out, so it needs `T: Copy`. For a type that
+// owns a resource the error points at the caller's line, not into std/vec.hv.
+//@ error: test_vec_get_non_copy.hv:14
+//@ error: does not implement trait `Copy`
+
+import std/vec { Vec }
+import std/string { String }
+
+struct Param { name: String }
+
+@export
+fn main() -> i32 {
+    let v: Vec<Param> = Vec::<Param>::new()
+    let p = v.get(0u64)
+    return 0
+}

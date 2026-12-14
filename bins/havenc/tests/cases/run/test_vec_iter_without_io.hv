@@ -1,0 +1,55 @@
+// `Vec::iter()` and `Ring::iter()` never abort, so a plain `for` loop (and
+// `next_back`) compiles inside a `without Alloc, IO` fn, as on the audio thread.
+
+import std/vec { Vec }
+import std/ring { Ring }
+
+fn sum(v: *Vec<i32>) -> i32 without Alloc, IO {
+    let s: i32 = 0
+    for p in v.iter() {
+        s = s + *p
+    }
+    return s
+}
+
+fn last(v: *Vec<i32>) -> i32 without Alloc, IO {
+    let it = v.iter()
+    let p = it.next_back() else { return -1 }
+    return *p
+}
+
+fn ring_sum(r: *Ring<i32>) -> i32 without Alloc, IO {
+    let s: i32 = 0
+    for p in r.iter() {
+        s = s + *p
+    }
+    let it = r.iter()
+    let b = it.next_back() else { return -1 }
+    return s * 100 + *b
+}
+
+@export
+fn main() -> i32 {
+    let v: Vec<i32> = Vec::<i32>::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    println(sum(&v))   // 6
+    println(last(&v))  // 3
+
+    let e: Vec<i32> = Vec::<i32>::new()
+    println(sum(&e))   // 0
+    println(last(&e))  // -1
+
+    // Wrap the ring so iteration crosses the end of the buffer.
+    let r: Ring<i32> = Ring::<i32>::with_capacity(4u64)
+    r.push(1)
+    r.push(2)
+    r.push(3)
+    r.pop()
+    r.pop()
+    r.push(4)
+    r.push(5)
+    println(ring_sum(&r))  // (3+4+5)*100 + 5 = 1205
+    return 0
+}

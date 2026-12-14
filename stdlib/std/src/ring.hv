@@ -167,7 +167,9 @@ extend RingIter<T>: Iterator {
         if self.pos >= self.end {
             return Option::None
         }
-        let p: *T = self.ring.get_ptr(self.pos).unwrap()
+        // `else` instead of `unwrap`, which may abort (IO): this must run on
+        // the audio thread. A ring shrunk mid-iteration just ends it.
+        let p: *T = self.ring.get_ptr(self.pos) else { return Option::None }
         self.pos += 1u64
         return Option::Some(p)
     }
@@ -180,7 +182,8 @@ extend RingIter<T>: DoubleEndedIterator {
             return Option::None
         }
         self.end -= 1u64
-        return Option::Some(self.ring.get_ptr(self.end).unwrap())
+        let p: *T = self.ring.get_ptr(self.end) else { return Option::None }
+        return Option::Some(p)
     }
 }
 

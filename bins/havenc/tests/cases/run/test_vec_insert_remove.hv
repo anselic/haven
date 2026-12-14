@@ -1,0 +1,48 @@
+// `Vec::insert` and `Vec::remove` shift the tail with one memmove. `remove`
+// keeps capacity and never aborts, so it compiles `without Alloc, IO`.
+// Owning elements move without copies or leaks.
+
+import std/vec { Vec }
+import std/string { String }
+
+fn take(v: *Vec<i32>, i: u64) -> i32 without Alloc, IO {
+    let x = v.remove(i) else { return -1 }
+    return x
+}
+
+@export
+fn main() -> i32 {
+    let v: Vec<i32> = Vec::<i32>::new()
+    v.insert(0u64, 2)  // into an empty, unallocated Vec
+    v.insert(0u64, 0)  // front
+    v.insert(1u64, 1)  // middle
+    v.insert(3u64, 3)  // index == len appends
+    println(&v)        // [0, 1, 2, 3]
+
+    println(v.remove(1u64).unwrap())  // 1
+    println(v.remove(2u64).unwrap())  // 3 (last)
+    println(v.remove(2u64).is_none()) // true (index == len)
+    println(&v)                       // [0, 2]
+    println(take(&v, 0u64))           // 0
+    println(take(&v, 5u64))           // -1
+    println(&v)                       // [2]
+
+    // Filling past capacity through insert grows the buffer.
+    let g: Vec<i32> = Vec::<i32>::with_capacity(2u64)
+    let i: i32 = 0
+    while i < 6 {
+        g.insert(0u64, i)
+        i += 1
+    }
+    println(&g)  // [5, 4, 3, 2, 1, 0]
+
+    let s: Vec<String> = Vec::<String>::new()
+    s.push(String::from_str("aa"))
+    s.push(String::from_str("bbb"))
+    s.insert(0u64, String::from_str("c"))
+    println(&s)  // [c, aa, bbb]
+    let mid: String = s.remove(1u64).unwrap()
+    println(mid) // aa
+    println(&s)  // [c, bbb]
+    return 0
+}
