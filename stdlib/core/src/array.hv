@@ -1,0 +1,48 @@
+//! `Eq`, `Ord` and `Clone` for fixed-size arrays `[T; N]`. An array of `Copy`
+//! elements is `Copy` without any impl; `Clone` is here for the rest, and so
+//! generic `T: Clone` code accepts arrays of either kind.
+
+import cmp { Eq, Ord, Ordering }
+import clone { Clone }
+
+/// Equal when every pair of elements is equal. Both sides have the same `N`.
+extend [T; N]: Eq where T: Eq {
+    fn eq(*self, other: *[T; N]) -> bool {
+        let i = 0u32
+        while i < N {
+            if !(&(*self)[i]).eq(&(*other)[i]) { return false }
+            i += 1u32
+        }
+        return true
+    }
+}
+
+/// Lexicographic: the first unequal pair of elements decides.
+extend [T; N]: Ord where T: Ord {
+    fn cmp(*self, other: *[T; N]) -> Ordering {
+        let i = 0u32
+        while i < N {
+            let o = (&(*self)[i]).cmp(&(*other)[i])
+            if o != .Equal { return o }
+            i += 1u32
+        }
+        return .Equal
+    }
+}
+
+/// Clones each element into a new array.
+extend [T; N]: Clone where T: Clone {
+    fn clone(*self) -> [T; N] {
+        // Start from a bitwise copy, then overwrite every slot with a clone
+        // without dropping what was there: the copied bits are the originals'
+        // resources, still owned by `self`. An `abort` in a `clone` midway
+        // ends the process, so the half-written array is never observed.
+        let out: [T; N] = ptr_read::<[T; N]>(self)
+        let i = 0u32
+        while i < N {
+            ptr_write::<T>(&out[i], (&(*self)[i]).clone())
+            i += 1u32
+        }
+        return out
+    }
+}

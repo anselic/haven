@@ -23,7 +23,7 @@ import core { slice_from_raw, slice_ptr }
 import core/mem
 import core/option { Option }
 import core/iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator }
-import core/cmp { Ord, Ordering }
+import core/cmp { Eq, Ord, Ordering }
 import core/sort
 
 pub struct Vec<T> {
@@ -300,6 +300,26 @@ extend Vec<T>: Clone where T: Clone {
             i += 1u64
         }
         return out
+    }
+}
+
+/// Equal when both have the same length and equal elements in order.
+/// Capacity is ignored.
+extend Vec<T>: Eq where T: Eq {
+    fn eq(*self, other: *Vec<T>) -> bool {
+        let a = self.as_slice()
+        let b = other.as_slice()
+        return (&a).eq(&b)
+    }
+}
+
+/// Lexicographic, like the slices: the first unequal pair decides, and a
+/// prefix is `Less` than the longer `Vec`.
+extend Vec<T>: Ord where T: Ord {
+    fn cmp(*self, other: *Vec<T>) -> Ordering {
+        let a = self.as_slice()
+        let b = other.as_slice()
+        return (&a).cmp(&b)
     }
 }
 

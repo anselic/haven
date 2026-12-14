@@ -1,0 +1,78 @@
+// `Vec<T>: Eq where T: Eq`: element-wise, length-sensitive, capacity-blind.
+// Also lets `@derive(Eq)` work on a struct holding a `Vec`.
+
+@derive(Eq)
+struct Track { id: u64, notes: Vec<i32> }
+
+@derive(Eq)
+struct Project { name: String, tracks: Vec<Track> }
+
+fn ints(n: i32) -> Vec<i32> {
+    let v = Vec::<i32>::new()
+    let i = 0
+    while i < n {
+        v.push(i)
+        i += 1
+    }
+    return v
+}
+
+fn track(id: u64, n: i32) -> Track = Track { id, notes: ints(n) }
+
+@export
+fn main() -> i32 {
+    // Scalars
+    let a = ints(3)
+    let b = ints(3)
+    let c = ints(4)
+    println(a == b)             // true
+    println(a != c)             // true  (length differs)
+    println(c != a)             // true  (other side longer)
+    b.set(2u64, 9)
+    println(a == b)             // false (last element differs)
+
+    // Empty, and capacity is ignored
+    let e1 = Vec::<i32>::new()
+    let e2 = Vec::<i32>::with_capacity(16u64)
+    println(e1 == e2)           // true
+    let big = Vec::<i32>::with_capacity(64u64)
+    big.push(0)
+    big.push(1)
+    big.push(2)
+    println(big == a)           // true
+
+    // Owning elements
+    let s1 = Vec::<String>::new()
+    s1.push(String::from_str("kick"))
+    s1.push(String::from_str("snare"))
+    let s2 = s1.clone()
+    println(s1 == s2)           // true
+    let _gone = s2.pop()
+    s2.push(String::from_str("hat"))
+    println(s1 == s2)           // false
+
+    // Nested
+    let n1 = Vec::<Vec<i32>>::new()
+    n1.push(ints(2))
+    n1.push(ints(0))
+    let n2 = Vec::<Vec<i32>>::new()
+    n2.push(ints(2))
+    n2.push(ints(0))
+    println(n1 == n2)           // true
+    n2.push(ints(1))
+    println(n1 == n2)           // false
+
+    // Derived Eq through Vec fields
+    let p1 = Project { name: String::from_str("demo"), tracks: Vec::<Track>::new() }
+    p1.tracks.push(track(1u64, 3))
+    p1.tracks.push(track(2u64, 5))
+    let p2 = Project { name: String::from_str("demo"), tracks: Vec::<Track>::new() }
+    p2.tracks.push(track(1u64, 3))
+    p2.tracks.push(track(2u64, 5))
+    println(p1 == p2)           // true
+    let _gone2 = p2.tracks.pop()
+    p2.tracks.push(track(2u64, 4))
+    println(p1 == p2)           // false (inner notes differ)
+
+    return 0
+}

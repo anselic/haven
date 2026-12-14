@@ -11,6 +11,7 @@
 
 import option { Option }
 import clone { Clone }
+import cmp { Eq }
 
 /// A stateful stream of values.
 pub trait Iterator {
@@ -383,7 +384,9 @@ extend RepeatN<T>: ExactSizeIterator where T: Clone {
     fn len(*self) -> u64 without Alloc = self.remaining
 }
 
-/// A half-open range `[start, end)` of `i64` values.
+/// A half-open range `[start, end)` of `i64` values. Not `Copy`, like Rust's:
+/// a copy would advance separately, which is easy to do by accident.
+@derive(Clone, Eq)
 pub struct Range {
     start: i64,
     end: i64,
@@ -418,7 +421,8 @@ extend Range: ExactSizeIterator {
     }
 }
 
-/// A half-open range `[start, end)` of `u64` values.
+/// A half-open range `[start, end)` of `u64` values. Not `Copy`, like `Range`.
+@derive(Clone, Eq)
 pub struct RangeU64 {
     start: u64,
     end: u64,

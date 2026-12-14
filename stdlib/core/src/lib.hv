@@ -23,6 +23,8 @@ import sort
 import numeric
 import bool
 import str
+import array
+import tuple
 
 /// The destructor trait used by the ownership pass.
 @lang(delete)

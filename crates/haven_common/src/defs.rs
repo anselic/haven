@@ -134,7 +134,11 @@ pub enum TyHead {
     Uint8, Uint16, Uint32, Uint64,
     Float32, Float64,
     Str,
-    Pointer, Slice, Array, Tuple, Simd, Function,
+    Pointer, Slice, Array,
+    /// A tuple, keyed by its arity so `extend (A, B)` and `extend (A, B, C)`
+    /// are separate targets. `()` is arity 0.
+    Tuple(u32),
+    Simd, Function,
 }
 
 impl TyHead {
@@ -160,7 +164,7 @@ impl TyHead {
             Type::Pointer(_) => TyHead::Pointer,
             Type::Slice(_) => TyHead::Slice,
             Type::Array(..) => TyHead::Array,
-            Type::Tuple(..) => TyHead::Tuple,
+            Type::Tuple(fields) => TyHead::Tuple(fields.len() as u32),
             Type::Simd(..) => TyHead::Simd,
             Type::Function { .. } => TyHead::Function,
             // `!` has no values, so it never dispatches a method and never
@@ -202,7 +206,7 @@ impl TyHead {
     /// structural target is unaffected — it is found through its receiver.
     pub fn is_nameable(self) -> bool {
         !matches!(self,
-            TyHead::Blanket | TyHead::Pointer | TyHead::Slice | TyHead::Array | TyHead::Tuple
+            TyHead::Blanket | TyHead::Pointer | TyHead::Slice | TyHead::Array | TyHead::Tuple(_)
             | TyHead::Simd | TyHead::Function)
     }
 
@@ -220,7 +224,7 @@ impl TyHead {
             TyHead::Float32 => "f32", TyHead::Float64 => "f64",
             TyHead::Str => "str",
             TyHead::Pointer => "ptr", TyHead::Slice => "slice",
-            TyHead::Array => "array", TyHead::Tuple => "tuple", TyHead::Simd => "simd",
+            TyHead::Array => "array", TyHead::Tuple(_) => "tuple", TyHead::Simd => "simd",
             TyHead::Function => "fn",
         }
     }

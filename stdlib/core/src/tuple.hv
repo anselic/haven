@@ -1,0 +1,337 @@
+//! `Eq`, `Ord` and `Clone` for tuples of up to 12 elements, the same limit
+//! as Rust. Each arity is its own `extend` target, so each needs its own
+//! block. A tuple whose elements are all `Copy` is `Copy` without any impl;
+//! `Clone` is still here so generic `T: Clone` code accepts tuples.
+
+import cmp { Eq, Ord, Ordering }
+import clone { Clone }
+
+// --- ()
+
+extend (): Eq { fn eq(*self, other: *()) -> bool = true }
+extend (): Ord { fn cmp(*self, other: *()) -> Ordering = .Equal }
+extend (): Clone { fn clone(*self) -> () = () }
+
+// --- (A,)
+
+extend (A,): Eq where A: Eq {
+    fn eq(*self, other: *(A,)) -> bool = self.0 == other.0
+}
+
+extend (A,): Ord where A: Ord {
+    fn cmp(*self, other: *(A,)) -> Ordering {
+        return self.0.cmp(&other.0)
+    }
+}
+
+extend (A,): Clone where A: Clone {
+    fn clone(*self) -> (A,) = (self.0.clone(),)
+}
+
+// --- (A, B)
+
+extend (A, B): Eq where A: Eq, B: Eq {
+    fn eq(*self, other: *(A, B)) -> bool = self.0 == other.0 && self.1 == other.1
+}
+
+extend (A, B): Ord where A: Ord, B: Ord {
+    fn cmp(*self, other: *(A, B)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        return self.1.cmp(&other.1)
+    }
+}
+
+extend (A, B): Clone where A: Clone, B: Clone {
+    fn clone(*self) -> (A, B) = (self.0.clone(), self.1.clone())
+}
+
+// --- (A, B, C)
+
+extend (A, B, C): Eq where A: Eq, B: Eq, C: Eq {
+    fn eq(*self, other: *(A, B, C)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2
+}
+
+extend (A, B, C): Ord where A: Ord, B: Ord, C: Ord {
+    fn cmp(*self, other: *(A, B, C)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        return self.2.cmp(&other.2)
+    }
+}
+
+extend (A, B, C): Clone where A: Clone, B: Clone, C: Clone {
+    fn clone(*self) -> (A, B, C) = (self.0.clone(), self.1.clone(), self.2.clone())
+}
+
+// --- (A, B, C, D)
+
+extend (A, B, C, D): Eq where A: Eq, B: Eq, C: Eq, D: Eq {
+    fn eq(*self, other: *(A, B, C, D)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3
+}
+
+extend (A, B, C, D): Ord where A: Ord, B: Ord, C: Ord, D: Ord {
+    fn cmp(*self, other: *(A, B, C, D)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        return self.3.cmp(&other.3)
+    }
+}
+
+extend (A, B, C, D): Clone where A: Clone, B: Clone, C: Clone, D: Clone {
+    fn clone(*self) -> (A, B, C, D) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone())
+}
+
+// --- (A, B, C, D, E)
+
+extend (A, B, C, D, E): Eq where A: Eq, B: Eq, C: Eq, D: Eq, E: Eq {
+    fn eq(*self, other: *(A, B, C, D, E)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4
+}
+
+extend (A, B, C, D, E): Ord where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord {
+    fn cmp(*self, other: *(A, B, C, D, E)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        o = self.3.cmp(&other.3)
+        if o != .Equal { return o }
+        return self.4.cmp(&other.4)
+    }
+}
+
+extend (A, B, C, D, E): Clone where A: Clone, B: Clone, C: Clone, D: Clone, E: Clone {
+    fn clone(*self) -> (A, B, C, D, E) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone())
+}
+
+// --- (A, B, C, D, E, F)
+
+extend (A, B, C, D, E, F): Eq where A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq {
+    fn eq(*self, other: *(A, B, C, D, E, F)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.5 == other.5
+}
+
+extend (A, B, C, D, E, F): Ord where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord {
+    fn cmp(*self, other: *(A, B, C, D, E, F)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        o = self.3.cmp(&other.3)
+        if o != .Equal { return o }
+        o = self.4.cmp(&other.4)
+        if o != .Equal { return o }
+        return self.5.cmp(&other.5)
+    }
+}
+
+extend (A, B, C, D, E, F): Clone where A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone {
+    fn clone(*self) -> (A, B, C, D, E, F) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone())
+}
+
+// --- (A, B, C, D, E, F, G)
+
+extend (A, B, C, D, E, F, G): Eq where A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq {
+    fn eq(*self, other: *(A, B, C, D, E, F, G)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.5 == other.5 && self.6 == other.6
+}
+
+extend (A, B, C, D, E, F, G): Ord where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord {
+    fn cmp(*self, other: *(A, B, C, D, E, F, G)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        o = self.3.cmp(&other.3)
+        if o != .Equal { return o }
+        o = self.4.cmp(&other.4)
+        if o != .Equal { return o }
+        o = self.5.cmp(&other.5)
+        if o != .Equal { return o }
+        return self.6.cmp(&other.6)
+    }
+}
+
+extend (A, B, C, D, E, F, G): Clone where A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone {
+    fn clone(*self) -> (A, B, C, D, E, F, G) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone())
+}
+
+// --- (A, B, C, D, E, F, G, H)
+
+extend (A, B, C, D, E, F, G, H): Eq where A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq {
+    fn eq(*self, other: *(A, B, C, D, E, F, G, H)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.5 == other.5 && self.6 == other.6 && self.7 == other.7
+}
+
+extend (A, B, C, D, E, F, G, H): Ord where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord {
+    fn cmp(*self, other: *(A, B, C, D, E, F, G, H)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        o = self.3.cmp(&other.3)
+        if o != .Equal { return o }
+        o = self.4.cmp(&other.4)
+        if o != .Equal { return o }
+        o = self.5.cmp(&other.5)
+        if o != .Equal { return o }
+        o = self.6.cmp(&other.6)
+        if o != .Equal { return o }
+        return self.7.cmp(&other.7)
+    }
+}
+
+extend (A, B, C, D, E, F, G, H): Clone where A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone {
+    fn clone(*self) -> (A, B, C, D, E, F, G, H) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone())
+}
+
+// --- (A, B, C, D, E, F, G, H, I)
+
+extend (A, B, C, D, E, F, G, H, I): Eq where A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq {
+    fn eq(*self, other: *(A, B, C, D, E, F, G, H, I)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.5 == other.5 && self.6 == other.6 && self.7 == other.7 && self.8 == other.8
+}
+
+extend (A, B, C, D, E, F, G, H, I): Ord where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord {
+    fn cmp(*self, other: *(A, B, C, D, E, F, G, H, I)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        o = self.3.cmp(&other.3)
+        if o != .Equal { return o }
+        o = self.4.cmp(&other.4)
+        if o != .Equal { return o }
+        o = self.5.cmp(&other.5)
+        if o != .Equal { return o }
+        o = self.6.cmp(&other.6)
+        if o != .Equal { return o }
+        o = self.7.cmp(&other.7)
+        if o != .Equal { return o }
+        return self.8.cmp(&other.8)
+    }
+}
+
+extend (A, B, C, D, E, F, G, H, I): Clone where A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone {
+    fn clone(*self) -> (A, B, C, D, E, F, G, H, I) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone(), self.8.clone())
+}
+
+// --- (A, B, C, D, E, F, G, H, I, J)
+
+extend (A, B, C, D, E, F, G, H, I, J): Eq where A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq, J: Eq {
+    fn eq(*self, other: *(A, B, C, D, E, F, G, H, I, J)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.5 == other.5 && self.6 == other.6 && self.7 == other.7 && self.8 == other.8 && self.9 == other.9
+}
+
+extend (A, B, C, D, E, F, G, H, I, J): Ord where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord {
+    fn cmp(*self, other: *(A, B, C, D, E, F, G, H, I, J)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        o = self.3.cmp(&other.3)
+        if o != .Equal { return o }
+        o = self.4.cmp(&other.4)
+        if o != .Equal { return o }
+        o = self.5.cmp(&other.5)
+        if o != .Equal { return o }
+        o = self.6.cmp(&other.6)
+        if o != .Equal { return o }
+        o = self.7.cmp(&other.7)
+        if o != .Equal { return o }
+        o = self.8.cmp(&other.8)
+        if o != .Equal { return o }
+        return self.9.cmp(&other.9)
+    }
+}
+
+extend (A, B, C, D, E, F, G, H, I, J): Clone where A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone, J: Clone {
+    fn clone(*self) -> (A, B, C, D, E, F, G, H, I, J) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone(), self.8.clone(), self.9.clone())
+}
+
+// --- (A, B, C, D, E, F, G, H, I, J, K)
+
+extend (A, B, C, D, E, F, G, H, I, J, K): Eq where A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq, J: Eq, K: Eq {
+    fn eq(*self, other: *(A, B, C, D, E, F, G, H, I, J, K)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.5 == other.5 && self.6 == other.6 && self.7 == other.7 && self.8 == other.8 && self.9 == other.9 && self.10 == other.10
+}
+
+extend (A, B, C, D, E, F, G, H, I, J, K): Ord where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord, K: Ord {
+    fn cmp(*self, other: *(A, B, C, D, E, F, G, H, I, J, K)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        o = self.3.cmp(&other.3)
+        if o != .Equal { return o }
+        o = self.4.cmp(&other.4)
+        if o != .Equal { return o }
+        o = self.5.cmp(&other.5)
+        if o != .Equal { return o }
+        o = self.6.cmp(&other.6)
+        if o != .Equal { return o }
+        o = self.7.cmp(&other.7)
+        if o != .Equal { return o }
+        o = self.8.cmp(&other.8)
+        if o != .Equal { return o }
+        o = self.9.cmp(&other.9)
+        if o != .Equal { return o }
+        return self.10.cmp(&other.10)
+    }
+}
+
+extend (A, B, C, D, E, F, G, H, I, J, K): Clone where A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone, J: Clone, K: Clone {
+    fn clone(*self) -> (A, B, C, D, E, F, G, H, I, J, K) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone(), self.8.clone(), self.9.clone(), self.10.clone())
+}
+
+// --- (A, B, C, D, E, F, G, H, I, J, K, L)
+
+extend (A, B, C, D, E, F, G, H, I, J, K, L): Eq where A: Eq, B: Eq, C: Eq, D: Eq, E: Eq, F: Eq, G: Eq, H: Eq, I: Eq, J: Eq, K: Eq, L: Eq {
+    fn eq(*self, other: *(A, B, C, D, E, F, G, H, I, J, K, L)) -> bool = self.0 == other.0 && self.1 == other.1 && self.2 == other.2 && self.3 == other.3 && self.4 == other.4 && self.5 == other.5 && self.6 == other.6 && self.7 == other.7 && self.8 == other.8 && self.9 == other.9 && self.10 == other.10 && self.11 == other.11
+}
+
+extend (A, B, C, D, E, F, G, H, I, J, K, L): Ord where A: Ord, B: Ord, C: Ord, D: Ord, E: Ord, F: Ord, G: Ord, H: Ord, I: Ord, J: Ord, K: Ord, L: Ord {
+    fn cmp(*self, other: *(A, B, C, D, E, F, G, H, I, J, K, L)) -> Ordering {
+        let o = self.0.cmp(&other.0)
+        if o != .Equal { return o }
+        o = self.1.cmp(&other.1)
+        if o != .Equal { return o }
+        o = self.2.cmp(&other.2)
+        if o != .Equal { return o }
+        o = self.3.cmp(&other.3)
+        if o != .Equal { return o }
+        o = self.4.cmp(&other.4)
+        if o != .Equal { return o }
+        o = self.5.cmp(&other.5)
+        if o != .Equal { return o }
+        o = self.6.cmp(&other.6)
+        if o != .Equal { return o }
+        o = self.7.cmp(&other.7)
+        if o != .Equal { return o }
+        o = self.8.cmp(&other.8)
+        if o != .Equal { return o }
+        o = self.9.cmp(&other.9)
+        if o != .Equal { return o }
+        o = self.10.cmp(&other.10)
+        if o != .Equal { return o }
+        return self.11.cmp(&other.11)
+    }
+}
+
+extend (A, B, C, D, E, F, G, H, I, J, K, L): Clone where A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone, J: Clone, K: Clone, L: Clone {
+    fn clone(*self) -> (A, B, C, D, E, F, G, H, I, J, K, L) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), self.4.clone(), self.5.clone(), self.6.clone(), self.7.clone(), self.8.clone(), self.9.clone(), self.10.clone(), self.11.clone())
+}

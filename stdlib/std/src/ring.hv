@@ -18,6 +18,7 @@ import alloc { alloc, dealloc }
 import numeric/u64
 import core/option { Option }
 import core/iter { DoubleEndedIterator, ExactSizeIterator, IntoIterator, Iterator }
+import core/cmp { Eq, Ord, Ordering }
 
 /// Fixed-capacity circular buffer.
 pub struct Ring<T> {
@@ -284,6 +285,35 @@ extend Ring<T>: Clone where T: Clone {
             i += 1u64
         }
         return out
+    }
+}
+
+/// Equal when both hold equal elements in the same queue order. Capacity and
+/// where the elements sit in the buffer are ignored.
+extend Ring<T>: Eq where T: Eq {
+    fn eq(*self, other: *Ring<T>) -> bool {
+        if self.len != other.len { return false }
+        let i: u64 = 0u64
+        while i < self.len {
+            if !self.slot(i).eq(other.slot(i)) { return false }
+            i += 1u64
+        }
+        return true
+    }
+}
+
+/// Lexicographic in queue order (front first); a prefix is `Less`.
+extend Ring<T>: Ord where T: Ord {
+    fn cmp(*self, other: *Ring<T>) -> Ordering {
+        let i: u64 = 0u64
+        while i < self.len && i < other.len {
+            let o = self.slot(i).cmp(other.slot(i))
+            if o != .Equal { return o }
+            i += 1u64
+        }
+        if self.len < other.len { return .Less }
+        if self.len > other.len { return .Greater }
+        return .Equal
     }
 }
 
