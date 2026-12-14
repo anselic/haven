@@ -526,7 +526,7 @@ fn lower_const_init<'a>(
             let defs = cx.types[&name.def].fields.clone();
             let mut inits = Vec::with_capacity(fields.len());
             for ((_, fty), (_, fexpr)) in defs.iter().zip(fields.iter()) {
-                inits.push((fty.clone(), lower_const_init(cx, fexpr)));
+                inits.push((fty.clone(), const_init_as(fty, lower_const_init(cx, fexpr))));
             }
             ConstInit::Struct(inits)
         }
@@ -534,19 +534,26 @@ fn lower_const_init<'a>(
             let Type::Tuple(types) = &cx.node_types[&expr.id] else { unreachable!() };
             let types = types.clone();
             ConstInit::Struct(types.into_iter().zip(fields.iter())
-                .map(|(ty, field)| (ty, lower_const_init(cx, field))).collect())
+                .map(|(ty, field)| {
+                    let init = const_init_as(&ty, lower_const_init(cx, field));
+                    (ty, init)
+                }).collect())
         }
         // array literal: the element type comes from the inferred array type.
+        // A literal whose node type is already a slice becomes a slice constant
+        // directly; one typed as an array is turned into a slice by the caller
+        // (`const_init_as`) where the declared type asks for one.
         ExprNode::Slice(elements) => {
-            let elem_ty = match cx.node_types.get(&expr.id) {
-                Some(Type::Array(inner, _)) => (**inner).clone(),
+            let (elem_ty, is_slice) = match cx.node_types.get(&expr.id) {
+                Some(Type::Array(inner, _)) => ((**inner).clone(), false),
+                Some(Type::Slice(inner)) => ((**inner).clone(), true),
                 other => unreachable!("array const initializer has non-array type: {other:?}"),
             };
             let mut inits = Vec::with_capacity(elements.len());
             for elem in elements {
-                inits.push(lower_const_init(cx, elem));
+                inits.push(const_init_as(&elem_ty, lower_const_init(cx, elem)));
             }
-            ConstInit::Array(elem_ty, inits)
+            if is_slice { ConstInit::Slice(elem_ty, inits) } else { ConstInit::Array(elem_ty, inits) }
         }
         // an `Enum::Variant` in a const initializer is its discriminant constant.
         ExprNode::Path(path) => ConstInit::Scalar(
@@ -556,6 +563,18 @@ fn lower_const_init<'a>(
         // its address @name is the constant.
         ExprNode::Var(name) => ConstInit::FnAddr(name),
         other => unreachable!("non-constant global initializer reached lowering: {}", other),
+    }
+}
+
+/// Fit a lowered constant to the type its slot declares. The one conversion a
+/// constant needs is array to slice: `params: [Param]` initialised from an array
+/// literal (or a const array) is typed as an array where it is written, but the
+/// slot holds a `{ ptr, i64 }` fat pointer, so the elements must live in their
+/// own static array. Emitting the array inline there is invalid IR.
+fn const_init_as<'a>(target: &Type<'a>, init: ConstInit<'a>) -> ConstInit<'a> {
+    match (target, init) {
+        (Type::Slice(_), ConstInit::Array(elem_ty, elems)) => ConstInit::Slice(elem_ty, elems),
+        (_, init) => init,
     }
 }
 
@@ -833,7 +852,7 @@ pub fn lower<'a>(
                 structs.push(*def);
             }
             TopLevelNode::Global { name, attributes, ty, value, .. } => {
-                let init = lower_const_init(&mut cx, value);
+                let init = const_init_as(ty, lower_const_init(&mut cx, value));
                 globals.push(Global {
                     name,
                     export: attributes.iter().any(|a| a.value.name == "export"),

@@ -1268,26 +1268,44 @@ fn emit_string_blob(bytes: &[u8]) -> String {
 
 /// Render a global's constant initializer as an LLVM constant expression (the
 /// text after the type in `@g = constant <ty> <init>`).
-fn emit_const_init<'a>(init: &ConstInit<'a>, types: &TypeTable<'a>, symbols: &HashMap<DefId, &'a str>) -> String {
+///
+/// A slice's elements cannot sit inline in its `{ ptr, i64 }` slot, so each
+/// `ConstInit::Slice` adds a private constant array to `hoisted` (one full
+/// `@.cslice.N = ...` line) and is rendered as that array's address and length.
+fn emit_const_init<'a>(
+    init: &ConstInit<'a>,
+    types: &TypeTable<'a>,
+    symbols: &HashMap<DefId, &'a str>,
+    hoisted: &mut Vec<String>,
+) -> String {
+    let elem_list = |elem_ty: &Type<'a>, elems: &[ConstInit<'a>], hoisted: &mut Vec<String>| {
+        elems.iter()
+            .map(|init| format!("{} {}", emit_field_type(elem_ty, types, symbols), emit_const_init(init, types, symbols, hoisted)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     match init {
         ConstInit::Scalar(c) => emit_value(Value::Const(c.clone())),
         // `{ <fty> <finit>, ... }` - the surrounding type (`%Name`) is emitted by
         // the caller, and each field carries its own inline type.
         ConstInit::Struct(fields) => {
             let body = fields.iter()
-                .map(|(ty, init)| format!("{} {}", emit_field_type(ty, types, symbols), emit_const_init(init, types, symbols)))
+                .map(|(ty, init)| format!("{} {}", emit_field_type(ty, types, symbols), emit_const_init(init, types, symbols, hoisted)))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{{ {body} }}")
         }
         // `[ <ety> e0, <ety> e1, ... ]` - the surrounding `[N x <ety>]` type is
         // emitted by the caller (top-level global or enclosing struct field).
-        ConstInit::Array(elem_ty, elems) => {
-            let body = elems.iter()
-                .map(|init| format!("{} {}", emit_field_type(elem_ty, types, symbols), emit_const_init(init, types, symbols)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("[{body}]")
+        ConstInit::Array(elem_ty, elems) => format!("[{}]", elem_list(elem_ty, elems, hoisted)),
+        // `{ ptr @.cslice.N, i64 len }` - the elements go into their own private
+        // array first (nested slices hoist theirs before this one).
+        ConstInit::Slice(elem_ty, elems) => {
+            let body = elem_list(elem_ty, elems, hoisted);
+            let name = format!(".cslice.{}", hoisted.len());
+            hoisted.push(format!("@{name} = private unnamed_addr constant [{} x {}] [{body}]",
+                elems.len(), emit_field_type(elem_ty, types, symbols)));
+            format!("{{ ptr @{name}, i64 {} }}", elems.len())
         }
         // a function's address is written as the bare symbol
         ConstInit::FnAddr(name) => format!("@{}", ir_symbol(name)),
@@ -1319,11 +1337,17 @@ fn emit_module<'a>(cx: &mut EmitCtx<'a, '_, '_>, module: Module<'a>) {
 
     // module-level constants. `@export` gets external (dllexport) linkage so a
     // host can resolve the symbol; everything else stays `internal`.
+    // The element arrays behind const slices follow them; LLVM allows a global
+    // to name one defined further down.
+    let mut hoisted = Vec::new();
     for g in &module.globals {
         let linkage = if g.export { "dso_local dllexport constant" } else { "internal constant" };
-        emitln!(cx, "@{} = {linkage} {} {}",
-            ir_symbol(g.name), emit_field_type(&g.ty, &module.types, &module.symbols),
-            emit_const_init(&g.init, &module.types, &module.symbols));
+        let init = emit_const_init(&g.init, &module.types, &module.symbols, &mut hoisted);
+        emitln!(cx, "@{} = {linkage} {} {init}",
+            ir_symbol(g.name), emit_field_type(&g.ty, &module.types, &module.symbols));
+    }
+    for line in &hoisted {
+        emitln!(cx, "{line}");
     }
     if !module.globals.is_empty() {
         emitln!(cx, "");

@@ -289,6 +289,11 @@ pub enum ConstInit<'a> {
     Struct(Vec<(Type<'a>, ConstInit<'a>)>),
     /// A constant array aggregate: the element type plus one constant per element.
     Array(Type<'a>, Vec<ConstInit<'a>>),
+    /// A constant slice (`[T]`): the element type plus one constant per element.
+    /// A slice is a `{ ptr, i64 }` fat pointer, so its elements cannot sit inline
+    /// like an array's. The backend places them in their own private constant
+    /// array and emits the slice as that array's address and length.
+    Slice(Type<'a>, Vec<ConstInit<'a>>),
     /// The address of a top-level function, emitted as `@name` - a link-time
     /// constant `ptr`. Used for function-pointer fields (e.g. CLAP's `clap_entry`).
     FnAddr(&'a str),
