@@ -1,0 +1,57 @@
+// A data enum whose payload is a struct that itself holds a data enum
+// (`Option<Dev>`, `Dev { kind: Kind, .. }`) must be sized after that inner
+// enum is laid out. The readiness check used to treat every struct as ready,
+// so in builds where the HashMap-ordered fixpoint reached `Option<Dev>` before
+// `Kind`, `Kind` measured as its bare tag, `Option<Dev>`'s payload blob came
+// out too small, and the fields after `kind` were cut off (`tap` read back 0).
+//
+// It was order-dependent, so one pair could pass by luck: four independent
+// pairs make an unlucky build all but certain to fail at least one line.
+
+import std/mem
+
+@derive(Copy, Clone)
+enum KindA { Inst(u8), Eff(u8) }
+@derive(Copy, Clone)
+enum InnerB { X, Y }
+@derive(Copy, Clone)
+enum KindB { One(InnerB), Two(InnerB) }
+struct Pt { x: u64, y: u64 }
+@derive(Copy, Clone)
+enum KindC { P(u32), Q(u64) }
+@derive(Copy, Clone)
+enum KindD { Lo(i8), Hi(i64) }
+
+struct DevA { id: u64, kind: KindA, on: bool, params: Vec<f64>, sc: u64, tap: i32 }
+struct DevB { kind: KindB, tail: u64, tap: i32 }
+struct DevC { a: u8, kind: KindC, pt: Pt, tap: i32 }
+struct DevD { kind: KindD, more: [u64; 3], tap: i32 }
+
+fn make_a() -> Option<DevA> {
+    let d = DevA { id: 1u64, kind: KindA::Inst(0u8), on: true, params: Vec::<f64>::new(), sc: 0u64, tap: 7i32 }
+    d.kind = KindA::Eff(2u8)
+    d.params.push(0.5)
+    return .Some(d)
+}
+
+fn make_b() -> Option<DevB> = .Some(DevB { kind: KindB::Two(InnerB::Y), tail: 3u64, tap: 7i32 })
+fn make_c() -> Option<DevC> = .Some(DevC { a: 1u8, kind: KindC::Q(9u64), pt: Pt { x: 1u64, y: 2u64 }, tap: 7i32 })
+fn make_d() -> Option<DevD> = .Some(DevD { kind: KindD::Hi(5i64), more: [1u64, 2u64, 3u64], tap: 7i32 })
+
+fn main() -> i32 {
+    // The payload holds the whole struct, wherever its last field ends.
+    println(mem::size_of::<Option<DevA>>() >= mem::size_of::<DevA>() + 4u64) // true
+    println(mem::size_of::<Option<DevB>>() >= mem::size_of::<DevB>() + 4u64) // true
+    println(mem::size_of::<Option<DevC>>() >= mem::size_of::<DevC>() + 4u64) // true
+    println(mem::size_of::<Option<DevD>>() >= mem::size_of::<DevD>() + 4u64) // true
+    // And the field after the inner enum survives a trip through the Option.
+    let a = make_a().unwrap()
+    let b = make_b().unwrap()
+    let c = make_c().unwrap()
+    let d = make_d().unwrap()
+    println(a.tap) // 7
+    println(b.tap) // 7
+    println(c.tap) // 7
+    println(d.tap) // 7
+    return 0
+}

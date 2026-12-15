@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use haven_common::ast::*;
 use haven_common::defs::DefId;
 use haven_common::layout::{TypeTable, TypeInfo, EnumRepr};
@@ -14,7 +14,7 @@ pub(crate) fn enum_agg_deps_ready<'a>(
     enums: &HashMap<DefId, EnumDef<'a>>,
     types: &TypeTable<'a>,
 ) -> bool {
-    fn ty_ready<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> bool {
+    fn ty_ready<'a>(ty: &Type<'a>, types: &TypeTable<'a>, visiting: &mut HashSet<DefId>) -> bool {
         match ty {
             // a named type blocks readiness until it can actually be measured.
             //
@@ -23,22 +23,41 @@ pub(crate) fn enum_agg_deps_ready<'a>(
             // enum's `{ $tag, $payload }` field list is filled in by the very
             // pass this gates, and until then it is empty and would measure as
             // zero bytes. A field-less enum is a bare scalar and is ready at
-            // once; so is any struct, whose fields are known at declaration.
+            // once.
+            //
+            // A struct's fields are known at declaration, but measuring it still
+            // measures each field, so it is only ready once they all are: a
+            // struct holding an unregistered data enum (`struct Dev { kind: Kind }`
+            // inside `Option<Dev>`) would otherwise measure that field as its
+            // bare tag, sizing the outer payload too small - and which order the
+            // fixpoint below visits enums in comes from a HashMap, so that
+            // happened in some builds and not others. `visiting` stops a struct
+            // that reaches itself (only possible through a pointer, which is
+            // ready anyway, but a guard costs nothing).
             Type::Named { def, .. } => match types.get(def) {
                 None => false,
                 Some(TypeInfo { enum_: Some(EnumRepr { has_payload: true, .. }), fields }) =>
                     !fields.is_empty(),
-                Some(_) => true,
+                Some(TypeInfo { enum_: Some(_), .. }) => true,
+                Some(TypeInfo { fields, .. }) => {
+                    if !visiting.insert(*def) {
+                        return true;
+                    }
+                    let ready = fields.iter().all(|(_, t)| ty_ready(t, types, visiting));
+                    visiting.remove(def);
+                    ready
+                }
             },
             // a pointer is a fixed-size opaque handle: doesn't need its pointee's
             // own layout, so it never blocks readiness.
             Type::Pointer(_) => true,
-            Type::Array(inner, _) | Type::Slice(inner) | Type::Simd(inner, _) => ty_ready(inner, types),
-            Type::Tuple(fields) => fields.iter().all(|t| ty_ready(t, types)),
+            Type::Array(inner, _) | Type::Slice(inner) | Type::Simd(inner, _) => ty_ready(inner, types, visiting),
+            Type::Tuple(fields) => fields.iter().all(|t| ty_ready(t, types, visiting)),
             _ => true,
         }
     }
-    enums[&ename].payloads.values().all(|fields| fields.iter().all(|(_, ty)| ty_ready(ty, types)))
+    let mut visiting = HashSet::new();
+    enums[&ename].payloads.values().all(|fields| fields.iter().all(|(_, ty)| ty_ready(ty, types, &mut visiting)))
 }
 
 /// The `$payload` byte-blob type for a data enum's aggregate: an array sized to

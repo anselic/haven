@@ -35,7 +35,10 @@ extern memmove(dst: *opaque, src: *opaque, n: u64) -> *opaque with []
 
 /// Move `count` elements from `src` to `dst` (may overlap). Both ranges must
 /// lie inside one allocation.
-@noalias
+///
+/// Not `@noalias`: `dst` and `src` overlap by design, and `@noalias` would let
+/// LLVM treat the `memmove` as a non-overlapping copy (front inserts past
+/// capacity lost their last element at -O1 and up).
 fn shift<T>(dst: *T, src: *T, count: u64) without Alloc, IO {
     if count == 0u64 { return }
     memmove(ptr_cast::<*opaque>(dst), ptr_cast::<*opaque>(src), count * sizeof::<T>())
