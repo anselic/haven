@@ -1,0 +1,8 @@
+[project]
+name = "dsp_tests"
+version = "0.1.0"
+kind = ["bin"]
+
+[dependencies]
+dsp = { path = ".." }
+std = { path = "../../std" }

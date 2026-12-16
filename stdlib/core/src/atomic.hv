@@ -25,6 +25,11 @@ pub struct AtomicU32 {
     /// Create an atomic holding `v`. Finish construction before sharing its pointer.
     pub fn new(v: u32) -> AtomicU32 without Alloc = AtomicU32 { v }
 
+    /// View a `*u32` as `*AtomicU32` without copying. `p` must be valid and
+    /// properly aligned for `u32`, and accessed only through atomic operations
+    /// while shared between threads.
+    pub fn from_ptr(p: *u32) -> *AtomicU32 with [] = ptr_cast::<*AtomicU32>(p)
+
     /// Read the value without ordering accesses to other memory.
     pub fn load_relaxed(*self) -> u32 without Alloc = __atomic_load::<u32, 0>(&self.v)
     /// Read the value with acquire ordering. If it reads a release store,
@@ -106,6 +111,11 @@ pub struct AtomicU64 {
     /// Create an atomic holding `v`. Finish construction before sharing its pointer.
     pub fn new(v: u64) -> AtomicU64 without Alloc = AtomicU64 { v }
 
+    /// View a `*u64` as `*AtomicU64` without copying. `p` must be valid and
+    /// properly aligned for `u64`, and accessed only through atomic operations
+    /// while shared between threads.
+    pub fn from_ptr(p: *u64) -> *AtomicU64 with [] = ptr_cast::<*AtomicU64>(p)
+
     /// Read the value without ordering accesses to other memory.
     pub fn load_relaxed(*self) -> u64 without Alloc = __atomic_load::<u64, 0>(&self.v)
     /// Read the value, with acquire ordering.
@@ -179,6 +189,9 @@ pub struct AtomicBool {
     /// Create an atomic holding `v`. Finish construction before sharing its pointer.
     pub fn new(v: bool) -> AtomicBool without Alloc = AtomicBool { v: bool_to_u8(v) }
 
+    /// View a `*u8` holding `0` or `1` as `*AtomicBool` without copying.
+    pub fn from_ptr(p: *u8) -> *AtomicBool with [] = ptr_cast::<*AtomicBool>(p)
+
     /// Read the value without ordering accesses to other memory.
     pub fn load_relaxed(*self) -> bool without Alloc = __atomic_load::<u8, 0>(&self.v) != 0u8
     /// Read the value, with acquire ordering.
@@ -237,6 +250,9 @@ pub struct AtomicPtr<T> {
 
     /// Create an atomic holding `v`. Finish construction before sharing its pointer.
     pub fn new(v: *T) -> AtomicPtr<T> without Alloc = AtomicPtr::<T> { v }
+
+    /// View a `**T` as `*AtomicPtr<T>` without copying.
+    pub fn from_ptr(p: **T) -> *AtomicPtr<T> with [] = ptr_cast::<*AtomicPtr<T>>(p)
 
     /// Read the pointer without ordering accesses to other memory.
     pub fn load_relaxed(*self) -> *T without Alloc = __atomic_load::<*T, 0>(&self.v)

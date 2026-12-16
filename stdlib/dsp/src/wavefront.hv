@@ -66,7 +66,7 @@ fn pack_tile<const N: u64, const M: u64, const W: u64>(stages: *[Biquad; N], bas
     let p = Lanes::<W> { b0: zero, b1: zero, b2: zero, a1: zero, a2: zero, s1: zero, s2: zero }
     let k = 0u64
     while k < M {
-        let s = (*stages)[base + k]
+        let s = &(*stages)[base + k]
         p.b0[k] = s.b0
         p.b1[k] = s.b1
         p.b2[k] = s.b2

@@ -5,35 +5,103 @@
 //! peaking, shelves), and a state-variable filter that gives lowpass, highpass,
 //! bandpass and notch at the same time.
 //!
-//! All three are used in the same way. Build one with a constructor, where
-//! `cutoff` and `sr` are in hertz, then call `.process` once for each input
-//! sample. The state is in the filter struct, so keep the struct between
-//! samples. Single precision only.
+//! Each filter comes in two forms:
+//! - Combined structs (`OnePole`, `Biquad`, `StateVariable`, and their `f64`
+//!   counterparts `OnePole64`, `Biquad64`, `StateVariable64`) that hold both
+//!   coefficients and integrator state, with `.state()`, `.set_state()`, and
+//!   `.reset()` to carry state across snapshots.
+//! - Split coefficient and state structs (`OnePoleCoeffs` + `OnePoleState`,
+//!   `BiquadCoeffs` + `BiquadState`, `SvfCoeffs` + `SvfState`, and `*64`
+//!   versions) so multiple channels or stages can share one set of coefficients
+//!   and retune without touching state.
 
 import std/math { exp, exp2, cos, sin, tan, sqrt, max, clamp }
 
-// coefficient setup widens `f32` inputs to `f64` before clamping and math, then
-// narrows the final coefficients back to `f32`:
+// coefficient setup runs in `f64` before narrowing to `f32` for single-precision
+// filters:
 // - low cutoffs (e.g. 20 Hz at 96 kHz) make `cos(w)` and `exp(-w)` round close
-//   to 1.0 in `f32`, causing cancellation in `1 - cos(w)` and
-//   `1 - b1`
-// - near DC/Nyquist, biquad poles sit very close to the unit circle, so
-//   `f32` rounding during `1 / a0` normalization can shift cutoff/Q or push a
-//   pole unstable
+//   to 1.0 in `f32`, causing cancellation in `1 - cos(w)` and `1 - b1`
+// - near DC/Nyquist, biquad poles sit very close to the unit circle, so `f32`
+//   rounding during `1 / a0` normalization can shift cutoff/Q or push a pole
+//   unstable
 // - near Nyquist, `tan(pi * fc / sr)` in `StateVariable` is steep enough that
 //   small `f32` angle errors produce large coefficient errors.
-// - setup runs only on construction or retune, so `f64` adds zero cost to the
-//   per-sample `f32` `process` loop.
-fn clamp_sr(sr: f32) -> f64 without Alloc = max(numerical_cast::<f64>(sr), 1.0f64)
+fn clamp_sr64(sr: f64) -> f64 without Alloc = max(sr, 1.0f64)
 
-fn clamp_cutoff(cutoff: f32, sr: f64) -> f64 without Alloc =
-    clamp(numerical_cast::<f64>(cutoff), 1.0e-6f64 * sr, 0.499f64 * sr)
+fn clamp_cutoff64(cutoff: f64, sr: f64) -> f64 without Alloc =
+    clamp(cutoff, 1.0e-6f64 * sr, 0.499f64 * sr)
 
-fn clamp_q(q: f32) -> f64 without Alloc =
-    clamp(numerical_cast::<f64>(q), 1.0e-4f64, 1.0e4f64)
+fn clamp_q64(q: f64) -> f64 without Alloc =
+    clamp(q, 1.0e-4f64, 1.0e4f64)
 
-fn clamp_gain_db(gain_db: f32) -> f64 without Alloc =
-    clamp(numerical_cast::<f64>(gain_db), -120.0f64, 120.0f64)
+fn clamp_gain_db64(gain_db: f64) -> f64 without Alloc =
+    clamp(gain_db, -120.0f64, 120.0f64)
+
+// ------------------------------------------------------------------- OnePole
+
+/// Running integrator state of a `OnePole` (`f32`).
+@derive(Copy, Clone, Eq)
+pub struct OnePoleState {
+    z1: f32,
+
+    pub fn zero() -> OnePoleState with [] = OnePoleState { z1: 0.0 }
+}
+
+/// Running integrator state of a `OnePole64` (`f64`).
+@derive(Copy, Clone, Eq)
+pub struct OnePoleState64 {
+    z1: f64,
+
+    pub fn zero() -> OnePoleState64 with [] = OnePoleState64 { z1: 0.0f64 }
+}
+
+/// Coefficients of a one-pole lowpass (`f64`), separate from its state.
+@derive(Copy, Clone, Eq)
+pub struct OnePoleCoeffs64 {
+    a0: f64,
+    b1: f64,
+
+    /// One-pole lowpass coefficients for corner frequency `cutoff` hertz at sample rate `sr`.
+    pub fn lowpass(cutoff: f64, sr: f64) -> OnePoleCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp(cutoff, 0.0f64, 0.499f64 * s)
+        let b1: f64 = exp(-f64::TAU * fc / s)
+        return OnePoleCoeffs64 { a0: 1.0f64 - b1, b1 }
+    }
+
+    /// Narrow to single-precision coefficients.
+    pub fn to_f32(*self) -> OnePoleCoeffs with [] = OnePoleCoeffs {
+        a0: numerical_cast::<f32>(self.a0),
+        b1: numerical_cast::<f32>(self.b1),
+    }
+
+    /// Filter one input sample `x` using external `state`.
+    @fastmath(contract)
+    pub fn process(*self, state: *OnePoleState64, x: f64) -> f64 without Alloc {
+        state.z1 = self.a0 * x + self.b1 * state.z1
+        return state.z1
+    }
+}
+
+/// Coefficients of a one-pole lowpass (`f32`), separate from its state.
+@derive(Copy, Clone, Eq)
+pub struct OnePoleCoeffs {
+    a0: f32,
+    b1: f32,
+
+    /// One-pole lowpass coefficients for corner frequency `cutoff` hertz at sample rate `sr`.
+    pub fn lowpass(cutoff: f32, sr: f32) -> OnePoleCoeffs without Alloc {
+        let c = OnePoleCoeffs64::lowpass(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    /// Filter one input sample `x` using external `state`.
+    @fastmath(contract)
+    pub fn process(*self, state: *OnePoleState, x: f32) -> f32 without Alloc {
+        state.z1 = self.a0 * x + self.b1 * state.z1
+        return state.z1
+    }
+}
 
 /// A one-pole lowpass. One multiply-add for each sample, which is the cheapest
 /// smoother that is still usable. Use it to de-zipper control signals and for
@@ -48,24 +116,36 @@ pub struct OnePole {
 
     /// A one-pole lowpass with corner frequency `cutoff` hertz at sample rate `sr`.
     pub fn lowpass(cutoff: f32, sr: f32) -> OnePole without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp(numerical_cast::<f64>(cutoff), 0.0f64, 0.499f64 * s)
-        let b1: f64 = exp(-f64::TAU * fc / s)
-        return OnePole {
-            a0: numerical_cast::<f32>(1.0f64 - b1),
-            b1: numerical_cast::<f32>(b1),
-            z1: 0.0,
-        }
+        let c = OnePoleCoeffs::lowpass(cutoff, sr)
+        return OnePole { a0: c.a0, b1: c.b1, z1: 0.0 }
     }
+
+    /// Build from split coefficients and state.
+    pub fn from_parts(c: OnePoleCoeffs, s: OnePoleState) -> OnePole with [] =
+        OnePole { a0: c.a0, b1: c.b1, z1: s.z1 }
 
     /// Tune to corner frequency `cutoff` at sample rate `sr`.
     pub fn set_cutoff(*self, cutoff: f32, sr: f32) without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp(numerical_cast::<f64>(cutoff), 0.0f64, 0.499f64 * s)
-        let b1: f64 = exp(-f64::TAU * fc / s)
-        self.b1 = numerical_cast::<f32>(b1)
-        self.a0 = numerical_cast::<f32>(1.0f64 - b1)
+        self.set_coeffs(OnePoleCoeffs::lowpass(cutoff, sr))
     }
+
+    /// Read the current coefficients.
+    pub fn coeffs(*self) -> OnePoleCoeffs with [] = OnePoleCoeffs { a0: self.a0, b1: self.b1 }
+
+    /// Replace the coefficients, keeping the running state.
+    pub fn set_coeffs(*self, c: OnePoleCoeffs) with [] {
+        self.a0 = c.a0
+        self.b1 = c.b1
+    }
+
+    /// Read the running integrator state.
+    pub fn state(*self) -> OnePoleState with [] = OnePoleState { z1: self.z1 }
+
+    /// Restore the running integrator state.
+    pub fn set_state(*self, s: OnePoleState) with [] { self.z1 = s.z1 }
+
+    /// Zero the integrator state.
+    pub fn reset(*self) with [] { self.z1 = 0.0 }
 
     /// Filter one input sample `x` and return the output.
     @fastmath(contract)
@@ -75,132 +155,163 @@ pub struct OnePole {
     }
 }
 
-/// A second-order (biquad) section. The constructors below give the common EQ
-/// responses. This is the basic part of parametric EQs and crossovers. For a
-/// steeper slope, chain more than one.
-// transposed direct-form II. the coefficients come from the RBJ audio-EQ
-// cookbook and are stored a0-normalized. `from` does the normalization and sets
-// the state to zero.
+/// Double-precision one-pole lowpass (`f64`).
 @derive(Clone)
-pub struct Biquad {
-    b0: f32, b1: f32, b2: f32,
-    a1: f32, a2: f32,
-    s1: f32, s2: f32, // transposed DF-II state
+pub struct OnePole64 {
+    a0: f64,
+    b1: f64,
+    z1: f64,
 
-    fn from_f64(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Biquad without Alloc {
+    pub fn lowpass(cutoff: f64, sr: f64) -> OnePole64 without Alloc {
+        let c = OnePoleCoeffs64::lowpass(cutoff, sr)
+        return OnePole64 { a0: c.a0, b1: c.b1, z1: 0.0f64 }
+    }
+
+    pub fn from_parts(c: OnePoleCoeffs64, s: OnePoleState64) -> OnePole64 with [] =
+        OnePole64 { a0: c.a0, b1: c.b1, z1: s.z1 }
+
+    pub fn set_cutoff(*self, cutoff: f64, sr: f64) without Alloc {
+        self.set_coeffs(OnePoleCoeffs64::lowpass(cutoff, sr))
+    }
+
+    pub fn coeffs(*self) -> OnePoleCoeffs64 with [] = OnePoleCoeffs64 { a0: self.a0, b1: self.b1 }
+
+    pub fn set_coeffs(*self, c: OnePoleCoeffs64) with [] {
+        self.a0 = c.a0
+        self.b1 = c.b1
+    }
+
+    pub fn state(*self) -> OnePoleState64 with [] = OnePoleState64 { z1: self.z1 }
+
+    pub fn set_state(*self, s: OnePoleState64) with [] { self.z1 = s.z1 }
+
+    pub fn reset(*self) with [] { self.z1 = 0.0f64 }
+
+    @fastmath(contract)
+    pub fn process(*self, x: f64) -> f64 without Alloc {
+        self.z1 = self.a0 * x + self.b1 * self.z1
+        return self.z1
+    }
+}
+
+// -------------------------------------------------------------------- Biquad
+
+/// Running transposed DF-II state of a `Biquad` (`f32`).
+@derive(Copy, Clone, Eq)
+pub struct BiquadState {
+    s1: f32,
+    s2: f32,
+
+    pub fn zero() -> BiquadState with [] = BiquadState { s1: 0.0, s2: 0.0 }
+}
+
+/// Running transposed DF-II state of a `Biquad64` (`f64`).
+@derive(Copy, Clone, Eq)
+pub struct BiquadState64 {
+    s1: f64,
+    s2: f64,
+
+    pub fn zero() -> BiquadState64 with [] = BiquadState64 { s1: 0.0f64, s2: 0.0f64 }
+}
+
+/// Normalized RBJ biquad coefficients (`f64`), separate from filter state.
+@derive(Copy, Clone, Eq)
+pub struct BiquadCoeffs64 {
+    b0: f64, b1: f64, b2: f64,
+    a1: f64, a2: f64,
+
+    /// Build normalized coefficients from raw `b0..a2`.
+    pub fn from(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> BiquadCoeffs64 without Alloc {
         if a0 == 0.0f64 || a0 != a0 {
-            return Biquad {
-                b0: 1.0, b1: 0.0, b2: 0.0,
-                a1: 0.0, a2: 0.0,
-                s1: 0.0, s2: 0.0,
-            }
+            return BiquadCoeffs64 { b0: 1.0f64, b1: 0.0f64, b2: 0.0f64, a1: 0.0f64, a2: 0.0f64 }
         }
         let inv_a0: f64 = 1.0f64 / a0
-        return Biquad {
-            b0: numerical_cast::<f32>(b0 * inv_a0),
-            b1: numerical_cast::<f32>(b1 * inv_a0),
-            b2: numerical_cast::<f32>(b2 * inv_a0),
-            a1: numerical_cast::<f32>(a1 * inv_a0),
-            a2: numerical_cast::<f32>(a2 * inv_a0),
-            s1: 0.0, s2: 0.0,
+        return BiquadCoeffs64 {
+            b0: b0 * inv_a0,
+            b1: b1 * inv_a0,
+            b2: b2 * inv_a0,
+            a1: a1 * inv_a0,
+            a2: a2 * inv_a0,
         }
     }
 
-    /// Build a biquad from the raw coefficients `b0..a2`. Normalizes by `a0` and
-    /// starts with zero state. The response constructors below all use this.
-    pub fn from(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Biquad without Alloc {
-        return Biquad::from_f64(
-            numerical_cast::<f64>(b0), numerical_cast::<f64>(b1), numerical_cast::<f64>(b2),
-            numerical_cast::<f64>(a0), numerical_cast::<f64>(a1), numerical_cast::<f64>(a2))
-    }
-
-    /// Lowpass at `cutoff` hertz with resonance `q`, for sample rate `sr`.
-    pub fn lowpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
+    pub fn lowpass(cutoff: f64, q: f64, sr: f64) -> BiquadCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp_cutoff64(cutoff, s)
+        let qv: f64 = clamp_q64(q)
         let w: f64 = f64::TAU * fc / s
         // 1 - cos(w) = 2 * sin^2(w / 2) avoids cancellation at low cutoffs.
         let sh: f64 = sin(0.5f64 * w)
         let one_minus_cs: f64 = 2.0f64 * sh * sh
         let cs: f64 = 1.0f64 - one_minus_cs
         let alpha: f64 = sin(w) / (2.0f64 * qv)
-        return Biquad::from_f64(
+        return BiquadCoeffs64::from(
             0.5f64 * one_minus_cs, one_minus_cs, 0.5f64 * one_minus_cs,
             1.0f64 + alpha, -2.0f64 * cs, 1.0f64 - alpha)
     }
 
-    /// Highpass at `cutoff` hertz with resonance `q`, for sample rate `sr`.
-    pub fn highpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
+    pub fn highpass(cutoff: f64, q: f64, sr: f64) -> BiquadCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp_cutoff64(cutoff, s)
+        let qv: f64 = clamp_q64(q)
         let w: f64 = f64::TAU * fc / s
         // 1 + cos(w) = 2 * cos^2(w / 2) avoids cancellation near Nyquist.
         let ch: f64 = cos(0.5f64 * w)
         let one_plus_cs: f64 = 2.0f64 * ch * ch
         let cs: f64 = one_plus_cs - 1.0f64
         let alpha: f64 = sin(w) / (2.0f64 * qv)
-        return Biquad::from_f64(
+        return BiquadCoeffs64::from(
             0.5f64 * one_plus_cs, -one_plus_cs, 0.5f64 * one_plus_cs,
             1.0f64 + alpha, -2.0f64 * cs, 1.0f64 - alpha)
     }
 
-    /// Bandpass with center at `cutoff` hertz. `q` sets the width. The peak gain
-    /// is normalized to 0 dB. For sample rate `sr`.
-    pub fn bandpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
+    pub fn bandpass(cutoff: f64, q: f64, sr: f64) -> BiquadCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp_cutoff64(cutoff, s)
+        let qv: f64 = clamp_q64(q)
         let w: f64 = f64::TAU * fc / s
         let cs: f64 = cos(w)
         let alpha: f64 = sin(w) / (2.0f64 * qv)
-        return Biquad::from_f64(
+        return BiquadCoeffs64::from(
             alpha, 0.0f64, -alpha,
             1.0f64 + alpha, -2.0f64 * cs, 1.0f64 - alpha)
     }
 
-    /// Notch (band-reject) at `cutoff` hertz. `q` sets the width. For sample
-    /// rate `sr`.
-    pub fn notch(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
+    pub fn notch(cutoff: f64, q: f64, sr: f64) -> BiquadCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp_cutoff64(cutoff, s)
+        let qv: f64 = clamp_q64(q)
         let w: f64 = f64::TAU * fc / s
         let cs: f64 = cos(w)
         let alpha: f64 = sin(w) / (2.0f64 * qv)
-        return Biquad::from_f64(
+        return BiquadCoeffs64::from(
             1.0f64, -2.0f64 * cs, 1.0f64,
             1.0f64 + alpha, -2.0f64 * cs, 1.0f64 - alpha)
     }
 
-    /// Peaking EQ. Boosts or cuts by `gain_db` at `cutoff` hertz. `q` sets the
-    /// bandwidth. For sample rate `sr`.
-    pub fn peak(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
-        let a: f64 = exp2(clamp_gain_db(gain_db) * 0.08304820237218406f64)
+    pub fn peak(cutoff: f64, q: f64, gain_db: f64, sr: f64) -> BiquadCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp_cutoff64(cutoff, s)
+        let qv: f64 = clamp_q64(q)
+        let a: f64 = exp2(clamp_gain_db64(gain_db) * 0.08304820237218406f64)
         let w: f64 = f64::TAU * fc / s
         let cs: f64 = cos(w)
         let alpha: f64 = sin(w) / (2.0f64 * qv)
-        return Biquad::from_f64(
+        return BiquadCoeffs64::from(
             1.0f64 + alpha * a, -2.0f64 * cs, 1.0f64 - alpha * a,
             1.0f64 + alpha / a, -2.0f64 * cs, 1.0f64 - alpha / a)
     }
 
-    /// Low shelf. Boosts or cuts by `gain_db` below `cutoff` hertz. `q` sets the
-    /// slope. For sample rate `sr`.
-    pub fn lowshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
-        let a: f64 = exp2(clamp_gain_db(gain_db) * 0.08304820237218406f64)
+    pub fn lowshelf(cutoff: f64, q: f64, gain_db: f64, sr: f64) -> BiquadCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp_cutoff64(cutoff, s)
+        let qv: f64 = clamp_q64(q)
+        let a: f64 = exp2(clamp_gain_db64(gain_db) * 0.08304820237218406f64)
         let w: f64 = f64::TAU * fc / s
         let cs: f64 = cos(w)
         let alpha: f64 = sin(w) / (2.0f64 * qv)
         let ta: f64 = 2.0f64 * sqrt(a) * alpha
-        return Biquad::from_f64(
+        return BiquadCoeffs64::from(
             a * ((a + 1.0f64) - (a - 1.0f64) * cs + ta),
             2.0f64 * a * ((a - 1.0f64) - (a + 1.0f64) * cs),
             a * ((a + 1.0f64) - (a - 1.0f64) * cs - ta),
@@ -209,18 +320,16 @@ pub struct Biquad {
             (a + 1.0f64) + (a - 1.0f64) * cs - ta)
     }
 
-    /// High shelf. Boosts or cuts by `gain_db` above `cutoff` hertz. `q` sets
-    /// the slope. For sample rate `sr`.
-    pub fn highshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
-        let a: f64 = exp2(clamp_gain_db(gain_db) * 0.08304820237218406f64)
+    pub fn highshelf(cutoff: f64, q: f64, gain_db: f64, sr: f64) -> BiquadCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp_cutoff64(cutoff, s)
+        let qv: f64 = clamp_q64(q)
+        let a: f64 = exp2(clamp_gain_db64(gain_db) * 0.08304820237218406f64)
         let w: f64 = f64::TAU * fc / s
         let cs: f64 = cos(w)
         let alpha: f64 = sin(w) / (2.0f64 * qv)
         let ta: f64 = 2.0f64 * sqrt(a) * alpha
-        return Biquad::from_f64(
+        return BiquadCoeffs64::from(
             a * ((a + 1.0f64) + (a - 1.0f64) * cs + ta),
             -2.0f64 * a * ((a - 1.0f64) + (a + 1.0f64) * cs),
             a * ((a + 1.0f64) + (a - 1.0f64) * cs - ta),
@@ -228,6 +337,137 @@ pub struct Biquad {
             2.0f64 * ((a - 1.0f64) - (a + 1.0f64) * cs),
             (a + 1.0f64) - (a - 1.0f64) * cs - ta)
     }
+
+    /// Narrow to single-precision coefficients.
+    pub fn to_f32(*self) -> BiquadCoeffs with [] = BiquadCoeffs {
+        b0: numerical_cast::<f32>(self.b0),
+        b1: numerical_cast::<f32>(self.b1),
+        b2: numerical_cast::<f32>(self.b2),
+        a1: numerical_cast::<f32>(self.a1),
+        a2: numerical_cast::<f32>(self.a2),
+    }
+
+    /// Filter one input sample `x` using external `state`.
+    @fastmath(contract)
+    pub fn process(*self, state: *BiquadState64, x: f64) -> f64 without Alloc {
+        let y: f64 = self.b0 * x + state.s1
+        state.s1 = self.b1 * x - self.a1 * y + state.s2
+        state.s2 = self.b2 * x - self.a2 * y
+        return y
+    }
+}
+
+/// Normalized RBJ biquad coefficients (`f32`), separate from filter state.
+@derive(Copy, Clone, Eq)
+pub struct BiquadCoeffs {
+    b0: f32, b1: f32, b2: f32,
+    a1: f32, a2: f32,
+
+    pub fn from(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> BiquadCoeffs without Alloc {
+        let c = BiquadCoeffs64::from(
+            numerical_cast::<f64>(b0), numerical_cast::<f64>(b1), numerical_cast::<f64>(b2),
+            numerical_cast::<f64>(a0), numerical_cast::<f64>(a1), numerical_cast::<f64>(a2))
+        return c.to_f32()
+    }
+
+    pub fn lowpass(cutoff: f32, q: f32, sr: f32) -> BiquadCoeffs without Alloc {
+        let c = BiquadCoeffs64::lowpass(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(q), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    pub fn highpass(cutoff: f32, q: f32, sr: f32) -> BiquadCoeffs without Alloc {
+        let c = BiquadCoeffs64::highpass(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(q), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    pub fn bandpass(cutoff: f32, q: f32, sr: f32) -> BiquadCoeffs without Alloc {
+        let c = BiquadCoeffs64::bandpass(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(q), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    pub fn notch(cutoff: f32, q: f32, sr: f32) -> BiquadCoeffs without Alloc {
+        let c = BiquadCoeffs64::notch(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(q), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    pub fn peak(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> BiquadCoeffs without Alloc {
+        let c = BiquadCoeffs64::peak(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(q), numerical_cast::<f64>(gain_db), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    pub fn lowshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> BiquadCoeffs without Alloc {
+        let c = BiquadCoeffs64::lowshelf(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(q), numerical_cast::<f64>(gain_db), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    pub fn highshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> BiquadCoeffs without Alloc {
+        let c = BiquadCoeffs64::highshelf(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(q), numerical_cast::<f64>(gain_db), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    /// Filter one input sample `x` using external `state`.
+    @fastmath(contract)
+    pub fn process(*self, state: *BiquadState, x: f32) -> f32 without Alloc {
+        let y: f32 = self.b0 * x + state.s1
+        state.s1 = self.b1 * x - self.a1 * y + state.s2
+        state.s2 = self.b2 * x - self.a2 * y
+        return y
+    }
+}
+
+/// A second-order (biquad) section. The constructors below give the common EQ
+/// responses. This is the basic part of parametric EQs and crossovers. For a
+/// steeper slope, chain more than one.
+// transposed direct-form II. the coefficients come from the RBJ audio-EQ
+// cookbook and are stored a0-normalized.
+@derive(Clone)
+pub struct Biquad {
+    b0: f32, b1: f32, b2: f32,
+    a1: f32, a2: f32,
+    s1: f32, s2: f32, // transposed DF-II state
+
+    /// Build from split coefficients and state.
+    pub fn from_parts(c: BiquadCoeffs, s: BiquadState) -> Biquad with [] = Biquad {
+        b0: c.b0, b1: c.b1, b2: c.b2, a1: c.a1, a2: c.a2, s1: s.s1, s2: s.s2,
+    }
+
+    /// Build a biquad from the raw coefficients `b0..a2`. Normalizes by `a0` and
+    /// starts with zero state. The response constructors below all use this.
+    pub fn from(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Biquad without Alloc =
+        Biquad::from_parts(BiquadCoeffs::from(b0, b1, b2, a0, a1, a2), BiquadState::zero())
+
+    /// Lowpass at `cutoff` hertz with resonance `q`, for sample rate `sr`.
+    pub fn lowpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc =
+        Biquad::from_parts(BiquadCoeffs::lowpass(cutoff, q, sr), BiquadState::zero())
+
+    /// Highpass at `cutoff` hertz with resonance `q`, for sample rate `sr`.
+    pub fn highpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc =
+        Biquad::from_parts(BiquadCoeffs::highpass(cutoff, q, sr), BiquadState::zero())
+
+    /// Bandpass with center at `cutoff` hertz. `q` sets the width. The peak gain
+    /// is normalized to 0 dB. For sample rate `sr`.
+    pub fn bandpass(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc =
+        Biquad::from_parts(BiquadCoeffs::bandpass(cutoff, q, sr), BiquadState::zero())
+
+    /// Notch (band-reject) at `cutoff` hertz. `q` sets the width. For sample
+    /// rate `sr`.
+    pub fn notch(cutoff: f32, q: f32, sr: f32) -> Biquad without Alloc =
+        Biquad::from_parts(BiquadCoeffs::notch(cutoff, q, sr), BiquadState::zero())
+
+    /// Peaking EQ. Boosts or cuts by `gain_db` at `cutoff` hertz. `q` sets the
+    /// bandwidth. For sample rate `sr`.
+    pub fn peak(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc =
+        Biquad::from_parts(BiquadCoeffs::peak(cutoff, q, gain_db, sr), BiquadState::zero())
+
+    /// Low shelf. Boosts or cuts by `gain_db` below `cutoff` hertz. `q` sets the
+    /// slope. For sample rate `sr`.
+    pub fn lowshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc =
+        Biquad::from_parts(BiquadCoeffs::lowshelf(cutoff, q, gain_db, sr), BiquadState::zero())
+
+    /// High shelf. Boosts or cuts by `gain_db` above `cutoff` hertz. `q` sets
+    /// the slope. For sample rate `sr`.
+    pub fn highshelf(cutoff: f32, q: f32, gain_db: f32, sr: f32) -> Biquad without Alloc =
+        Biquad::from_parts(BiquadCoeffs::highshelf(cutoff, q, gain_db, sr), BiquadState::zero())
 
     /// Take the response of `other` and keep the running state. This lets you
     /// move a filter while it runs. A new filter would give a discontinuity.
@@ -241,6 +481,35 @@ pub struct Biquad {
         self.a2 = other.a2
     }
 
+    /// Read the current coefficients.
+    pub fn coeffs(*self) -> BiquadCoeffs with [] = BiquadCoeffs {
+        b0: self.b0, b1: self.b1, b2: self.b2, a1: self.a1, a2: self.a2,
+    }
+
+    /// Replace the coefficients, keeping the running state.
+    pub fn set_coeffs(*self, c: BiquadCoeffs) with [] {
+        self.b0 = c.b0
+        self.b1 = c.b1
+        self.b2 = c.b2
+        self.a1 = c.a1
+        self.a2 = c.a2
+    }
+
+    /// Read the running integrator state.
+    pub fn state(*self) -> BiquadState with [] = BiquadState { s1: self.s1, s2: self.s2 }
+
+    /// Restore the running integrator state.
+    pub fn set_state(*self, s: BiquadState) with [] {
+        self.s1 = s.s1
+        self.s2 = s.s2
+    }
+
+    /// Zero the integrator state.
+    pub fn reset(*self) with [] {
+        self.s1 = 0.0
+        self.s2 = 0.0
+    }
+
     /// Filter one input sample `x` and return the output.
     @fastmath(contract)
     pub fn process(*self, x: f32) -> f32 without Alloc {
@@ -251,13 +520,190 @@ pub struct Biquad {
     }
 }
 
-/// The four outputs of a state-variable filter for one sample.
+/// Double-precision second-order (biquad) section (`f64`).
+@derive(Clone)
+pub struct Biquad64 {
+    b0: f64, b1: f64, b2: f64,
+    a1: f64, a2: f64,
+    s1: f64, s2: f64,
+
+    pub fn from_parts(c: BiquadCoeffs64, s: BiquadState64) -> Biquad64 with [] = Biquad64 {
+        b0: c.b0, b1: c.b1, b2: c.b2, a1: c.a1, a2: c.a2, s1: s.s1, s2: s.s2,
+    }
+
+    pub fn from(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Biquad64 without Alloc =
+        Biquad64::from_parts(BiquadCoeffs64::from(b0, b1, b2, a0, a1, a2), BiquadState64::zero())
+
+    pub fn lowpass(cutoff: f64, q: f64, sr: f64) -> Biquad64 without Alloc =
+        Biquad64::from_parts(BiquadCoeffs64::lowpass(cutoff, q, sr), BiquadState64::zero())
+
+    pub fn highpass(cutoff: f64, q: f64, sr: f64) -> Biquad64 without Alloc =
+        Biquad64::from_parts(BiquadCoeffs64::highpass(cutoff, q, sr), BiquadState64::zero())
+
+    pub fn bandpass(cutoff: f64, q: f64, sr: f64) -> Biquad64 without Alloc =
+        Biquad64::from_parts(BiquadCoeffs64::bandpass(cutoff, q, sr), BiquadState64::zero())
+
+    pub fn notch(cutoff: f64, q: f64, sr: f64) -> Biquad64 without Alloc =
+        Biquad64::from_parts(BiquadCoeffs64::notch(cutoff, q, sr), BiquadState64::zero())
+
+    pub fn peak(cutoff: f64, q: f64, gain_db: f64, sr: f64) -> Biquad64 without Alloc =
+        Biquad64::from_parts(BiquadCoeffs64::peak(cutoff, q, gain_db, sr), BiquadState64::zero())
+
+    pub fn lowshelf(cutoff: f64, q: f64, gain_db: f64, sr: f64) -> Biquad64 without Alloc =
+        Biquad64::from_parts(BiquadCoeffs64::lowshelf(cutoff, q, gain_db, sr), BiquadState64::zero())
+
+    pub fn highshelf(cutoff: f64, q: f64, gain_db: f64, sr: f64) -> Biquad64 without Alloc =
+        Biquad64::from_parts(BiquadCoeffs64::highshelf(cutoff, q, gain_db, sr), BiquadState64::zero())
+
+    pub fn set(*self, other: Biquad64) without Alloc {
+        self.b0 = other.b0
+        self.b1 = other.b1
+        self.b2 = other.b2
+        self.a1 = other.a1
+        self.a2 = other.a2
+    }
+
+    pub fn coeffs(*self) -> BiquadCoeffs64 with [] = BiquadCoeffs64 {
+        b0: self.b0, b1: self.b1, b2: self.b2, a1: self.a1, a2: self.a2,
+    }
+
+    pub fn set_coeffs(*self, c: BiquadCoeffs64) with [] {
+        self.b0 = c.b0
+        self.b1 = c.b1
+        self.b2 = c.b2
+        self.a1 = c.a1
+        self.a2 = c.a2
+    }
+
+    pub fn state(*self) -> BiquadState64 with [] = BiquadState64 { s1: self.s1, s2: self.s2 }
+
+    pub fn set_state(*self, s: BiquadState64) with [] {
+        self.s1 = s.s1
+        self.s2 = s.s2
+    }
+
+    pub fn reset(*self) with [] {
+        self.s1 = 0.0f64
+        self.s2 = 0.0f64
+    }
+
+    @fastmath(contract)
+    pub fn process(*self, x: f64) -> f64 without Alloc {
+        let y: f64 = self.b0 * x + self.s1
+        self.s1 = self.b1 * x - self.a1 * y + self.s2
+        self.s2 = self.b2 * x - self.a2 * y
+        return y
+    }
+}
+
+// ------------------------------------------------------------- StateVariable
+
+/// The four outputs of a state-variable filter for one sample (`f32`).
 @derive(Copy, Clone, Eq)
 pub struct SvfOut {
     lp: f32,    /// lowpass output
     hp: f32,    /// highpass output
     bp: f32,    /// bandpass output
     notch: f32, /// notch (lowpass + highpass) output
+}
+
+/// The four outputs of a state-variable filter for one sample (`f64`).
+@derive(Copy, Clone, Eq)
+pub struct SvfOut64 {
+    lp: f64,    /// lowpass output
+    hp: f64,    /// highpass output
+    bp: f64,    /// bandpass output
+    notch: f64, /// notch (lowpass + highpass) output
+}
+
+/// Running integrator state of a `StateVariable` (`f32`).
+@derive(Copy, Clone, Eq)
+pub struct SvfState {
+    ic1eq: f32,
+    ic2eq: f32,
+
+    pub fn zero() -> SvfState with [] = SvfState { ic1eq: 0.0, ic2eq: 0.0 }
+}
+
+/// Running integrator state of a `StateVariable64` (`f64`).
+@derive(Copy, Clone, Eq)
+pub struct SvfState64 {
+    ic1eq: f64,
+    ic2eq: f64,
+
+    pub fn zero() -> SvfState64 with [] = SvfState64 { ic1eq: 0.0f64, ic2eq: 0.0f64 }
+}
+
+/// TPT state-variable filter coefficients (`f64`), separate from filter state.
+@derive(Copy, Clone, Eq)
+pub struct SvfCoeffs64 {
+    g: f64, // tan(pi * fc / sr)
+    k: f64, // damping, = 1 / Q
+    a1: f64, a2: f64, a3: f64,
+
+    pub fn new(cutoff: f64, q: f64, sr: f64) -> SvfCoeffs64 without Alloc {
+        let s: f64 = clamp_sr64(sr)
+        let fc: f64 = clamp_cutoff64(cutoff, s)
+        let qv: f64 = clamp_q64(q)
+        let g: f64 = tan(f64::PI * fc / s)
+        let k: f64 = 1.0f64 / qv
+        let a1: f64 = 1.0f64 / (1.0f64 + g * (g + k))
+        let a2: f64 = g * a1
+        let a3: f64 = g * a2
+        return SvfCoeffs64 { g, k, a1, a2, a3 }
+    }
+
+    /// Narrow to single-precision coefficients.
+    pub fn to_f32(*self) -> SvfCoeffs with [] = SvfCoeffs {
+        g: numerical_cast::<f32>(self.g),
+        k: numerical_cast::<f32>(self.k),
+        a1: numerical_cast::<f32>(self.a1),
+        a2: numerical_cast::<f32>(self.a2),
+        a3: numerical_cast::<f32>(self.a3),
+    }
+
+    /// Filter one input sample `x` using external `state`.
+    @fastmath(contract)
+    pub fn process(*self, state: *SvfState64, x: f64) -> SvfOut64 without Alloc {
+        let v3: f64 = x - state.ic2eq
+        let v1: f64 = self.a1 * state.ic1eq + self.a2 * v3
+        let v2: f64 = state.ic2eq + self.a2 * state.ic1eq + self.a3 * v3
+        state.ic1eq = 2.0f64 * v1 - state.ic1eq
+        state.ic2eq = 2.0f64 * v2 - state.ic2eq
+
+        let lp: f64 = v2
+        let bp: f64 = v1
+        let hp: f64 = x - self.k * v1 - v2
+        return SvfOut64 { lp: lp, hp: hp, bp: bp, notch: hp + lp }
+    }
+}
+
+/// TPT state-variable filter coefficients (`f32`), separate from filter state.
+@derive(Copy, Clone, Eq)
+pub struct SvfCoeffs {
+    g: f32,
+    k: f32,
+    a1: f32, a2: f32, a3: f32,
+
+    pub fn new(cutoff: f32, q: f32, sr: f32) -> SvfCoeffs without Alloc {
+        let c = SvfCoeffs64::new(numerical_cast::<f64>(cutoff), numerical_cast::<f64>(q), numerical_cast::<f64>(sr))
+        return c.to_f32()
+    }
+
+    /// Filter one input sample `x` using external `state`.
+    @fastmath(contract)
+    pub fn process(*self, state: *SvfState, x: f32) -> SvfOut without Alloc {
+        let v3: f32 = x - state.ic2eq
+        let v1: f32 = self.a1 * state.ic1eq + self.a2 * v3
+        let v2: f32 = state.ic2eq + self.a2 * state.ic1eq + self.a3 * v3
+        state.ic1eq = 2.0 * v1 - state.ic1eq
+        state.ic2eq = 2.0 * v2 - state.ic2eq
+
+        let lp: f32 = v2
+        let bp: f32 = v1
+        let hp: f32 = x - self.k * v1 - v2
+        return SvfOut { lp: lp, hp: hp, bp: bp, notch: hp + lp }
+    }
 }
 
 /// A state-variable filter. One pass gives lowpass, highpass, bandpass and
@@ -272,43 +718,49 @@ pub struct StateVariable {
     a1: f32, a2: f32, a3: f32,
     ic1eq: f32, ic2eq: f32, // integrator states
 
+    /// Build from split coefficients and state.
+    pub fn from_parts(c: SvfCoeffs, s: SvfState) -> StateVariable with [] = StateVariable {
+        g: c.g, k: c.k, a1: c.a1, a2: c.a2, a3: c.a3, ic1eq: s.ic1eq, ic2eq: s.ic2eq,
+    }
+
     /// A state-variable filter at `cutoff` hertz with resonance `q`, for sample
     /// rate `sr`.
-    pub fn new(cutoff: f32, q: f32, sr: f32) -> StateVariable without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
-        let g: f64 = tan(f64::PI * fc / s)
-        let k: f64 = 1.0f64 / qv
-        let a1: f64 = 1.0f64 / (1.0f64 + g * (g + k))
-        let a2: f64 = g * a1
-        let a3: f64 = g * a2
-        return StateVariable {
-            g: numerical_cast::<f32>(g),
-            k: numerical_cast::<f32>(k),
-            a1: numerical_cast::<f32>(a1),
-            a2: numerical_cast::<f32>(a2),
-            a3: numerical_cast::<f32>(a3),
-            ic1eq: 0.0, ic2eq: 0.0,
-        }
-    }
+    pub fn new(cutoff: f32, q: f32, sr: f32) -> StateVariable without Alloc =
+        StateVariable::from_parts(SvfCoeffs::new(cutoff, q, sr), SvfState::zero())
 
     /// Tune to `cutoff` hertz and resonance `q`, for sample rate `sr`. Keeps the
     /// running state.
     pub fn set(*self, cutoff: f32, q: f32, sr: f32) without Alloc {
-        let s: f64 = clamp_sr(sr)
-        let fc: f64 = clamp_cutoff(cutoff, s)
-        let qv: f64 = clamp_q(q)
-        let g: f64 = tan(f64::PI * fc / s)
-        let k: f64 = 1.0f64 / qv
-        let a1: f64 = 1.0f64 / (1.0f64 + g * (g + k))
-        let a2: f64 = g * a1
-        let a3: f64 = g * a2
-        self.g = numerical_cast::<f32>(g)
-        self.k = numerical_cast::<f32>(k)
-        self.a1 = numerical_cast::<f32>(a1)
-        self.a2 = numerical_cast::<f32>(a2)
-        self.a3 = numerical_cast::<f32>(a3)
+        self.set_coeffs(SvfCoeffs::new(cutoff, q, sr))
+    }
+
+    /// Read the current coefficients.
+    pub fn coeffs(*self) -> SvfCoeffs with [] = SvfCoeffs {
+        g: self.g, k: self.k, a1: self.a1, a2: self.a2, a3: self.a3,
+    }
+
+    /// Replace the coefficients, keeping the running state.
+    pub fn set_coeffs(*self, c: SvfCoeffs) with [] {
+        self.g = c.g
+        self.k = c.k
+        self.a1 = c.a1
+        self.a2 = c.a2
+        self.a3 = c.a3
+    }
+
+    /// Read the running integrator state.
+    pub fn state(*self) -> SvfState with [] = SvfState { ic1eq: self.ic1eq, ic2eq: self.ic2eq }
+
+    /// Restore the running integrator state.
+    pub fn set_state(*self, s: SvfState) with [] {
+        self.ic1eq = s.ic1eq
+        self.ic2eq = s.ic2eq
+    }
+
+    /// Zero the integrator state.
+    pub fn reset(*self) with [] {
+        self.ic1eq = 0.0
+        self.ic2eq = 0.0
     }
 
     /// Filter one input sample `x` and return all four responses in an `SvfOut`.
@@ -324,5 +776,63 @@ pub struct StateVariable {
         let bp: f32 = v1
         let hp: f32 = x - self.k * v1 - v2
         return SvfOut { lp: lp, hp: hp, bp: bp, notch: hp + lp }
+    }
+}
+
+/// Double-precision state-variable filter (`f64`).
+@derive(Clone)
+pub struct StateVariable64 {
+    g: f64,
+    k: f64,
+    a1: f64, a2: f64, a3: f64,
+    ic1eq: f64, ic2eq: f64,
+
+    pub fn from_parts(c: SvfCoeffs64, s: SvfState64) -> StateVariable64 with [] = StateVariable64 {
+        g: c.g, k: c.k, a1: c.a1, a2: c.a2, a3: c.a3, ic1eq: s.ic1eq, ic2eq: s.ic2eq,
+    }
+
+    pub fn new(cutoff: f64, q: f64, sr: f64) -> StateVariable64 without Alloc =
+        StateVariable64::from_parts(SvfCoeffs64::new(cutoff, q, sr), SvfState64::zero())
+
+    pub fn set(*self, cutoff: f64, q: f64, sr: f64) without Alloc {
+        self.set_coeffs(SvfCoeffs64::new(cutoff, q, sr))
+    }
+
+    pub fn coeffs(*self) -> SvfCoeffs64 with [] = SvfCoeffs64 {
+        g: self.g, k: self.k, a1: self.a1, a2: self.a2, a3: self.a3,
+    }
+
+    pub fn set_coeffs(*self, c: SvfCoeffs64) with [] {
+        self.g = c.g
+        self.k = c.k
+        self.a1 = c.a1
+        self.a2 = c.a2
+        self.a3 = c.a3
+    }
+
+    pub fn state(*self) -> SvfState64 with [] = SvfState64 { ic1eq: self.ic1eq, ic2eq: self.ic2eq }
+
+    pub fn set_state(*self, s: SvfState64) with [] {
+        self.ic1eq = s.ic1eq
+        self.ic2eq = s.ic2eq
+    }
+
+    pub fn reset(*self) with [] {
+        self.ic1eq = 0.0f64
+        self.ic2eq = 0.0f64
+    }
+
+    @fastmath(contract)
+    pub fn process(*self, x: f64) -> SvfOut64 without Alloc {
+        let v3: f64 = x - self.ic2eq
+        let v1: f64 = self.a1 * self.ic1eq + self.a2 * v3
+        let v2: f64 = self.ic2eq + self.a2 * self.ic1eq + self.a3 * v3
+        self.ic1eq = 2.0f64 * v1 - self.ic1eq
+        self.ic2eq = 2.0f64 * v2 - self.ic2eq
+
+        let lp: f64 = v2
+        let bp: f64 = v1
+        let hp: f64 = x - self.k * v1 - v2
+        return SvfOut64 { lp: lp, hp: hp, bp: bp, notch: hp + lp }
     }
 }

@@ -1,0 +1,133 @@
+import dsp/filters {
+    OnePole, OnePoleCoeffs, OnePoleState,
+    OnePole64, OnePoleCoeffs64, OnePoleState64,
+    Biquad, BiquadCoeffs, BiquadState,
+    Biquad64, BiquadCoeffs64, BiquadState64,
+    StateVariable, SvfCoeffs, SvfState,
+    StateVariable64, SvfCoeffs64, SvfState64,
+}
+import dsp/block { cascade, Cascade }
+import std/atomic { AtomicU64 }
+
+fn check(cond: bool, msg: str) {
+    if !cond {
+        println(f"FAIL: {msg}".as_str())
+        abort(msg)
+    }
+}
+
+fn test_onepole() {
+    let a = OnePole::lowpass(1000.0, 48000.0)
+    let c = OnePoleCoeffs::lowpass(1000.0, 48000.0)
+    let st = OnePoleState::zero()
+
+    let y0 = a.process(1.0)
+    let y1 = a.process(0.5)
+    let s0 = c.process(&st, 1.0)
+    let s1 = c.process(&st, 0.5)
+    check(y0 == s0 && y1 == s1, "OnePole matches OnePoleCoeffs")
+    check(a.state() == st, "OnePole state matches")
+
+    // carry state into a fresh filter
+    let saved = a.state()
+    let b = OnePole::lowpass(1000.0, 48000.0)
+    b.set_state(saved)
+    check(a.process(-0.25) == b.process(-0.25), "OnePole set_state matches")
+    b.reset()
+    check(b.state() == OnePoleState::zero(), "OnePole reset")
+
+    // f64 variant
+    let a64 = OnePole64::lowpass(1000.0f64, 48000.0f64)
+    let c64 = OnePoleCoeffs64::lowpass(1000.0f64, 48000.0f64)
+    let st64 = OnePoleState64::zero()
+    check(a64.process(1.0f64) == c64.process(&st64, 1.0f64), "OnePole64 matches")
+    let b64 = OnePole64::from_parts(c64, a64.state())
+    check(a64.process(0.25f64) == b64.process(0.25f64), "OnePole64 from_parts")
+}
+
+fn test_biquad() {
+    let a = Biquad::peak(1000.0, 1.2, 6.0, 48000.0)
+    let c = BiquadCoeffs::peak(1000.0, 1.2, 6.0, 48000.0)
+    let st = BiquadState::zero()
+
+    let _ = a.process(1.0)
+    let _ = a.process(-0.5)
+    let _ = c.process(&st, 1.0)
+    let _ = c.process(&st, -0.5)
+    check(a.state() == st, "Biquad state matches")
+
+    let b = Biquad::from_parts(a.coeffs(), a.state())
+    check(a.process(0.75) == b.process(0.75), "Biquad carry matches")
+    b.reset()
+    check(b.state() == BiquadState::zero(), "Biquad reset")
+
+    // f64 variant
+    let a64 = Biquad64::lowshelf(200.0f64, 0.707f64, -3.0f64, 48000.0f64)
+    let c64 = BiquadCoeffs64::lowshelf(200.0f64, 0.707f64, -3.0f64, 48000.0f64)
+    let st64 = BiquadState64::zero()
+    let y64 = a64.process(0.5f64)
+    let s64 = c64.process(&st64, 0.5f64)
+    check(y64 == s64 && a64.state() == st64, "Biquad64 matches")
+
+    // retuning preserves state
+    let new_c = BiquadCoeffs64::highpass(80.0f64, 0.707f64, 48000.0f64)
+    a64.set_coeffs(new_c)
+    check(a64.process(0.25f64) == new_c.process(&st64, 0.25f64), "Biquad64 set_coeffs keeps state")
+
+    // wavefront cascade still works
+    let cas: Cascade<Biquad, 2> = cascade([
+        Biquad::lowpass(2000.0, 0.707, 48000.0),
+        Biquad::lowpass(2000.0, 0.707, 48000.0),
+    ])
+    let buf: [f32] = [1.0, 0.0, 0.0, 0.0]
+    cas.process_block(&buf)
+    check(buf[0] != 0.0, "Biquad cascade runs")
+}
+
+fn svf64_step_atomic(c: *SvfCoeffs64, a1: *AtomicU64, a2: *AtomicU64, x: f64) -> f64 without Alloc, IO {
+    let st = SvfState64 {
+        ic1eq: f64::from_bits(a1.load_relaxed()),
+        ic2eq: f64::from_bits(a2.load_relaxed()),
+    }
+    let out = c.process(&st, x)
+    a1.store_relaxed(st.ic1eq.to_bits())
+    a2.store_relaxed(st.ic2eq.to_bits())
+    return out.lp
+}
+
+fn test_svf() {
+    let a = StateVariable::new(1000.0, 1.5, 48000.0)
+    let c = SvfCoeffs::new(1000.0, 1.5, 48000.0)
+    let st = SvfState::zero()
+
+    let o1 = a.process(1.0)
+    let o2 = c.process(&st, 1.0)
+    check(o1 == o2 && a.state() == st, "StateVariable matches SvfCoeffs")
+
+    let b = StateVariable::new(1000.0, 1.5, 48000.0)
+    b.set_state(a.state())
+    check(a.process(0.5) == b.process(0.5), "StateVariable set_state matches")
+    b.reset()
+    check(b.state() == SvfState::zero(), "StateVariable reset")
+
+    // f64 + atomic carry pattern (audio-thread `without Alloc, IO`)
+    let a64 = StateVariable64::new(1200.0f64, 2.0f64, 48000.0f64)
+    let c64 = SvfCoeffs64::new(1200.0f64, 2.0f64, 48000.0f64)
+    let s1 = AtomicU64::new(0u64)
+    let s2 = AtomicU64::new(0u64)
+    let lp1 = a64.process(0.8f64).lp
+    let lp2 = svf64_step_atomic(&c64, &s1, &s2, 0.8f64)
+    check(lp1 == lp2, "StateVariable64 atomic step 1")
+    let lp3 = a64.process(-0.3f64).lp
+    let lp4 = svf64_step_atomic(&c64, &s1, &s2, -0.3f64)
+    check(lp3 == lp4, "StateVariable64 atomic step 2")
+}
+
+@export
+fn main() -> i32 {
+    test_onepole()
+    test_biquad()
+    test_svf()
+    println("dsp filter tests ok")
+    return 0
+}

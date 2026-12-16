@@ -1,0 +1,45 @@
+// `Atomic*::from_ptr` and `Vec::resize_with` for arrays/vecs of atomics.
+//@ exit: 0
+
+import std/atomic { AtomicBool, AtomicPtr, AtomicU32, AtomicU64 }
+
+fn zero_u64() -> AtomicU64 = AtomicU64::new(0u64)
+
+@export
+fn main() -> i32 {
+    // 1. AtomicU64::from_ptr over a Vec<u64>
+    let raw = Vec::<u64>::new()
+    raw.resize(4u64, 0u64)
+    let c0 = AtomicU64::from_ptr(&raw.as_ptr()[0u64])
+    let c3 = AtomicU64::from_ptr(&raw.as_ptr()[3u64])
+    c0.store_release(10u64)
+    c3.store_relaxed(42u64)
+    println(c0.load_acquire())
+    println(c3.load_relaxed())
+
+    // 2. AtomicU32 / AtomicBool / AtomicPtr from_ptr
+    let u32_slot: u32 = 7u32
+    let a32 = AtomicU32::from_ptr(&u32_slot)
+    let prev = a32.fetch_add(5u32)
+    println(prev)
+    println(a32.load_relaxed())
+
+    let b_slot: u8 = 0u8
+    let ab = AtomicBool::from_ptr(&b_slot)
+    ab.store_release(true)
+    println(ab.load_acquire())
+
+    let target: i32 = 99
+    let p_slot: *i32 = &target
+    let ap = AtomicPtr::<i32>::from_ptr(&p_slot)
+    println(*ap.load_relaxed())
+
+    // 3. Vec<AtomicU64> built with resize_with (non-Copy elements)
+    let atomics = Vec::<AtomicU64>::new()
+    atomics.resize_with(8u64, zero_u64)
+    atomics.get_ptr(5u64).unwrap().store_relaxed(123u64)
+    println(atomics.get_ptr(5u64).unwrap().load_relaxed())
+    atomics.resize_with(2u64, zero_u64)
+    println(atomics.len())
+    return 0
+}

@@ -191,6 +191,24 @@ pub struct Vec<T> {
         self.len = 0u64
     }
 
+    /// Resize the vector to `len` elements. Drops excess tail elements when
+    /// shrinking, and calls `f()` for each new element when growing. Works for
+    /// non-`Copy` types such as atomics.
+    pub fn resize_with(*self, len: u64, f: fn() -> T) {
+        if len < self.len {
+            drop_in_place::<T>(&self.data[len], self.len - len)
+            self.len = len
+            return
+        }
+        if len > self.len {
+            self.reserve(len)
+            while self.len < len {
+                ptr_write::<T>(&self.data[self.len], f())
+                self.len += 1u64
+            }
+        }
+    }
+
     /// Call `f` with a pointer to each element in order.
     pub fn for_each(*self, f: fn(*T)) {
         let it = self.iter()
