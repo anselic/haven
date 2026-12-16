@@ -1,0 +1,5 @@
+//@ error: unknown type 'Missing'
+
+fn take(p: *any Missing) {}
+
+@export fn main() -> i32 { return 0 }

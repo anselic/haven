@@ -48,6 +48,14 @@ pub fn prune_unreachable<'a>(program: &mut Vec<TopLevel<'a>>, cx: &Context<'a>) 
         }
     }
 
+    // a vtable names its methods and drop function; the coercion that needs
+    // it may be anywhere, so keep them all.
+    for vt in &cx.vtables {
+        for name in vt.methods.iter().chain(vt.drop.iter()) {
+            if callables.contains_key(name) { walker.mark(name); }
+        }
+    }
+
     while let Some(name) = walker.worklist.pop() {
         // an extern has no body. we marked it, and that is all it needs.
         if let TopLevelNode::Function { body, .. } = &program[callables[name]].value {

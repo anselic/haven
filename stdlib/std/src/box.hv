@@ -25,6 +25,10 @@
 //!   dereferencing never does.
 //! - A zero-sized `T` still takes a one-byte allocation, so every `Box` has a
 //!   distinct, non-null address.
+//! - `T` may be an `any Trait`: `let b: Box<any Processor> = Box::new(Gain {..})`.
+//!   Method calls reach the value through its vtable, and dropping the box
+//!   runs the value's own destructor. A drop through `any` may do anything,
+//!   so code that drops one can't be `without Alloc, IO`.
 
 import alloc { alloc, dealloc }
 import core/cmp { Eq, Ord, Ordering }
@@ -73,8 +77,10 @@ pub struct Box<T> {
         return alloc::<T>(1u64).unwrap()
     }
 
+    // `size_of_val`, not `sizeof`: `T` may be an `any Trait`, whose size is
+    // known only from the value's vtable.
     fn release(slot: *T) {
-        if sizeof::<T>() == 0u64 {
+        if size_of_val::<T>(slot) == 0u64 {
             dealloc::<u8>(ptr_cast::<*u8>(slot))
         } else {
             dealloc::<T>(slot)

@@ -148,7 +148,11 @@ fn lower_stmt_inner<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
             }
             if is_aggregate_ty(ty, &cx.enums) {
                 let (slot, _) = cx.env[&binding];
-                let direct = matches!(
+                // a value of another type (`Box<Foo>` for a `Box<any Tr>`)
+                // is built on its own and converted, never in the slot.
+                let value_ty = cx.node_types.get(&value.id).cloned();
+                let same_ty = value_ty.as_ref().is_none_or(|vt| vt == ty);
+                let direct = same_ty && matches!(
                     value.value,
                     ExprNode::Struct { .. } | ExprNode::Slice(_) | ExprNode::Tuple(_)
                     | ExprNode::Repeat { .. } | ExprNode::Call { .. }
@@ -161,6 +165,10 @@ fn lower_stmt_inner<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
                 if cx.is_terminated() {
                     return;
                 }
+                let val = match &value_ty {
+                    Some(vt) if !same_ty => coerce(cx, val, vt, ty),
+                    _ => val,
+                };
                 if !direct || unfilled {
                     let Value::Reg(src) = val else {
                         unreachable!("an aggregate value is always a pointer register")
@@ -264,6 +272,7 @@ fn lower_stmt_inner<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
                 return;
             }
             if let Some(def) = aggregate_def(&ty, &cx.enums) {
+                let val = coerce(cx, val, &value_ty, &ty);
                 let src = match val {
                     Value::Reg(r) => r,
                     _ => unreachable!("an aggregate value is always a pointer register"),
@@ -502,6 +511,7 @@ fn lower_stmt_inner<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
                 cx.terminate(Terminator::Return(None));
             } else if is_aggregate_ty(&ret_ty, &cx.enums) {
                 // copy the aggregate into the caller-provided sret slot, ret void
+                let val = coerce(cx, val, &value_ty, &ret_ty);
                 let src = match val {
                     Value::Reg(r) => r,
                     _ => unreachable!(),
@@ -869,6 +879,8 @@ pub fn lower<'a>(
         node_types: typecheck_context.node_types.clone(),
         resolved: typecheck_context.resolved.clone(),
         method_calls: typecheck_context.method_calls.clone(),
+        any_calls: typecheck_context.any_calls.clone(),
+        vtables: typecheck_context.vtables.clone(),
         current_return_type: Type::unit(),
         sret_param: None,
         store_target: None,
@@ -995,6 +1007,23 @@ pub fn lower<'a>(
             TopLevelNode::Alias { .. } => unreachable!("aliases expanded before lowering"),
             TopLevelNode::Extend { .. } => unreachable!("extend desugared before lowering"),
         }
+    }
+
+    // one constant table per `(type, trait)` a coercion to `any` named.
+    for vt in &cx.vtables {
+        let ptr = Type::Pointer(Box::new(Type::Opaque));
+        let mut fields = vec![
+            (Type::Uint64, ConstInit::Scalar(Const::Uint64(haven_common::layout::size_of(&vt.from, &cx.types) as u64))),
+            (Type::Uint64, ConstInit::Scalar(Const::Uint64(haven_common::layout::align_of(&vt.from, &cx.types) as u64))),
+            (ptr.clone(), vt.drop.map_or(ConstInit::Scalar(Const::Null), ConstInit::FnAddr)),
+        ];
+        fields.extend(vt.methods.iter().map(|m| (ptr.clone(), ConstInit::FnAddr(m))));
+        globals.push(Global {
+            name: vt.symbol,
+            export: false,
+            ty: super::ctx::vtable_ty(vt.methods.len()),
+            init: ConstInit::Struct(fields),
+        });
     }
 
     externs.append(&mut cx.intrinsic_decls);

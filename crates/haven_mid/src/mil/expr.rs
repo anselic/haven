@@ -6,6 +6,27 @@ use haven_common::defs::DefId;
 use haven_common::layout;
 use super::ctx::{LowerCtx, coerce, aggregate_def, is_aggregate_ty, enum_const, int_const, lit_const, ta_type, ta_const};
 
+fn opaque_ptr<'a>() -> Type<'a> {
+    Type::Pointer(Box::new(Type::Opaque))
+}
+
+/// The data half of a `*any Tr`.
+fn any_data<'a>(cx: &mut LowerCtx<'a>, fat: Value) -> Value {
+    let dst = cx.fresh_reg();
+    cx.emit(Inst::AnyPtrPart { dst, val: fat, index: 0 });
+    Value::Reg(dst)
+}
+
+/// The address of field `field` of the vtable a `*any Tr` carries.
+fn vtable_slot<'a>(cx: &mut LowerCtx<'a>, fat: Value, field: usize) -> Register {
+    let (vt, slot) = (cx.fresh_reg(), cx.fresh_reg());
+    cx.emit(Inst::AnyPtrPart { dst: vt, val: fat, index: 1 });
+    cx.emit(Inst::TupleFieldPtr {
+        dst: slot, tuple_ty: super::ctx::vtable_ty(field.saturating_sub(2)), base: vt, field_index: field,
+    });
+    slot
+}
+
 fn lower_intrinsic<'a>(
     cx: &mut LowerCtx<'a>,
     intrinsic: Intrinsic,
@@ -13,7 +34,28 @@ fn lower_intrinsic<'a>(
     args: &[Expr<'a>],
 ) -> Value {
     match intrinsic {
+        // a null `*any Tr` is null in both halves.
+        Intrinsic::Null if ta_type(type_args, 0).any_pointee().is_some() => {
+            let dst = cx.fresh_reg();
+            cx.emit(Inst::MakeAnyPtr { dst, data: Value::Const(Const::Null), vtable: Value::Const(Const::Null) });
+            Value::Reg(dst)
+        }
         Intrinsic::Null => Value::Const(Const::Null),
+        Intrinsic::SizeOfVal | Intrinsic::AlignOfVal => {
+            let ty = ta_type(type_args, 0);
+            let p = lower_expr(cx, &args[0]);
+            let dst = cx.fresh_reg();
+            if ty.is_any() {
+                let field = if intrinsic == Intrinsic::SizeOfVal { 0 } else { 1 };
+                let slot = vtable_slot(cx, p, field);
+                cx.emit(Inst::Load { dst, ptr: slot, ty: Type::Uint64, align: None });
+            } else if intrinsic == Intrinsic::SizeOfVal {
+                cx.emit(Inst::Sizeof { dst, ty });
+            } else {
+                cx.emit(Inst::Alignof { dst, ty });
+            }
+            Value::Reg(dst)
+        }
         // Intrinsic::Len => {
         //     let arg_val = lower_expr(cx, &args[0]);
         //     if matches!(cx.node_types[&args[0].id], Type::Str) {
@@ -76,7 +118,13 @@ fn lower_intrinsic<'a>(
             // ptr_cast::<*T>(p) is a no-op under opaque pointers: the value is
             // already a `ptr`, only its static pointee type changes. Pass it
             // through; the result's type is tracked in node_types by typecheck.
-            lower_expr(cx, &args[0])
+            let p = lower_expr(cx, &args[0]);
+            // from a `*any Tr` to a plain pointer keeps the data half.
+            let from_any = cx.node_types.get(&args[0].id).is_some_and(|t| t.any_pointee().is_some());
+            if from_any && ta_type(type_args, 0).any_pointee().is_none() {
+                return any_data(cx, p);
+            }
+            p
         }
         Intrinsic::PtrAddr => {
             let ptr = lower_expr(cx, &args[0]);
@@ -125,6 +173,29 @@ fn lower_intrinsic<'a>(
             let dst = cx.fresh_reg();
             cx.emit(Inst::Load { dst, ptr: src, ty, align: None });
             Value::Reg(dst)
+        }
+        // `T` is `any Tr`: the vtable's drop function destroys the value, if
+        // it has one. A trait object is one value, so `count` is not looked at
+        // beyond being evaluated.
+        Intrinsic::DropInPlace if ta_type(type_args, 0).is_any() => {
+            let p = lower_expr(cx, &args[0]);
+            lower_expr(cx, &args[1]);
+            let slot = vtable_slot(cx, p.clone(), 2);
+            let f = cx.fresh_reg();
+            cx.emit(Inst::Load { dst: f, ptr: slot, ty: opaque_ptr(), align: None });
+            let is_null = cx.fresh_reg();
+            cx.emit(Inst::Binary { dst: is_null, op: BinaryOp::Eq, lhs: Value::Reg(f), rhs: Value::Const(Const::Null), ty: opaque_ptr() });
+            let (call_b, done_b) = (cx.fresh_block(), cx.fresh_block());
+            cx.terminate(Terminator::Branch { cond: Value::Reg(is_null), then_block: done_b, else_block: call_b });
+            cx.current_block = call_b;
+            let data = any_data(cx, p);
+            cx.emit(Inst::Call {
+                dst: None, callee: Callee::Indirect(Value::Reg(f)),
+                args: vec![(data, opaque_ptr())], return_type: Type::unit(), sret: None,
+            });
+            cx.terminate(Terminator::Jump(done_b));
+            cx.current_block = done_b;
+            Value::Const(Const::Undef)
         }
         Intrinsic::DropInPlace => {
             // reaching lowering means the ownership pass did *not* rewrite this
@@ -599,6 +670,10 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             for (i, (_field_name, field_expr)) in fields.iter().enumerate() {
                 let field_ty = cx.types[&name].fields[i].1.clone();
                 let field_val = lower_expr(cx, field_expr);
+                let field_val = match cx.node_types.get(&field_expr.id).cloned() {
+                    Some(vt) => coerce(cx, field_val, &vt, &field_ty),
+                    None => field_val,
+                };
                 let field_ptr = cx.fresh_reg();
 
                 cx.emit(Inst::FieldPtr {
@@ -722,6 +797,10 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             };
 
             let elem_val = lower_expr(cx, value);
+            let elem_val = match cx.node_types.get(&value.id).cloned() {
+                Some(et) => coerce(cx, elem_val, &et, &ty),
+                None => elem_val,
+            };
             let aggregate = is_aggregate_ty(&ty, &cx.enums);
             for index in 0..n {
                 let ptr = cx.fresh_reg();
@@ -799,6 +878,12 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 });
 
                 let elem_val = lower_expr(cx, element);
+                // an element written as `&gain` in a `[*any Tr; N]` still
+                // needs its vtable.
+                let elem_val = match cx.node_types.get(&element.id).cloned() {
+                    Some(et) => coerce(cx, elem_val, &et, &ty),
+                    None => elem_val,
+                };
                 // an aggregate element lands in inline storage: the slot *is* the
                 // element, so copy the produced aggregate into it rather than
                 // storing its pointer as one machine word (the old boxed
@@ -1062,6 +1147,12 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             let lhs = lower_expr(cx, left);
             let rhs = lower_expr(cx, right);
             let ty = cx.node_types[&left.id].clone();
+            // two `*any Tr` compare by the address they point at, not their vtables.
+            let (lhs, rhs, ty) = if ty.any_pointee().is_some() {
+                (any_data(cx, lhs), any_data(cx, rhs), opaque_ptr())
+            } else {
+                (lhs, rhs, ty)
+            };
             let dst = cx.fresh_reg();
             cx.emit(Inst::Binary { dst, op: *op, lhs, rhs, ty });
             Value::Reg(dst)
@@ -1073,6 +1164,69 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             let ExprNode::Var(name) = &func.value else { unreachable!() };
             let intrinsic = Intrinsic::lookup(name).unwrap();
             lower_intrinsic(cx, intrinsic, type_args, args)
+        }
+
+        // a call through a trait object: load the method from the vtable and
+        // call it with the data pointer as `self`.
+        ExprNode::Call { func, args, .. }
+            if matches!(&func.value, ExprNode::Access { .. }) && cx.any_calls.contains_key(&func.id) =>
+        {
+            let store_target = cx.store_target.take();
+            let ac = cx.any_calls[&func.id].clone();
+            let ExprNode::Access { base, .. } = &func.value else { unreachable!() };
+            cx.emit(Inst::Comment(format!("any call {}(...)", ac.method)));
+            // the fat pointer: the base itself, or what `*p` dereferences.
+            let fat = if ac.recv_is_ptr {
+                lower_expr(cx, base)
+            } else {
+                match &base.value {
+                    ExprNode::Unary { op: UnaryOp::Deref, operand } => lower_expr(cx, operand),
+                    _ => panic!("internal error: `any` receiver is neither `*any T` nor `*p`"),
+                }
+            };
+            let opaque = Type::Pointer(Box::new(Type::Opaque));
+            let (data, vt, slot, fnp) = (cx.fresh_reg(), cx.fresh_reg(), cx.fresh_reg(), cx.fresh_reg());
+            cx.emit(Inst::AnyPtrPart { dst: data, val: fat.clone(), index: 0 });
+            cx.emit(Inst::AnyPtrPart { dst: vt, val: fat, index: 1 });
+            cx.emit(Inst::TupleFieldPtr {
+                dst: slot, tuple_ty: super::ctx::vtable_ty(ac.slot + 1), base: vt,
+                field_index: super::ctx::VTABLE_FIRST_METHOD + ac.slot,
+            });
+            cx.emit(Inst::Load { dst: fnp, ptr: slot, ty: opaque.clone(), align: None });
+
+            let mut lowered_args: Vec<(Value, Type<'a>)> = Vec::with_capacity(args.len() + 1);
+            lowered_args.push((Value::Reg(data), opaque));
+            for (i, arg) in args.iter().enumerate() {
+                let arg_ty = cx.node_types[&arg.id].clone();
+                let val = lower_expr(cx, arg);
+                let param_ty = ac.param_tys[i].clone();
+                lowered_args.push((coerce(cx, val, &arg_ty, &param_ty), param_ty));
+            }
+            if cx.is_terminated() {
+                return Value::Const(Const::Undef);
+            }
+            let callee = Callee::Indirect(Value::Reg(fnp));
+            let return_type = ac.return_type.clone();
+            if return_type == Type::Never {
+                cx.emit(Inst::Call { dst: None, callee, args: lowered_args, return_type: Type::unit(), sret: None });
+                cx.terminate(Terminator::Unreachable);
+                return Value::Const(Const::Undef);
+            }
+            if is_aggregate_ty(&return_type, &cx.enums) {
+                let slot = store_target.unwrap_or_else(|| alloca_aggregate(cx, &return_type));
+                cx.emit(Inst::Call {
+                    dst: None, callee, args: lowered_args,
+                    return_type: Type::unit(), sret: Some((slot, return_type.clone())),
+                });
+                Value::Reg(slot)
+            } else if return_type.is_unit() {
+                cx.emit(Inst::Call { dst: None, callee, args: lowered_args, return_type, sret: None });
+                Value::Const(Const::Undef)
+            } else {
+                let dst = cx.fresh_reg();
+                cx.emit(Inst::Call { dst: Some(dst), callee, args: lowered_args, return_type, sret: None });
+                Value::Reg(dst)
+            }
         }
 
         // a receiver method call `recv.method(args)`, resolved by typecheck into

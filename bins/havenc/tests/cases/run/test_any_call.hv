@@ -1,0 +1,63 @@
+// Calls through `*any Tr`: supertrait methods, a generic impl, a coercion
+// inside a generic function, an array of trait objects, a struct return,
+// `(*p).m()`, and a call from a `without Alloc, IO` function.
+
+trait Named {
+    fn name(*self) -> str
+}
+trait Device: Named {
+    fn process(*self, x: f32) -> f32 without Alloc, IO
+    fn bump(*self)
+    fn stats(*self) -> Stats
+}
+struct Stats { calls: i32, last: f32, peak: f32 }
+
+struct Gain { g: f32, calls: i32 }
+extend Gain: Named {
+    fn name(*self) -> str = "gain"
+}
+extend Gain: Device {
+    fn process(*self, x: f32) -> f32 without Alloc, IO = x * self.g
+    fn bump(*self) { self.calls = self.calls + 1 }
+    fn stats(*self) -> Stats = Stats { calls: self.calls, last: self.g, peak: 9.5 }
+}
+
+struct Hold<T> { v: T, calls: i32 }
+extend Hold<T>: Named {
+    fn name(*self) -> str = "hold"
+}
+extend Hold<T>: Device {
+    fn process(*self, x: f32) -> f32 without Alloc, IO = x + 1.0
+    fn bump(*self) { self.calls = self.calls + 10 }
+    fn stats(*self) -> Stats = Stats { calls: self.calls, last: 0.0, peak: 1.0 }
+}
+
+fn as_device<T: Device>(x: *T) -> *any Device = x
+
+fn run(d: *any Device, x: f32) -> f32 without Alloc, IO = (*d).process(x)
+
+fn show(d: *any Device) {
+    d.bump()
+    let s = d.stats()
+    println(d.name())
+    println(s.calls)
+    println(d.process(2.0))
+}
+
+@export
+fn main() -> i32 {
+    let g = Gain { g: 3.0, calls: 0 }
+    let h = Hold::<i64> { v: 7i64, calls: 0 }
+    let devs: [*any Device; 2] = [as_device::<Gain>(&g), &h]
+    let i = 0
+    while i < 2 {
+        show(devs[i])
+        i = i + 1
+    }
+    show(devs[0])
+    println(g.calls)
+    let n: *any Named = &h
+    println(n.name())
+    println(run(devs[1], 4.5))
+    return 0
+}

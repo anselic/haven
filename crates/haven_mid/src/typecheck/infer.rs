@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use haven_common::ast::*;
 use crate::intrinsics::Intrinsic;
-use haven_common::defs::{DefId, Member};
-use super::context::{Context, GenericFnSig, MethodCall, RecvAdjust};
+use haven_common::defs::{deinstance, DefId, Member};
+use super::context::{AnyCall, Context, GenericFnSig, MethodCall, RecvAdjust, Unsize};
 use super::vars::{contains_var, VarKind};
 use super::generics::{writable, bind_generics, bind_turbofish, infer_method_targs, check_bounds, subst_param_type, check_generic_call, bind_struct_generics, check_const_scope, subst_self, infer_struct_type_args, infer_enum_type_args, TargSite, ResolvedGenerics};
 use super::enums::{enum_variant, split_enum_variant, enum_variant_ctor, check_variant_pattern};
@@ -157,6 +157,53 @@ fn method_signature<'a>(
 /// pointer-wrapped) type parameter or associated-type projection, dispatching
 /// through its declared trait bounds. Returns `Ok(None)` for a concrete type so
 /// the caller can use ordinary member resolution.
+/// Check a method call through a trait object and record it in `any_calls`
+/// under the callee `Access` node's id. `any_trait` has already passed the
+/// `any` checks, so the method takes `*self`, has no generics and doesn't
+/// name `Self` past the receiver.
+#[allow(clippy::too_many_arguments)]
+fn check_any_call<'a>(
+    cx: &mut Context<'a>,
+    any_trait: DefId,
+    recv_is_ptr: bool,
+    field: &'a str,
+    type_args: &[GenericArg<'a>],
+    args: &[Expr<'a>],
+    access_id: usize,
+    span: &Span,
+) -> Result<Type<'a>, Error> {
+    let methods = crate::typecheck::context::vtable_methods(&cx.traits, any_trait);
+    let Some(slot) = methods.iter().position(|(_, m)| *m == field) else {
+        return Err(Error::new(*span, format!(
+            "no method '{}' on `any {}`", field, cx.name_of(any_trait)))
+            .with_label(*span, "called here"));
+    };
+    let owner = methods[slot].0;
+    let sig = cx.traits[&owner].methods[field].clone();
+    if !type_args.is_empty() {
+        return Err(Error::new(*span, format!(
+            "trait method '{}' takes no generic arguments", field)));
+    }
+    if args.len() != sig.params.len() {
+        return Err(Error::new(*span, format!("method '{}' expects {} argument(s), got {}",
+            field, sig.params.len(), args.len())));
+    }
+    for (pty, arg) in sig.params.iter().zip(args) {
+        check_expr(cx, pty, arg)?;
+    }
+    cx.any_calls.insert(access_id, AnyCall {
+        trait_: any_trait,
+        owner,
+        method: field,
+        slot,
+        recv_is_ptr,
+        param_tys: sig.params.clone(),
+        return_type: sig.return_type.clone(),
+        effect_clause: sig.effect_clause.clone(),
+    });
+    Ok(sig.return_type)
+}
+
 fn resolve_bounded_method<'a>(
     cx: &mut Context<'a>,
     base_ty: &Type<'a>,
@@ -485,6 +532,10 @@ fn typecheck_intrinsic<'a>(
             if tys[0] == Type::Opaque {
                 return Err(Error::new(span, "cannot take the size of `opaque`"));
             }
+            if tys[0].is_any() {
+                return Err(Error::new(span, format!(
+                    "`{}` has no fixed size; use `size_of_val` on a pointer to one", cx.show(&tys[0]))));
+            }
             cx.node_types.insert(expr_id, Type::Uint64);
             Ok(Type::Uint64)
         }
@@ -492,6 +543,10 @@ fn typecheck_intrinsic<'a>(
             // alignof::<T>() -> u64. The type argument is validated by bind_generics.
             if tys[0] == Type::Opaque {
                 return Err(Error::new(span, "cannot take the alignment of `opaque`"));
+            }
+            if tys[0].is_any() {
+                return Err(Error::new(span, format!(
+                    "`{}` has no fixed alignment; use `align_of_val` on a pointer to one", cx.show(&tys[0]))));
             }
             cx.node_types.insert(expr_id, Type::Uint64);
             Ok(Type::Uint64)
@@ -509,6 +564,16 @@ fn typecheck_intrinsic<'a>(
             cx.node_types.insert(expr_id, target_ty.clone());
             Ok(target_ty)
         }
+        Intrinsic::SizeOfVal | Intrinsic::AlignOfVal => {
+            // size_of_val::<T>(p: *T) -> u64, and align_of_val alike
+            let ty = tys[0].clone();
+            if ty == Type::Opaque {
+                return Err(Error::new(span, format!("{}() can't measure `opaque`", intrinsic)));
+            }
+            expect_pointer_to(cx, intrinsic, &ty, &args[0], "first")?;
+            cx.node_types.insert(expr_id, Type::Uint64);
+            Ok(Type::Uint64)
+        }
         Intrinsic::PtrAddr => {
             // ptr_addr::<T>(ptr: *T) -> u64
             let ty = tys[0].clone();
@@ -517,6 +582,10 @@ fn typecheck_intrinsic<'a>(
             Ok(Type::Uint64)
         }
         Intrinsic::PtrWrite => {
+            if tys[0].is_any() {
+                return Err(Error::new(span, format!(
+                    "`{}` has no fixed size, so {}() can't move it", cx.show(&tys[0]), intrinsic)));
+            }
             // ptr_write::<T>(dst: *T, value: T) -> void
             let ty = tys[0].clone();
             expect_pointer_to(cx, intrinsic, &ty, &args[0], "first")?;
@@ -526,6 +595,10 @@ fn typecheck_intrinsic<'a>(
             Ok(Type::unit())
         }
         Intrinsic::PtrRead => {
+            if tys[0].is_any() {
+                return Err(Error::new(span, format!(
+                    "`{}` has no fixed size, so {}() can't move it", cx.show(&tys[0]), intrinsic)));
+            }
             // ptr_read::<T>(src: *T) -> T
             let ty = tys[0].clone();
             expect_pointer_to(cx, intrinsic, &ty, &args[0], "first")?;
@@ -1822,6 +1895,13 @@ pub(crate) fn check_expr<'a>(
             _ => false,
         };
 
+    // `*Foo` to `*any Tr`, or `Box<Foo>` to `Box<any Tr>`: the value gets a
+    // vtable on the way. Only where the target type is known, never inferred.
+    let compatible = compatible || match unsize_coercion(cx, &actual, &expected) {
+        Some(u) => { cx.unsize.insert(metadata.id, u); true }
+        None => false,
+    };
+
     if !compatible {
         // header stays short and the types go on the underline: a monomorphized
         // type name can be long enough on its own to wrap the header line.
@@ -1832,6 +1912,91 @@ pub(crate) fn check_expr<'a>(
 
     cx.node_types.insert(metadata.id, actual);
     Ok(())
+}
+
+/// Whether `actual` coerces to `expected` by adding a vtable, and what for.
+///
+/// `*Foo` coerces to `*any Tr` when `Foo: Tr`. A generic struct `S<T>` whose
+/// fields hold `T` only as `*T` (like `Box<T>`) coerces from `S<Foo>` to
+/// `S<any Tr>` the same way: each `*Foo` field becomes a `*any Tr`. A type
+/// that is itself an `any` gets no second vtable.
+fn unsize_coercion<'a>(cx: &Context<'a>, actual: &Type<'a>, expected: &Type<'a>) -> Option<Unsize<'a>> {
+    let ok = |from: &Type<'a>, tdef: DefId| -> Option<Unsize<'a>> {
+        if from.is_any() || contains_var(from) { return None }
+        cx.implements(from, tdef).then(|| Unsize { from: from.clone(), trait_: tdef })
+    };
+    match (actual, expected) {
+        (Type::Pointer(a), Type::Pointer(e)) => match &**e {
+            Type::Any(tdef) => ok(a, *tdef),
+            _ => None,
+        },
+        (Type::Named { .. }, Type::Named { .. }) => {
+            let a = deinstance(&cx.instances, actual);
+            let e = deinstance(&cx.instances, expected);
+            let (Type::Named { def: da, args: aa }, Type::Named { def: de, args: ae }) = (&a, &e) else { return None };
+            if da != de || aa.len() != 1 || ae.len() != 1 { return None }
+            let (GenericArg::Type(from), GenericArg::Type(Type::Any(tdef))) = (&aa[0], &ae[0]) else { return None };
+            let shape_ok = if cx.generic_structs.contains_key(da) {
+                holds_param_only_by_pointer(cx, *da)
+            } else {
+                // after mono the template is gone and both sides are flat
+                // instances: compare their fields one by one.
+                instance_fields_unsize(cx, actual, expected, from, *tdef)
+            };
+            if !shape_ok { return None }
+            ok(from, *tdef)
+        }
+        _ => None,
+    }
+}
+
+/// Whether two flat instances of one struct differ only in fields that are
+/// `*from` on one side and `*any tdef` on the other.
+fn instance_fields_unsize<'a>(cx: &Context<'a>, actual: &Type<'a>, expected: &Type<'a>, from: &Type<'a>, tdef: DefId) -> bool {
+    let (Type::Named { def: ia, .. }, Type::Named { def: ie, .. }) = (actual, expected) else { return false };
+    let (Some(fa), Some(fe)) = (cx.types.get(ia), cx.types.get(ie)) else { return false };
+    if fa.fields.len() != fe.fields.len() { return false }
+    let mut any_ptr = false;
+    for ((_, ta), (_, te)) in fa.fields.iter().zip(&fe.fields) {
+        if ta == te { continue }
+        match (ta, te) {
+            (Type::Pointer(pa), Type::Pointer(pe))
+                if &**pa == from && matches!(&**pe, Type::Any(d) if *d == tdef) => any_ptr = true,
+            _ => return false,
+        }
+    }
+    any_ptr
+}
+
+/// Whether the generic struct `def` has one type parameter and its fields
+/// mention it only as `*T`, so swapping `T` for an `any` type changes nothing
+/// but those pointers.
+fn holds_param_only_by_pointer(cx: &Context<'_>, def: DefId) -> bool {
+    let Some([GenericParam::Type { name, .. }]) = cx.generic_structs.get(&def).map(|v| v.as_slice()) else {
+        return false;
+    };
+    let Some(info) = cx.types.get(&def) else { return false };
+    fn mentions(ty: &Type<'_>, p: &str) -> bool {
+        match ty {
+            Type::Param(n) => *n == p,
+            Type::Pointer(i) | Type::Slice(i) | Type::Array(i, _) | Type::Simd(i, _) => mentions(i, p),
+            Type::Tuple(fs) => fs.iter().any(|f| mentions(f, p)),
+            Type::Function { params, return_type, .. } =>
+                params.iter().any(|t| mentions(t, p)) || mentions(return_type, p),
+            Type::Named { args, .. } => args.iter().any(|a| matches!(a, GenericArg::Type(t) if mentions(t, p))),
+            Type::Projection { base, .. } => mentions(base, p),
+            _ => false,
+        }
+    }
+    let mut any_ptr = false;
+    for (_, fty) in &info.fields {
+        match fty {
+            Type::Pointer(inner) if matches!(&**inner, Type::Param(n) if n == name) => any_ptr = true,
+            other if mentions(other, name) => return false,
+            _ => {}
+        }
+    }
+    any_ptr
 }
 
 /// The type of `expr`, with every inference variable already decided
@@ -2054,7 +2219,28 @@ fn infer_node<'a>(
         },
 
         ExprNode::Unary { op, operand } => {
+            // only this `*` may yield an `any Tr` place, never one inside it.
+            let any_ok = std::mem::take(&mut cx.any_deref_ok);
+            // `&*p` names the place without reading it, so `p` may point to an
+            // `any Tr` (`let d: *any Tr = &*boxed`).
+            if *op == UnaryOp::AddrOf
+                && matches!(operand.value, ExprNode::Unary { op: UnaryOp::Deref, .. })
+            {
+                cx.any_deref_ok = true;
+            }
             let operand_ty = infer(cx, operand)?;
+            if *op == UnaryOp::Deref && !any_ok {
+                let target = match &operand_ty {
+                    Type::Pointer(inner) => Some((**inner).clone()),
+                    _ => deref_target(cx, &operand_ty),
+                };
+                if let Some(t @ Type::Any(_)) = target {
+                    return Err(Error::new(span, format!(
+                        "`{}` has no fixed size, so it can't be read by value", cx.show(&t)))
+                        .with_label(span, "dereferenced here")
+                        .with_note("call a method on it instead: `p.method()` or `(*p).method()`"));
+                }
+            }
             match op {
                 UnaryOp::AddrOf => {
                     // `&place` yields the place's address. `&<temporary>` (a call
@@ -2283,7 +2469,11 @@ fn infer_node<'a>(
             // falls through to the ordinary access-then-call path below (which
             // handles a function-pointer struct field called as `x.f()`).
             if let ExprNode::Access { base, field } = &func.value {
-                let base_ty = infer(cx, base)?;
+                // `(*p).m()` may reach an `any Tr` place through the `*`.
+                cx.any_deref_ok = matches!(&base.value, ExprNode::Unary { op: UnaryOp::Deref, .. });
+                let base_ty = infer(cx, base);
+                cx.any_deref_ok = false;
+                let base_ty = base_ty?;
                 let base_ty = cx.normalize_type(&base_ty)
                     .map_err(|message| Error::new(span, message))?;
                 // a field of that name keeps the call on the field path below
@@ -2295,6 +2485,17 @@ fn infer_node<'a>(
                 let mut recv_ty = base_ty.clone();
                 let mut derefs: u32 = 0;
                 loop {
+                    // a trait-object receiver: `p.m(...)` where `p: *any Tr`, or
+                    // the `any Tr` behind a `Box` (reached through `Deref`).
+                    let subject = match &recv_ty { Type::Pointer(inner) => inner.as_ref(), t => t };
+                    if let Type::Any(tdef) = subject {
+                        let tdef = *tdef;
+                        let recv_is_ptr = matches!(&recv_ty, Type::Pointer(_));
+                        let ret = check_any_call(cx, tdef, recv_is_ptr, field, type_args, args, func.id, &span)?;
+                        record_autoderef(cx, func.id, derefs);
+                        cx.node_types.insert(metadata.id, ret.clone());
+                        return Ok(ret);
+                    }
                     // a bounded type-param receiver: `x.m(...)` where `x: T` (or
                     // `*T`) and `T: SomeTrait`. Resolve through the bound and yield
                     // the trait method's result type. The generic body itself is

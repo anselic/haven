@@ -170,8 +170,10 @@ impl TyHead {
             // `!` has no values, so it never dispatches a method and never
             // carries one - like a bare type parameter.
             // an inference variable has no head until it is solved.
+            // a trait object carries its trait's methods through its vtable,
+            // not through an `extend` block.
             Type::Param(_) | Type::Projection { .. } | Type::Path { .. } | Type::Never
-            | Type::Var(_) => return None,
+            | Type::Var(_) | Type::Any(_) | Type::AnyPath { .. } => return None,
         })
     }
 

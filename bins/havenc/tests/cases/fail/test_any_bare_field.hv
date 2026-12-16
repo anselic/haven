@@ -1,0 +1,7 @@
+//@ error: `any Shape` has no fixed size; use `*any Shape` or `Box<any Shape>`
+
+trait Shape { fn area(*self) -> i32 }
+
+struct Holder { s: any Shape }
+
+@export fn main() -> i32 { return 0 }

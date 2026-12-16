@@ -1,0 +1,55 @@
+// A struct holding its `T` only behind a pointer coerces from `Ref<Foo>` to
+// `Ref<any Tr>` wherever the target type is written: let, argument,
+// return, assignment and struct field. Calls also reach the value through
+// `Deref`.
+
+trait Named {
+    fn name(*self) -> str
+}
+struct A { x: i32 }
+extend A: Named { fn name(*self) -> str = "a" }
+struct B { y: i64 }
+extend B: Named { fn name(*self) -> str = "b" }
+
+struct Ref<T> { tag: i32, p: *T }
+extend Ref<T>: Deref {
+    type Target = T
+    fn deref(*self) -> *T = self.p
+}
+
+struct Pair { left: Ref<any Named>, right: *any Named }
+
+fn take(r: Ref<any Named>) -> i32 {
+    println(r.p.name())
+    println(r.name())
+    return r.tag
+}
+
+fn mk(a: *A) -> Ref<any Named> = Ref::<A> { tag: 1, p: a }
+fn mk2(b: *B) -> Ref<any Named> {
+    return Ref::<B> { tag: 2, p: b }
+}
+
+@export
+fn main() -> i32 {
+    let a = A { x: 1 }
+    let b = B { y: 2i64 }
+    let r: Ref<any Named> = Ref::<A> { tag: 5, p: &a }
+    println(take(r))
+    println(take(Ref::<B> { tag: 6, p: &b }))
+    let q = Ref::<A> { tag: 7, p: &a }
+    println(take(q))
+    let s = mk(&a)
+    println(s.p.name())
+    s = mk2(&b)
+    println(s.name())
+    s = Ref::<A> { tag: 3, p: &a }
+    println(s.tag)
+    println(s.name())
+    let pr = Pair { left: Ref::<B> { tag: 4, p: &b }, right: &a }
+    println(pr.left.p.name())
+    println(pr.right.name())
+    pr.right = &b
+    println(pr.right.name())
+    return 0
+}

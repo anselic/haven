@@ -290,6 +290,10 @@ pub struct LowerCtx<'a> {
     /// `Call` node id. Lowered to a direct call with the adjusted receiver
     /// prepended to the args.
     pub method_calls: HashMap<usize, crate::typecheck::MethodCall<'a>>, // from typecheck
+    /// Method calls through a trait object, keyed by the callee `Access` node.
+    pub any_calls: HashMap<usize, crate::typecheck::AnyCall<'a>>, // from typecheck
+    /// The vtables built by monomorphization.
+    pub vtables: Vec<crate::typecheck::Vtable<'a>>,
     pub current_return_type: Type<'a>,        // return type of the function being lowered
     pub sret_param: Option<Register>,         // out-pointer slot, if the current fn returns a struct
     /// When set, the next struct/array literal lowered fills this pre-allocated
@@ -429,9 +433,61 @@ pub(crate) fn coerce<'a>(cx: &mut LowerCtx<'a>, val: Value, from_ty: &Type<'a>, 
             });
             Value::Reg(fat1)
         }
+        // `*Foo` -> `*any Tr`: pair the pointer with `Foo`'s vtable.
+        (Type::Pointer(inner), Type::Pointer(target)) if !inner.is_any() => match &**target {
+            Type::Any(tr) => make_any_ptr(cx, val, inner, *tr),
+            _ => val,
+        },
+        // `Box<Foo>` -> `Box<any Tr>`: a fresh struct whose `*Foo` fields
+        // become `*any Tr`, the rest copied across.
+        (Type::Named { def: da, .. }, Type::Named { def: de, .. }) if da != de => {
+            let (Some(fa), Some(fe)) = (cx.types.get(da), cx.types.get(de)) else { return val };
+            let (fa, fe) = (fa.fields.clone(), fe.fields.clone());
+            let unsizes = fa.len() == fe.len() && fa.iter().zip(&fe).all(|((_, a), (_, e))| {
+                a == e || matches!((a, e), (Type::Pointer(pa), Type::Pointer(pe)) if !pa.is_any() && pe.is_any())
+            });
+            let Value::Reg(src) = val else { return val };
+            if !unsizes { return val }
+            let dst = cx.fresh_reg();
+            cx.emit(Inst::AllocaStruct { dst, def: *de, align: None });
+            for (i, ((_, a), (_, e))) in fa.iter().zip(&fe).enumerate() {
+                let (sp, dp, v) = (cx.fresh_reg(), cx.fresh_reg(), cx.fresh_reg());
+                cx.emit(Inst::FieldPtr { dst: sp, struct_def: *da, base: src, field_index: i });
+                cx.emit(Inst::Load { dst: v, ptr: sp, ty: a.clone(), align: None });
+                let v = coerce(cx, Value::Reg(v), a, e);
+                cx.emit(Inst::FieldPtr { dst: dp, struct_def: *de, base: dst, field_index: i });
+                cx.emit(Inst::Store { ptr: dp, val: v, ty: e.clone(), align: None });
+            }
+            Value::Reg(dst)
+        }
         _ => val,
     }
 }
+
+/// Build the `*any Tr` for data pointer `data: *from`.
+fn make_any_ptr<'a>(cx: &mut LowerCtx<'a>, data: Value, from: &Type<'a>, tr: DefId) -> Value {
+    let Some(vt) = crate::typecheck::Vtable::find(&cx.vtables, from, tr) else {
+        panic!("internal error: no vtable for `{}` as an `any` type", from);
+    };
+    let name = vt.symbol;
+    let vreg = cx.fresh_reg();
+    cx.emit(Inst::GlobalPtr { dst: vreg, name });
+    let dst = cx.fresh_reg();
+    cx.emit(Inst::MakeAnyPtr { dst, data, vtable: Value::Reg(vreg) });
+    Value::Reg(dst)
+}
+
+/// The type a vtable is laid out as: `{ u64 size, u64 align, *opaque drop,
+/// *opaque m0, ... }` with `methods` method slots.
+pub(crate) fn vtable_ty<'a>(methods: usize) -> Type<'a> {
+    let ptr = || Type::Pointer(Box::new(Type::Opaque));
+    let mut fields = vec![Type::Uint64, Type::Uint64, ptr()];
+    fields.extend((0..methods).map(|_| ptr()));
+    Type::Tuple(fields)
+}
+
+/// The slot of method `i` in a vtable.
+pub(crate) const VTABLE_FIRST_METHOD: usize = 3;
 
 /// Pulls a concrete type from a turbofish type argument. Type params are skipped
 /// in lowering (generic functions aren't monomorphized), so these are concrete.

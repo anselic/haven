@@ -1,0 +1,7 @@
+//@ error: has no fixed size, so ptr_read() can't move it
+
+trait Processor { fn process(*self, x: f32) -> f32 }
+
+fn take(p: *any Processor) { let x = ptr_read::<any Processor>(p) }
+
+@export fn main() -> i32 { return 0 }

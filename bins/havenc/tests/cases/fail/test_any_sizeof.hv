@@ -1,0 +1,8 @@
+//@ error: `any Processor` has no fixed size; use `size_of_val` on a pointer to one
+
+trait Processor { fn process(*self, x: f32) -> f32 }
+
+@export fn main() -> i32 {
+    println(sizeof::<any Processor>())
+    return 0
+}

@@ -1,0 +1,17 @@
+// `any` is only a keyword in type position, before a name: as a variable,
+// a function and a method (`Iterator::any`) it is still a plain name.
+
+import std/iter { range }
+
+fn any(x: i32) -> bool = x > 0
+fn big(x: *i64) -> bool = *x > 4
+
+@export
+fn main() -> i32 {
+    if any(3) { println("positive") }
+    let r = range(1, 10)
+    if r.any(big) { println("found") }
+    let any = 3
+    println(any)
+    return 0
+}

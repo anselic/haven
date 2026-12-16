@@ -1070,6 +1070,18 @@ impl<'t, 'a> Parser<'t, 'a> {
                     Err(n) => Ok(Type::Array(inner, ConstVal::Param(n))),
                 }
             }
+            // `any Trait`: a trait object. `any` is contextual: it is only a
+            // keyword here, in type position, and only when a name follows, so
+            // `iter.any(...)` and a type named `any` still work.
+            Some(Token::Var("any")) if matches!(self.peek_at(1), Some(Token::Var(_))) => {
+                self.pos += 1;
+                let path = self.path("a trait name after `any`")?;
+                if self.at(&Token::BinaryOp(BinaryOp::Lt)) {
+                    return Err(SyntaxError::new(self.here(),
+                        "a generic trait can't be used with `any` yet"));
+                }
+                Ok(Type::AnyPath { path, span: Loc(self.span_from(start)) })
+            }
             Some(Token::Var(_)) => self.named_ty(),
             _ => Err(self.expected("a type")),
         }

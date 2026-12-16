@@ -465,6 +465,16 @@ pub enum Type<'a> {
     /// bounds declares `Item`, and a concrete projection is normalized through
     /// the matching impl before monomorphized code reaches layout/codegen.
     Projection { base: Box<Self>, trait_: Option<DefId>, assoc: &'a str },
+    /// PRE-RESOLUTION ONLY: a trait object type `any Trait` as the parser saw
+    /// it. Name resolution rewrites it to [`Type::Any`] once the trait is found.
+    /// `any` is a contextual keyword: it means this only in type position and
+    /// only when a trait path follows it.
+    AnyPath { path: Path<'a>, span: Loc },
+    /// A trait object type, `any Trait`: some value whose concrete type is not
+    /// known statically, only that it implements the trait (`def`). It has no
+    /// fixed size, so it is only valid behind a pointer (`*any Trait`, a fat
+    /// pointer of data + vtable) or as the argument of `Box` (`Box<any Trait>`).
+    Any(DefId),
     /// TYPECHECK ONLY: an inference variable, a type not yet known that later
     /// uses will decide (`let f = id` before `f(32)` says `T` is an integer).
     /// The index is into the checker's per-function variable table. Every one
@@ -478,6 +488,20 @@ impl<'a> Type<'a> {
     /// The unit type `()`, represented as the 0-element tuple.
     pub fn unit() -> Self {
         Type::Tuple(Vec::new())
+    }
+
+    /// Whether this is a trait object `any Trait` (resolved or not), the
+    /// pointee that makes a pointer fat.
+    pub fn is_any(&self) -> bool {
+        matches!(self, Type::Any(_) | Type::AnyPath { .. })
+    }
+
+    /// The trait of a fat pointer `*any Trait`, if this is one.
+    pub fn any_pointee(&self) -> Option<DefId> {
+        match self {
+            Type::Pointer(inner) => match inner.as_ref() { Type::Any(def) => Some(*def), _ => None },
+            _ => None,
+        }
     }
 
     /// Whether this is the unit type `()`.
@@ -583,6 +607,8 @@ impl<'a> Display for Type<'a> {
             Param(name) => write!(f, "{}", name),
             Var(_) => write!(f, "_"),
             Projection { base, assoc, .. } => write!(f, "{}::{}", base, assoc),
+            AnyPath { path, .. } => write!(f, "any {}", path),
+            Any(def) => write!(f, "any #{}", def.0),
         }
     }
 }
@@ -1738,6 +1764,9 @@ fn implements_inner<'a>(
                 return fields.iter()
                     .all(|f| implements_inner(impls, scope, copy_trait, f, trait_, visiting));
             }
+            // a trait object has no value of its own to copy; `*any T` is a
+            // pointer and was answered above.
+            Type::Any(_) | Type::AnyPath { .. } => return false,
             Type::Named { .. } | Type::Path { .. } | Type::Projection { .. } | Type::Var(_) | Type::Param(_) => {}
         }
     }

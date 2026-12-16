@@ -1,0 +1,66 @@
+// `Box<any Tr>`: calls through Deref, a Vec of boxed trait objects, each
+// value's own destructor on drop, a zero-sized type, and `==` on fat pointers.
+
+trait Processor {
+    fn process(*self, x: f32) -> f32 without Alloc, IO
+    fn label(*self) -> String
+}
+
+struct Gain { g: f32 }
+extend Gain: Processor {
+    fn process(*self, x: f32) -> f32 without Alloc, IO = x * self.g
+    fn label(*self) -> String = String::from_str("gain")
+}
+
+// owns a heap value, so dropping it must run its destructor
+struct Delay { buf: Vec<f32>, name: String }
+extend Delay: Processor {
+    fn process(*self, x: f32) -> f32 without Alloc, IO = x + 0.5
+    fn label(*self) -> String = self.name.clone()
+}
+extend Delay: Delete {
+    fn delete(*self) { println("drop delay") }
+}
+
+struct Mute {}
+extend Mute: Processor {
+    fn process(*self, x: f32) -> f32 without Alloc, IO = 0.0
+    fn label(*self) -> String = String::from_str("mute")
+}
+extend Mute: Delete {
+    fn delete(*self) { println("drop mute") }
+}
+
+fn chain(devs: *Vec<Box<any Processor>>, x: f32) -> f32 {
+    let y = x
+    let i = 0u64
+    while i < devs.len() {
+        y = devs.as_slice()[i].process(y)
+        i = i + 1u64
+    }
+    return y
+}
+
+@export
+fn main() -> i32 {
+    let one: Box<any Processor> = Box::new(Gain { g: 2.0 })
+    println(one.process(3.0))
+    println(one.label())
+
+    let devs: Vec<Box<any Processor>> = Vec::new()
+    devs.push(Box::new(Gain { g: 4.0 }))
+    let v: Vec<f32> = Vec::new()
+    v.push(1.0)
+    devs.push(Box::new(Delay { buf: v, name: String::from_str("delay") }))
+    devs.push(Box::new(Mute {}))
+    println(chain(&devs, 1.0))
+    println(devs.len())
+    println(devs.as_slice()[1u64].label())
+
+    let a: *any Processor = &*one
+    let b: *any Processor = &*one
+    println(a == b)
+    println(a == &*devs.as_slice()[0u64])
+    println("end")
+    return 0
+}

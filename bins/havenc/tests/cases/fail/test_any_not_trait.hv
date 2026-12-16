@@ -1,0 +1,7 @@
+//@ error: 'Point' is not a trait; `any` must be followed by a trait name
+
+struct Point { x: i32 }
+
+fn take(p: *any Point) {}
+
+@export fn main() -> i32 { return 0 }

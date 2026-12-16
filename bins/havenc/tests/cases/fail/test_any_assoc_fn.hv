@@ -1,0 +1,8 @@
+//@ error: method 'new' (from supertrait 'Make') has no `self`
+
+trait Make { fn new() -> i32 }
+trait Shape: Make { fn area(*self) -> i32 }
+
+fn take(p: *any Shape) {}
+
+@export fn main() -> i32 { return 0 }

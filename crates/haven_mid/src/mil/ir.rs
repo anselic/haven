@@ -117,6 +117,10 @@ pub enum Inst<'a> {
     InsertValue { dst: Register, elem: Value, ty: Type<'a>, val: Value, index: usize },
     // %dst = extractvalue %val, index (for extracting from fat pointer struct, e.g. data pointer or length)
     ExtractValue { dst: Register, val: Value, index: usize },
+    // %dst = { ptr data, ptr vtable }: a `*any Tr` built from its two halves
+    MakeAnyPtr { dst: Register, data: Value, vtable: Value },
+    // %dst = extractvalue { ptr, ptr } %val, index: 0 the data, 1 the vtable
+    AnyPtrPart { dst: Register, val: Value, index: usize },
     // %dst = getelementptr %Name, ptr %base, i32 0, i32 <field_index>
     FieldPtr { dst: Register, struct_def: DefId, base: Register, field_index: usize },
     TupleFieldPtr { dst: Register, tuple_ty: Type<'a>, base: Register, field_index: usize },

@@ -1,0 +1,7 @@
+//@ error: no method 'volume' on `any Shape`
+
+trait Shape { fn area(*self) -> i32 }
+
+fn take(p: *any Shape) -> i32 = p.volume()
+
+@export fn main() -> i32 { return 0 }

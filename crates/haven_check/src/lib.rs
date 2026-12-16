@@ -145,9 +145,10 @@ pub fn concretize<'a>(program: &mut Program<'a>, arena: &'a Bump)
     // mono extends `defs` with one entry per instance it mints, which is what
     // lets the second typecheck below match a match-arm pattern (which names
     // the template) against a scrutinee whose type names the instance.
-    let mut concrete = mono::monomorphize(
+    let (mut concrete, vtables) = mono::monomorphize(
         ast, defs, arena, &template_cx.node_types, &template_cx.inferred_type_args,
         &template_cx.variant_enums, &template_cx.autoderefs, impls,
+        &template_cx.traits, &template_cx.unsize,
     ).map_err(|e| errors("Monomorphization error", &[e]))?;
 
     // mono dropped every trait node and substituted every bounded type param,
@@ -158,6 +159,13 @@ pub fn concretize<'a>(program: &mut Program<'a>, arena: &'a Bump)
     // TODO: this re-checks the whole program (prelude, std, every concrete fn)
     // from scratch, when only the new instances need checking.
     let mut cx = typecheck::Context::new();
+    // the trait nodes are gone, but a call through an `any Tr` still needs
+    // `Tr`'s method signatures to find its vtable slot and effect clause.
+    cx.traits = template_cx.traits.clone();
+    // and the conformance records, so `*Foo` -> `*any Tr` is still known to
+    // hold (they are keyed on templates, which `implements` looks through to).
+    cx.impls = template_cx.impls.clone();
+    cx.vtables = vtables;
     let errs = typecheck::typecheck_program(&mut cx, &concrete, &[], defs);
     if !errs.is_empty() {
         return Err(errors("Typecheck error", &errs));
@@ -170,7 +178,7 @@ pub fn concretize<'a>(program: &mut Program<'a>, arena: &'a Bump)
     own::ownership_check(&mut concrete, &mut cx, defs.lang().delete, defs.lang().copy, impls)
         .map_err(|errs| errors("Ownership error", &errs))?;
 
-    effects::check_program(&concrete, defs, &cx.node_types)
+    effects::check_program(&concrete, defs, &cx)
         .map_err(|errs| errors("Check error", &errs))?;
 
     Ok(Concrete { ast: concrete, cx })

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use haven_common::ast::*;
+use haven_common::defs::DefId;
 use crate::intrinsics::{Intrinsic, IntrinsicSig, TyConstraint, ConstBound};
 use super::context::{Context, GenericFnSig, param_names};
 use super::vars::{contains_var, VarKind};
@@ -24,7 +25,7 @@ fn check_type_arg<'a>(
     span: &Span,
 ) -> Result<Type<'a>, Error> {
     let ty = ty.clone();
-    if let Err(msg) = check_type_resolves(cx, &ty) {
+    if let Err(msg) = check_type_arg_resolves(cx, &ty) {
         return Err(Error::new(*span, format!("{}(): {}", intrinsic, msg)));
     }
     match kind {
@@ -237,7 +238,7 @@ pub(crate) fn bind_turbofish<'a>(
                 // resolve against the caller's own type params (a generic body
                 // can forward its `T`), then check any structs exist.
                 let ty = ty.clone();
-                if let Err(msg) = check_type_resolves(cx, &ty) {
+                if let Err(msg) = check_type_arg_resolves(cx, &ty) {
                     return Err(Error::new(*span, format!("{}(): {}", name, msg)));
                 }
                 type_bindings.insert(pname, ty);
@@ -415,7 +416,20 @@ fn infer_type_args<'a>(
     let params = param_names(&sig.generics);
     let mut u = seed;
     if let Some(hint) = hint {
+        let before = u.clone();
         unify_hint(&sig.return_type, hint, &params, &mut u);
+        // `let b: Box<any P> = Box::new(Gain {..})`: the hint would bind `T`
+        // to `any P` and then reject the `Gain` argument. When an argument
+        // decides the parameter, let it, and leave the `Box<Gain>` result to
+        // the unsize coercion.
+        for p in &params {
+            if before.types.contains_key(p) { continue }
+            if u.types.get(p).is_some_and(|t| t.is_any())
+                && sig.params.iter().any(|pt| mentions_param(pt, &[*p]))
+            {
+                u.types.remove(p);
+            }
+        }
     }
     for (param_ty, arg) in sig.params.iter().zip(args) {
         let arg_ty = infer(cx, arg)?;
@@ -659,7 +673,7 @@ pub(crate) fn bind_struct_generics<'a>(
         match (gp, ga) {
             (GenericParam::Type { name: pname, .. }, GenericArg::Type(ty)) => {
                 let ty = ty.clone();
-                if let Err(msg) = check_type_resolves(cx, &ty) {
+                if let Err(msg) = check_type_arg_resolves(cx, &ty) {
                     return Err(Error::new(*span, format!("struct '{}': {}", name, msg)));
                 }
                 type_subst.insert(pname, ty.clone());
@@ -817,6 +831,73 @@ pub(crate) fn check_const_scope<'a>(in_scope: &[&'a str], ty: &Type<'a>) -> Resu
 /// named type no longer says which it is - that is a property of its definition
 /// - so one walk covers both, and the only thing the two cases still disagree
 /// about is the word to use in the message.
+/// Like [`check_type_resolves`], for a generic type argument: there a bare
+/// `any Trait` is allowed (`Box<any P>`). Whether the generic code can work with
+/// a type that has no fixed size is checked when it is instantiated.
+pub(crate) fn check_type_arg_resolves<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Result<(), String> {
+    match ty {
+        Type::Any(def) => check_any_trait(cx, *def),
+        _ => check_type_resolves(cx, ty),
+    }
+}
+
+/// `any X` must name a trait that can be called through a vtable: every
+/// method (its supertraits' included) takes `*self`, has no generic
+/// parameters of its own and doesn't name `Self` past the receiver, and no
+/// trait in the chain declares associated types.
+fn check_any_trait<'a>(cx: &Context<'a>, def: DefId) -> Result<(), String> {
+    if !cx.traits.contains_key(&def) {
+        return Err(format!("'{}' is not a trait; `any` must be followed by a trait name", cx.name_of(def)));
+    }
+    let named = cx.name_of(def);
+    for (owner, method) in super::context::vtable_methods(&cx.traits, def) {
+        let sig = &cx.traits[&owner].methods[method];
+        let why = if sig.receiver != Receiver::Pointer {
+            Some(match sig.receiver {
+                Receiver::Associated => "has no `self`",
+                _ => "takes `self` by value",
+            })
+        } else if !sig.generics.is_empty() {
+            Some("has generic parameters")
+        } else if sig.params.iter().chain(std::iter::once(&sig.return_type)).any(mentions_self) {
+            Some("uses `Self` outside the receiver")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            let whose = if owner == def { String::new() }
+                else { format!(" (from supertrait '{}')", cx.name_of(owner)) };
+            return Err(format!(
+                "trait '{}' can't be used with `any`: method '{}'{} {}; every method must take `*self`, \
+                 have no generic parameters and not use `Self` past the receiver",
+                named, method, whose, why));
+        }
+    }
+    for tr in super::context::expand_supertraits(&cx.traits, [def]) {
+        if !cx.traits[&tr].assoc_types.is_empty() {
+            return Err(format!(
+                "trait '{}' can't be used with `any` yet: '{}' declares associated types",
+                named, cx.name_of(tr)));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `ty` names `Self` anywhere.
+fn mentions_self(ty: &Type<'_>) -> bool {
+    match ty {
+        Type::Param(n) => *n == "Self",
+        Type::Pointer(i) | Type::Slice(i) | Type::Array(i, _) | Type::Simd(i, _) => mentions_self(i),
+        Type::Tuple(fs) => fs.iter().any(mentions_self),
+        Type::Function { params, return_type, .. } =>
+            params.iter().any(mentions_self) || mentions_self(return_type),
+        Type::Named { args, .. } | Type::Path { args, .. } => args.iter().any(|a|
+            matches!(a, GenericArg::Type(t) if mentions_self(t))),
+        Type::Projection { base, .. } => mentions_self(base),
+        _ => false,
+    }
+}
+
 pub(crate) fn check_type_resolves<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Result<(), String> {
     match ty {
         Type::Named { def, args } => {
@@ -825,8 +906,9 @@ pub(crate) fn check_type_resolves<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Result
                 return Err(format!("unknown type '{}'", cx.name_of(*def)));
             }
             // recurse into type arguments (`Option<Unknown>` must still error).
+            // A type argument may be a bare `any Trait` (`Box<any P>`).
             for a in args {
-                if let GenericArg::Type(t) = a { check_type_resolves(cx, t)?; }
+                if let GenericArg::Type(t) = a { check_type_arg_resolves(cx, t)?; }
             }
             let kind = if is_enum { "enum" } else { "struct" };
             let name = cx.name_of(*def);
@@ -876,6 +958,13 @@ pub(crate) fn check_type_resolves<'a>(cx: &Context<'a>, ty: &Type<'a>) -> Result
             Ok(())
         }
         Type::Pointer(inner) if **inner == Type::Opaque => Ok(()),
+        // `*any Trait`: a fat pointer, the one place a bare `any` may stand.
+        Type::Pointer(inner) if let Type::Any(def) = &**inner => check_any_trait(cx, *def),
+        Type::Any(def) => {
+            check_any_trait(cx, *def)?;
+            let shown = cx.show(ty);
+            Err(format!("`{}` has no fixed size; use `*{}` or `Box<{}>`", shown, shown, shown))
+        }
         Type::Opaque => Err("`opaque` can only be used behind a pointer (`*opaque`)".to_string()),
         Type::Pointer(inner)
         | Type::Array(inner, _)

@@ -2,7 +2,7 @@ use haven_common::ast::*;
 use haven_common::defs::{DefId, Defs, Instances, MemberTable};
 use crate::intrinsics::Intrinsic;
 use crate::mono::{concrete_method_name, template_method_name};
-use crate::typecheck::{Context as TypecheckContext, TraitDef};
+use crate::typecheck::{AnyCall, Context as TypecheckContext, TraitDef};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod summary;
@@ -97,6 +97,9 @@ enum CallTarget<'a> {
         method: &'a str,
         bound: IndirectBound,
     },
+    /// Dropping a value through `*any Tr` (`drop_in_place` on one), which runs
+    /// whatever destructor the value's type has: effects unknown and open.
+    AnyDrop,
 }
 
 /// Everything needed to resolve a `recv.m()` or `T::m()` to the target it calls.
@@ -110,6 +113,9 @@ struct Resolve<'p, 'a> {
     /// `T::assoc()`) resolve against the trait method's effect contract, and
     /// generic method calls resolve to their template symbols.
     traits: Option<&'p HashMap<DefId, TraitDef<'a>>>,
+    /// Calls through a trait object, by callee `Access` node id. Such a call
+    /// has exactly the trait method's declared effect clause.
+    any_calls: &'p HashMap<usize, AnyCall<'a>>,
 }
 
 /// What the callee position of a `Call` resolves to for the call graph.
@@ -164,6 +170,26 @@ fn indirect_callee<'a>(func: &Expr<'a>, r: &Resolve<'_, 'a>) -> Callee<'a> {
     Callee::Target(CallTarget::Indirect(IndirectBound::from_clause(clause)))
 }
 
+/// [`classify_callee`], plus the one intrinsic that runs user code:
+/// `drop_in_place::<any Tr>` calls whatever destructor the vtable holds, so
+/// it may do anything.
+fn classify_call<'a>(
+    func: &Expr<'a>,
+    args: &[Expr<'a>],
+    locals: &[&'a str],
+    bounds: &HashMap<&'a str, Vec<DefId>>,
+    r: &Resolve<'_, 'a>,
+) -> Callee<'a> {
+    if let ExprNode::Var(name) = &func.value
+        && !locals.contains(name)
+        && Intrinsic::lookup(name) == Some(Intrinsic::DropInPlace)
+        && args.first().and_then(|a| r.node_types.get(&a.id)).is_some_and(|t| t.any_pointee().is_some())
+    {
+        return Callee::Target(CallTarget::AnyDrop);
+    }
+    classify_callee(func, locals, bounds, r)
+}
+
 /// A bare name is not always a direct call: a local can shadow the
 /// function, which makes the callee a value.
 /// Method calls go through the member table (or trait bounds pre-mono) so they
@@ -194,6 +220,13 @@ fn classify_callee<'a>(
             }
         }
         ExprNode::Access { base, field } => {
+            if let Some(ac) = r.any_calls.get(&func.id) {
+                return Callee::Target(CallTarget::TraitMethod {
+                    trait_def: ac.owner,
+                    method: ac.method,
+                    bound: IndirectBound::from_clause(ac.effect_clause.as_ref()),
+                });
+            }
             if let Some(ty) = r.node_types.get(&base.id) {
                 if let Some(traits) = r.traits {
                     let subject = match ty {
@@ -262,7 +295,7 @@ fn dirty_calls_expr<'a>(
             // receiver, as well as calls nested in a computed function value.
             dirty.extend(dirty_calls_expr(conforming, locals, bounds, r, func));
 
-            if let Callee::Target(target) = classify_callee(func, locals, bounds, r)
+            if let Callee::Target(target) = classify_call(func, args, locals, bounds, r)
                 && !conforming(target)
             {
                 dirty.push((target, func.span));
@@ -378,7 +411,7 @@ fn collect_calls_expr<'a>(
 ) {
     match &e.value {
         ExprNode::Call { func, args, .. } => {
-            if let Callee::Target(target) = classify_callee(func, locals, bounds, r) {
+            if let Callee::Target(target) = classify_call(func, args, locals, bounds, r) {
                 calls.insert(target);
             }
             collect_calls_expr(calls, locals, bounds, r, func);
@@ -560,6 +593,7 @@ fn target_summary(summaries: &SummaryMap<'_>, target: CallTarget<'_>) -> EffectS
     match target {
         CallTarget::Named(name) => summary_of(summaries, name),
         CallTarget::Indirect(bound) | CallTarget::TraitMethod { bound, .. } => bound.summary(),
+        CallTarget::AnyDrop => IndirectBound::Open.summary(),
     }
 }
 
@@ -623,13 +657,14 @@ fn blame_chain<'a>(
 pub fn check_program<'a>(
     program: &[TopLevel<'a>],
     defs: &Defs<'a>,
-    node_types: &HashMap<usize, Type<'a>>,
+    cx: &TypecheckContext<'a>,
 ) -> Result<(), Vec<Error>> {
     let r = Resolve {
-        node_types,
+        node_types: &cx.node_types,
         members: defs.members(),
         instances: defs.instances(),
         traits: None,
+        any_calls: &cx.any_calls,
     };
     check_program_inner(program, defs, &r, false)
 }
@@ -653,6 +688,7 @@ pub fn check_templates<'a>(
         members: defs.members(),
         instances: defs.instances(),
         traits: Some(&cx.traits),
+        any_calls: &cx.any_calls,
     };
     check_program_inner(program, defs, &r, true)
 }
@@ -710,6 +746,7 @@ fn check_program_inner<'a>(
                         CallTarget::Indirect(bound) => bound.display(),
                         CallTarget::TraitMethod { trait_def, method, .. } =>
                             show_trait_method(*trait_def, method),
+                        CallTarget::AnyDrop => "<drop through `any`>".to_string(),
                     };
                     if i == 0 {
                         label
@@ -726,6 +763,8 @@ fn check_program_inner<'a>(
                 let label = match callee {
                     CallTarget::Indirect(IndirectBound::Open) =>
                         format!("calls through a function pointer, which {}", reason),
+                    CallTarget::AnyDrop =>
+                        format!("drops a value through `any`, which {}", reason),
                     CallTarget::Indirect(bound) =>
                         format!("calls through a `{}` function pointer, which {}",
                             bound.clause_text().unwrap(), reason),
@@ -745,6 +784,8 @@ fn check_program_inner<'a>(
                     notes.push(match leaf {
                         CallTarget::Indirect(IndirectBound::Open) =>
                             format!("{} cannot be ruled out: this function pointer type has no effect bound", effect),
+                        CallTarget::AnyDrop =>
+                            format!("{} cannot be ruled out: dropping a value through `any` runs its type's destructor, which can do anything", effect),
                         CallTarget::Indirect(bound) =>
                             format!("{} cannot be ruled out by the `{}` function pointer bound",
                                 effect, bound.clause_text().unwrap()),
@@ -765,6 +806,10 @@ fn check_program_inner<'a>(
             let label = match (callee, leaf) {
                 (CallTarget::Indirect(IndirectBound::Open), _) =>
                     "calls through a function pointer, whose effects are unknown".to_string(),
+                (CallTarget::AnyDrop, _) =>
+                    "drops a value through `any`, whose destructor's effects are unknown".to_string(),
+                (CallTarget::Named(c), CallTarget::AnyDrop) =>
+                    format!("calls '{}', which drops a value through `any`", show(c)),
                 (CallTarget::Indirect(bound), _) =>
                     format!("calls through a `{}` function pointer, whose effect contract is open",
                         bound.clause_text().unwrap()),
@@ -788,6 +833,8 @@ fn check_program_inner<'a>(
             let fix = match leaf {
                 CallTarget::Indirect(IndirectBound::Open) =>
                     "add an exhaustive `with [...]` bound to the function pointer type".to_string(),
+                CallTarget::AnyDrop =>
+                    "drop the value outside this function, for example by returning it".to_string(),
                 CallTarget::Indirect(bound) =>
                     format!("`{}` is an open contract; use a `with [...]` bound on the function pointer type",
                         bound.clause_text().unwrap()),

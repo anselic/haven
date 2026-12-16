@@ -1,0 +1,10 @@
+//@ error: can't be used with `any` yet: 'Source' declares associated types
+
+trait Source {
+    type Item
+    fn len(*self) -> i32
+}
+
+fn take(p: *any Source) {}
+
+@export fn main() -> i32 { return 0 }

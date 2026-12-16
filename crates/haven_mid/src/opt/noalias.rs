@@ -108,8 +108,13 @@ fn infer_pointer_params(function: &mut Function<'_>) {
                 expose_value(&mut exposed, index);
             }
             Inst::Unary { val, .. } | Inst::Extend { val, .. }
-            | Inst::ExtractValue { val, .. } | Inst::Splat { val, .. } => {
+            | Inst::ExtractValue { val, .. } | Inst::Splat { val, .. }
+            | Inst::AnyPtrPart { val, .. } => {
                 expose_value(&mut exposed, val);
+            }
+            Inst::MakeAnyPtr { data, vtable, .. } => {
+                expose_value(&mut exposed, data);
+                expose_value(&mut exposed, vtable);
             }
             Inst::PtrToInt { ptr, .. } => { expose_value(&mut exposed, ptr); }
             Inst::Binary { lhs, rhs, .. } => {

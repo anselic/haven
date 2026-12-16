@@ -60,6 +60,78 @@ pub struct MethodCall<'a> {
     pub return_type: Type<'a>,
 }
 
+/// A method call through a trait object, `p.m(args)` with `p: *any Tr` (or a
+/// `Box<any Tr>` reached through `Deref`), keyed by the callee `Access` node's
+/// id. MIL lowers it to a load from the vtable and an indirect call; the
+/// effect check uses the trait method's declared clause.
+#[derive(Clone, Debug)]
+pub struct AnyCall<'a> {
+    /// The trait named in `any Tr`.
+    pub trait_: DefId,
+    /// The trait (`trait_` or one of its supertraits) that declares the method.
+    pub owner: DefId,
+    pub method: &'a str,
+    /// The method's index among the vtable's methods (see [`vtable_methods`]).
+    pub slot: usize,
+    /// Whether the receiver base is the fat pointer itself (`*any Tr`) rather
+    /// than the `any Tr` place it points to (`*p`, or a `Deref` result).
+    pub recv_is_ptr: bool,
+    /// Parameter types, without `self`.
+    pub param_tys: Vec<Type<'a>>,
+    pub return_type: Type<'a>,
+    pub effect_clause: Option<EffectClause>,
+}
+
+/// A coercion that adds a vtable, keyed by the coerced expression's node id:
+/// `*Foo` to `*any Tr`, or `S<Foo>` to `S<any Tr>` for a struct like `Box`
+/// that holds its `T` only behind pointers.
+#[derive(Clone, Debug)]
+pub struct Unsize<'a> {
+    /// The type that gets a vtable (`Foo`).
+    pub from: Type<'a>,
+    pub trait_: DefId,
+}
+
+/// One vtable to emit: the table for `from` viewed as `any trait_`. Built by
+/// monomorphization, which is the one pass that can name every method's
+/// concrete instance, and carried on the concrete program's context.
+///
+/// Laid out as `{ u64 size, u64 align, *opaque drop, *opaque m0, ... }`, the
+/// methods in [`vtable_methods`] order.
+#[derive(Clone, Debug)]
+pub struct Vtable<'a> {
+    /// The global's emitted name.
+    pub symbol: &'a str,
+    pub from: Type<'a>,
+    pub trait_: DefId,
+    /// Emitted name of each method's function, in slot order.
+    pub methods: Vec<&'a str>,
+    /// The function that drops a `from` in place, if `from` needs dropping.
+    pub drop: Option<&'a str>,
+}
+
+impl<'a> Vtable<'a> {
+    /// The vtable for `from` as `any trait_`, if one was built.
+    pub fn find<'v>(vtables: &'v [Vtable<'a>], from: &Type<'a>, trait_: DefId) -> Option<&'v Vtable<'a>> {
+        vtables.iter().find(|v| v.trait_ == trait_ && &v.from == from)
+    }
+}
+
+/// The methods of `any def`'s vtable, in slot order: `def`'s supertraits first
+/// (as [`expand_supertraits`] orders them, `def` itself leading), then each
+/// trait's methods by name. A trait's method table is a map, so sorting is
+/// what makes the order the same in every pass.
+pub fn vtable_methods<'a>(traits: &HashMap<DefId, TraitDef<'a>>, def: DefId) -> Vec<(DefId, &'a str)> {
+    let mut out = Vec::new();
+    for tr in expand_supertraits(traits, [def]) {
+        let Some(t) = traits.get(&tr) else { continue };
+        let mut names: Vec<&'a str> = t.methods.keys().copied().collect();
+        names.sort_unstable();
+        out.extend(names.into_iter().map(|n| (tr, n)));
+    }
+    out
+}
+
 /// One required method of a trait, in resolved form (enum names rewritten to
 /// `Type::Enum`; a `Self` in a type is left symbolic for per-impl substitution).
 /// `params` excludes the receiver, which is captured by `receiver`.
@@ -158,6 +230,15 @@ pub struct Context<'a> {
     /// `Box<Vec<T>>` is 1. Mono rewrites the base to `*b.deref()` that many
     /// times, so nothing after it sees an auto-deref.
     pub autoderefs: HashMap<usize, u32>,
+    /// Method calls through a trait object, by callee `Access` node id.
+    pub any_calls: HashMap<usize, AnyCall<'a>>,
+    /// Coercions that add a vtable, by coerced expression id.
+    pub unsize: HashMap<usize, Unsize<'a>>,
+    /// Every vtable the concrete program uses (empty before mono).
+    pub vtables: Vec<Vtable<'a>>,
+    /// Set just before the base of a method call `(*p).m()` is typed, so the
+    /// `*` there may yield an `any Tr` place. Read and cleared by that `*`.
+    pub any_deref_ok: bool,
     /// Name resolution: maps each `Var` use's node id to the specific param/local
     /// binding it refers to. Globals are absent (they fall back to the global
     /// namespace). Consumed by MIL lowering to key variable storage, which makes
@@ -332,6 +413,10 @@ impl<'a> Context<'a> {
             inferred_type_args: HashMap::new(),
             variant_enums: HashMap::new(),
             autoderefs: HashMap::new(),
+            any_calls: HashMap::new(),
+            unsize: HashMap::new(),
+            vtables: Vec::new(),
+            any_deref_ok: false,
             resolved: HashMap::new(),
             types: TypeTable::new(),
             generic_structs: std::collections::HashMap::new(),
@@ -622,6 +707,7 @@ impl<'a> Context<'a> {
                 }
             }
             Type::Var(v) => self.show_var(*v),
+            Type::Any(def) => format!("any {}", self.name_of(*def)),
             // primitives, type params, and the backend's symbol-named forms all
             // print themselves.
             other => other.to_string(),

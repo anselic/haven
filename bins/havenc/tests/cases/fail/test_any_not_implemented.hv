@@ -1,0 +1,10 @@
+//@ error: expected `*any Shape`, got `*Dot`
+
+trait Shape { fn area(*self) -> i32 }
+struct Dot {}
+
+@export fn main() -> i32 {
+    let d = Dot {}
+    let p: *any Shape = &d
+    return 0
+}

@@ -1,0 +1,7 @@
+//@ error: `any Shape` has no fixed size, so it can't be read by value
+
+trait Shape { fn area(*self) -> i32 }
+
+fn take(p: *any Shape) { let x = *p }
+
+@export fn main() -> i32 { return 0 }

@@ -12,6 +12,8 @@ use haven_common::ast::*;
 use haven_common::defs::{deinstance, Def, DefId, DefKind, Defs, Instances, Linkage, Member,
                          MemberTable, TyHead};
 
+use crate::typecheck::{vtable_methods, TraitDef, Unsize, Vtable};
+
 /// The one method a `Delete` impl provides. Mirrors `own::DELETE_METHOD`, which
 /// is where the lang item is actually interpreted; mono only needs to recognize
 /// the name to know which member to instantiate eagerly.
@@ -149,6 +151,15 @@ struct Mono<'p, 'a> {
     /// [`Self::impl_applies`]. Only destructors consult this: they are the one
     /// thing mono creates without a call site asking for it.
     impls: &'p [ImplDecl<'a>],
+    /// The program's traits, for laying out a vtable's methods.
+    traits: &'p HashMap<DefId, TraitDef<'a>>,
+    /// The coercions to `any Tr` the typechecker found, keyed by template node
+    /// id: each needs the vtable for its source type at this instantiation.
+    unsize: &'p HashMap<usize, Unsize<'a>>,
+    /// Every vtable requested so far, in request order.
+    vtables: Vec<Vtable<'a>>,
+    /// The `any` vtables' drop functions, appended to the output.
+    drop_thunks: Vec<TopLevel<'a>>,
 }
 
 /// A bound const generic parameter: its concrete value plus declared type, so a
@@ -229,6 +240,11 @@ fn const_literal<'a>(cb: &ConstBind<'a>) -> ExprNode<'a> {
 /// would now mean two distinct instances emitted under one symbol - a duplicate
 /// symbol at link time, which is loud - rather than two instances silently
 /// sharing one instantiation.
+/// The emitted name of the vtable for `from` as `any trait_`.
+fn vtable_symbol<'a>(defs: &Defs<'a>, arena: &'a Bump, from: &Type<'a>, trait_: DefId) -> String {
+    format!("vtable${}${}", defs.symbol(trait_, arena), mangle_ty(defs, arena, from))
+}
+
 fn mangle_ty<'a>(defs: &Defs<'a>, arena: &'a Bump, ty: &Type<'a>) -> String {
     let mangle_ty = |t: &Type<'a>| mangle_ty(defs, arena, t);
     match ty {
@@ -271,6 +287,9 @@ fn mangle_ty<'a>(defs: &Defs<'a>, arena: &'a Bump, ty: &Type<'a>) -> String {
         // `!` is only ever an expression's inferred type, never part of a
         // monomorphized signature - encode defensively rather than panic.
         Type::Never => ".never".into(),
+        // a trait object: the trait's symbol is unique across the program.
+        Type::Any(def) => format!(".any.{}", defs.symbol(*def, arena)),
+        Type::AnyPath { path, .. } => Type::unresolved(path),
         Type::Var(_) => unreachable!("an inference variable survived typecheck into mono"),
         Type::Function { params, return_type, effects } => {
             let ps = params.iter().map(mangle_ty).collect::<Vec<_>>().join(".");
@@ -333,6 +352,7 @@ fn mangle_name<'a>(defs: &Defs<'a>, arena: &'a Bump, base: &str, args: &[Concret
 fn display_name<'a>(defs: &Defs<'a>, base: DefId, args: &[ConcreteArg<'a>]) -> String {
     let targs = args.iter().map(|a| match a {
         ConcreteArg::Type(Type::Named { def, .. }) => defs.show(*def),
+        ConcreteArg::Type(Type::Any(def)) => format!("any {}", defs.show(*def)),
         ConcreteArg::Type(t) => t.to_string(),
         ConcreteArg::Const(n) => n.to_string(),
     }).collect::<Vec<_>>().join(", ");
@@ -743,6 +763,73 @@ impl<'p, 'a> Mono<'p, 'a> {
         }
     }
 
+    /// Make sure the vtable for concrete `from` as `any trait_` exists, minting
+    /// an instance for each of its methods that comes from a generic `extend`.
+    fn request_vtable(&mut self, from: Type<'a>, trait_: DefId, span: Span) {
+        if Vtable::find(&self.vtables, &from, trait_).is_some() { return }
+        let symbol: &'a str = self.arena.alloc_str(&vtable_symbol(self.defs, self.arena, &from, trait_));
+        let recv_ty = self.deinstance(&from);
+        let mut methods = Vec::new();
+        for (_, name) in vtable_methods(self.traits, trait_) {
+            let Some((m, u, _)) = member_of(&self.members, self.defs.instances(), &recv_ty, name) else {
+                panic!("internal error: no method '{}' on `{}` for its `any` vtable", name, from);
+            };
+            if !self.templates.contains_key(m.name) {
+                methods.push(m.name);
+                continue;
+            }
+            let mut cargs = Vec::with_capacity(m.generics.len());
+            for g in &m.generics {
+                cargs.push(match g {
+                    GenericParam::Type { name, .. } => {
+                        let bound = u.types.get(name).cloned()
+                            .unwrap_or_else(|| panic!("internal error: vtable method '{}' leaves '{}' unbound", m.name, name));
+                        ConcreteArg::Type(self.subst_ty(&bound, &Bindings::empty()))
+                    }
+                    GenericParam::Const(name, _) => ConcreteArg::Const(u.consts[name].expect_lit()),
+                });
+            }
+            methods.push(self.request(m.name, cargs, span));
+        }
+        let drop = self.drop_thunk(&from, symbol, trait_, span);
+        self.vtables.push(Vtable { symbol, from, trait_, methods, drop: Some(drop) });
+    }
+
+    /// Synthesize the vtable's drop slot: a plain function
+    /// `fn <vtable>$drop(p: *opaque) { drop_in_place::<FROM>(ptr_cast::<*FROM>(p), 1u64) }`.
+    /// The concrete typecheck types it like any other function and the
+    /// ownership pass expands `drop_in_place` into the type's destructor calls,
+    /// or into nothing for a type that owns nothing.
+    fn drop_thunk(&mut self, from: &Type<'a>, vtable: &'a str, trait_: DefId, span: Span) -> &'a str {
+        let name: &'a str = self.arena.alloc_str(&format!("{}$drop", vtable));
+        let module = self.defs.get(trait_).module;
+        let def = self.defs.alloc(Def {
+            module, kind: DefKind::Fn, source_name: name, is_pub: false,
+            linkage: Linkage::Fixed(name), span,
+        });
+        let e = |n: ExprNode<'a>| Metadata::new(n, span);
+        let cast = e(ExprNode::Call {
+            func: Box::new(e(ExprNode::Var("ptr_cast"))),
+            type_args: vec![GenericArg::Type(Type::Pointer(Box::new(from.clone())))],
+            args: vec![e(ExprNode::Var("p"))],
+            type_prefix: 0,
+        });
+        let call = e(ExprNode::Call {
+            func: Box::new(e(ExprNode::Var("drop_in_place"))),
+            type_args: vec![GenericArg::Type(from.clone())],
+            args: vec![cast, e(ExprNode::Uint64(1))],
+            type_prefix: 0,
+        });
+        self.drop_thunks.push(Metadata::new(TopLevelNode::Function {
+            name, def, is_pub: false, attributes: Vec::new(), effect_clause: None,
+            generics: Vec::new(), where_bounds: Vec::new(),
+            params: vec![("p", Type::Pointer(Box::new(Type::Opaque)))],
+            return_type: Type::unit(),
+            body: vec![Metadata::new(StmtNode::Expr(call), span)],
+        }, span));
+        name
+    }
+
     /// Specialize a receiver call `recv.m(args)` whose method came from a
     /// *generic* `extend` block, rewriting it into a direct call on the
     /// instance: `xs.show()` with `xs: [i32]` becomes `slice$show$i32(xs)`.
@@ -1045,6 +1132,10 @@ impl<'p, 'a> Mono<'p, 'a> {
     }
 
     fn rebuild_expr(&mut self, expr: &Expr<'a>, b: &Bindings<'a>) -> Expr<'a> {
+        if let Some(u) = self.unsize.get(&expr.id) {
+            let from = self.subst_ty(&u.from, b);
+            self.request_vtable(from, u.trait_, expr.span);
+        }
         if let Some(named) = self.name_shorthand(expr) {
             return self.rebuild_expr(&named, b);
         }
@@ -1536,7 +1627,9 @@ pub fn monomorphize<'a>(
     variant_enums: &HashMap<usize, DefId>,
     autoderefs: &HashMap<usize, u32>,
     impls: &[ImplDecl<'a>],
-) -> Result<Vec<TopLevel<'a>>, Error> {
+    traits: &HashMap<DefId, TraitDef<'a>>,
+    unsize: &HashMap<usize, Unsize<'a>>,
+) -> Result<(Vec<TopLevel<'a>>, Vec<Vtable<'a>>), Error> {
     // functions stay keyed by emitted name: a call site names its callee, and
     // there is no `Type` involved to carry an identity. Types key by identity.
     let templates: HashMap<&'a str, (DefId, &TopLevel<'a>)> = program.iter()
@@ -1577,6 +1670,10 @@ pub fn monomorphize<'a>(
         autoderefs,
         synth_types: HashMap::new(),
         impls,
+        traits,
+        unsize,
+        vtables: Vec::new(),
+        drop_thunks: Vec::new(),
     };
     let empty = Bindings::empty();
 
@@ -1855,5 +1952,6 @@ pub fn monomorphize<'a>(
         }
     }
 
-    Ok(output)
+    output.append(&mut m.drop_thunks);
+    Ok((output, m.vtables))
 }

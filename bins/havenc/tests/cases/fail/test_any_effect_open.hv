@@ -1,0 +1,9 @@
+//@ error: calls 'Processor::process', which may allocate
+// A call through `any` has exactly the trait method's declared effects; with
+// no clause it is open, so it can't be called from `without Alloc` code.
+
+trait Processor { fn process(*self, x: f32) -> f32 }
+
+fn run(p: *any Processor, x: f32) -> f32 without Alloc = p.process(x)
+
+@export fn main() -> i32 { return 0 }

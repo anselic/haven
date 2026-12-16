@@ -59,5 +59,6 @@ pub fn realloc<T>(ptr: *T, count: u64) -> Option<*T> {
 /// Free a pointer returned by `alloc` or `realloc`.
 @noalias
 pub fn dealloc<T>(ptr: *T) {
-    rt_free_aligned(ptr_cast::<*opaque>(ptr), alignof::<T>())
+    // `align_of_val` so a `*any Trait` frees with its value's own alignment.
+    rt_free_aligned(ptr_cast::<*opaque>(ptr), align_of_val::<T>(ptr))
 }

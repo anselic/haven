@@ -1,0 +1,7 @@
+//@ error: method 'copy' uses `Self` outside the receiver
+
+trait Make { fn copy(*self) -> Self }
+
+fn take(p: *any Make) {}
+
+@export fn main() -> i32 { return 0 }

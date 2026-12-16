@@ -1,0 +1,7 @@
+//@ error: method 'scale' has generic parameters
+
+trait Shape { fn scale<T>(*self, by: T) -> i32 }
+
+fn take(p: *any Shape) {}
+
+@export fn main() -> i32 { return 0 }

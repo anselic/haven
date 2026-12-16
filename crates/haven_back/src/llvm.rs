@@ -71,6 +71,8 @@ fn emit_type<'a>(ty: &Type<'a>, types: &TypeTable<'a>, symbols: &HashMap<DefId, 
         Uint64 => "i64".to_string(),
         Float32 => "float".to_string(),
         Float64 => "double".to_string(),
+        // a pointer to a trait object is fat: { data, vtable }
+        Pointer(inner) if inner.is_any() => "{ ptr, ptr }".to_string(),
         Pointer(_) => "ptr".to_string(),
 
         // an array is contiguous inline storage - `[N x %Name]`, what
@@ -112,6 +114,8 @@ fn emit_type<'a>(ty: &Type<'a>, types: &TypeTable<'a>, symbols: &HashMap<DefId, 
         // ever has this type at codegen.
         Never => unreachable!("the bottom type `!` reached LLVM codegen - it has no values"),
         Var(_) => unreachable!("an inference variable reached LLVM codegen"),
+        // only ever behind a pointer, which is handled above
+        Any(_) | AnyPath { .. } => unreachable!("an unsized trait object type reached LLVM codegen"),
     }
 }
 
@@ -616,6 +620,11 @@ fn emit_inst<'a>(cx: &mut EmitCtx<'a, '_, '_>, inst: Inst<'a>) {
         InsertValue { dst, elem, ty, val, index } =>
             emitln!(cx, "    {dst} = insertvalue {{ ptr, i64 }} {elem}, {} {}, {index}", emit_type(&ty, &cx.types, &cx.symbols), emit_value(val)),
         ExtractValue { dst, val, index } => emitln!(cx, "    {dst} = extractvalue {{ ptr, i64 }} {}, {index}", emit_value(val)),
+        MakeAnyPtr { dst, data, vtable } => {
+            emitln!(cx, "    {dst}.d = insertvalue {{ ptr, ptr }} undef, ptr {}, 0", emit_value(data));
+            emitln!(cx, "    {dst} = insertvalue {{ ptr, ptr }} {dst}.d, ptr {}, 1", emit_value(vtable));
+        }
+        AnyPtrPart { dst, val, index } => emitln!(cx, "    {dst} = extractvalue {{ ptr, ptr }} {}, {index}", emit_value(val)),
 
         Alloca { dst, ty, align } =>  emitln!(cx, "    {dst} = alloca {}{}", emit_type(&ty, &cx.types, &cx.symbols), align_suffix(align)),
         Store { ptr, val, ty, align } => emitln!(cx, "    store {} {}, ptr {ptr}{}", emit_type(&ty, &cx.types, &cx.symbols), emit_value(val), align_suffix(align)),

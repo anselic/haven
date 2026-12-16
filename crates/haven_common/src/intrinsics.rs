@@ -75,6 +75,13 @@ pub enum Intrinsic {
     /// ABI alignment in bytes of a type, respecting the target ABI layout.
     /// `alignof(T) -> u64`
     Alignof,
+    /// Size in bytes of the value `p` points to. The same as `sizeof::<T>()`
+    /// for a sized `T`; for `any Tr`, read from the vtable.
+    /// `size_of_val::<T>(p: *T) -> u64`
+    SizeOfVal,
+    /// Alignment in bytes of the value `p` points to, like [`Self::SizeOfVal`].
+    /// `align_of_val::<T>(p: *T) -> u64`
+    AlignOfVal,
     /// Reinterpret a pointer as a pointer of another type.
     /// `ptr_cast::<*T>(p: *U) -> *T`. A no-op at the machine level (LLVM
     /// pointers are opaque); it only changes the static pointee type. Used to
@@ -173,6 +180,8 @@ impl Intrinsic {
             "numerical_cast" => Some(Self::NumericalCast),
             "sizeof" => Some(Self::Sizeof),
             "alignof" => Some(Self::Alignof),
+            "size_of_val" => Some(Self::SizeOfVal),
+            "align_of_val" => Some(Self::AlignOfVal),
             "ptr_cast" => Some(Self::PtrCast),
             "ptr_addr" => Some(Self::PtrAddr),
             "ptr_write" => Some(Self::PtrWrite),
@@ -212,6 +221,8 @@ impl std::fmt::Display for Intrinsic {
             Self::NumericalCast => "numerical_cast",
             Self::Sizeof => "sizeof",
             Self::Alignof => "alignof",
+            Self::SizeOfVal => "size_of_val",
+            Self::AlignOfVal => "align_of_val",
             Self::PtrCast => "ptr_cast",
             Self::PtrAddr => "ptr_addr",
             Self::PtrWrite => "ptr_write",
@@ -308,6 +319,8 @@ impl Intrinsic {
             Self::NumericalCast => (&[NumericOrVector], &[],   1),
             Self::Sizeof        => (&[Any],     &[],           0),
             Self::Alignof       => (&[Any],     &[],           0),
+            Self::SizeOfVal     => (&[Any],     &[],           1),
+            Self::AlignOfVal    => (&[Any],     &[],           1),
             Self::PtrCast       => (&[Pointer], &[],           1),
             Self::PtrAddr       => (&[Any],     &[],           1),
             // the turbofish names the pointee, not the pointer, so the element

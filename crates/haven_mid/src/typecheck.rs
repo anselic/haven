@@ -12,7 +12,7 @@ mod query;
 mod vars;
 
 // Public surface re-exported for the rest of the crate (mil.rs) and the driver.
-pub use context::{Context, EnumDef, GenericFnSig, MethodCall, RecvAdjust, TraitDef, TraitMethodSig, ENUM_TAG_FIELD, ENUM_PAYLOAD_FIELD};
+pub use context::{AnyCall, Unsize, Vtable, vtable_methods, Context, EnumDef, GenericFnSig, MethodCall, RecvAdjust, TraitDef, TraitMethodSig, ENUM_TAG_FIELD, ENUM_PAYLOAD_FIELD};
 
 pub(crate) use context::{expand_param_bounds, expand_supertraits};
 use generics::{check_const_scope, check_type_resolves, subst_self_assoc, subst_param_type};
@@ -64,6 +64,9 @@ fn check_export_type<'a>(
             Err("generic type parameters are not allowed in @export functions".into()),
         Type::Projection { .. } =>
             Err("associated type projections are not allowed in @export functions".into()),
+        Type::Any(_) =>
+            Err(format!("trait object type '{}' is not allowed in @export functions", ty)),
+        Type::AnyPath { path, .. } => Type::unresolved(path),
         // `!` has no values, so it can't be a parameter. As a return type it is
         // allowed (the caller below skips this check for it): it lowers to C's
         // `[[noreturn]] void`, which is what an abort handler is.

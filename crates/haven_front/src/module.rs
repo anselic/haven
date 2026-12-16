@@ -1923,6 +1923,31 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                     TypeHead::Param(name) => Type::Param(name),
                 };
             }
+            // `any Trait`: resolve the trait name. Typecheck checks that it
+            // really names a trait that can be used this way.
+            Type::AnyPath { path, span: Loc(at) } => {
+                let at = *at;
+                let enclosing = self.span;
+                if !at.is_unknown() { self.span = at; }
+                let head = self.type_head(path, gparams);
+                self.span = enclosing;
+                match head {
+                    TypeHead::Def(def) => {
+                        if !at.is_unknown() { self.type_refs.push((at, def)); }
+                        *ty = Type::Any(def);
+                    }
+                    TypeHead::Param(name) => {
+                        // `type_head` already reported an unknown name; a
+                        // generic parameter is not a trait.
+                        if gparams.contains(name) || name == "Self" {
+                            let span = self.span;
+                            self.error(&span, format!(
+                                "'any' needs a trait name, but '{}' is a type parameter", name));
+                        }
+                        *ty = Type::Param(name);
+                    }
+                }
+            }
             Type::Pointer(inner)
             | Type::Array(inner, _)
             | Type::Slice(inner)

@@ -72,6 +72,8 @@ pub fn size_of<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> usize {
         Int16 | Uint16 => 2,
         Int32 | Uint32 | Float32 => 4,
         Int64 | Uint64 | Float64 => 8,
+        // `*any Trait` is a `{ data, vtable }` fat pointer.
+        Pointer(inner) if inner.is_any() => 2 * POINTER_SIZE,
         Pointer(_) | Function { .. } => POINTER_SIZE,
 
         // n elements at the element stride.
@@ -102,6 +104,7 @@ pub fn size_of<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> usize {
             panic!("associated type projection `{base}::{assoc}` survived to layout"),
         Never => panic!("the bottom type `!` has no layout - it has no values"),
         Var(_) => panic!("an inference variable survived to layout"),
+        Any(_) | AnyPath { .. } => panic!("a trait object `any` has no fixed size - it only exists behind a pointer"),
     }
 }
 
@@ -141,6 +144,7 @@ pub fn align_of<'a>(ty: &Type<'a>, types: &TypeTable<'a>) -> usize {
             panic!("associated type projection `{base}::{assoc}` survived to layout"),
         Never => panic!("the bottom type `!` has no alignment - it has no values"),
         Var(_) => panic!("an inference variable survived to layout"),
+        Any(_) | AnyPath { .. } => panic!("a trait object `any` has no alignment - it only exists behind a pointer"),
     }
 }
 

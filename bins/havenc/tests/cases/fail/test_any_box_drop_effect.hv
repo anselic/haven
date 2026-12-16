@@ -1,0 +1,9 @@
+//@ error: may allocate
+// Dropping a `Box<any Tr>` runs whatever destructor the value has, so it
+// counts as open effects and can't happen in `without Alloc` code.
+
+trait Processor { fn process(*self, x: f32) -> f32 without Alloc, IO }
+
+fn done(b: Box<any Processor>) without Alloc {}
+
+@export fn main() -> i32 { return 0 }

@@ -1,0 +1,5 @@
+//@ error: 'any' needs a trait name, but 'T' is a type parameter
+
+fn take<T>(p: *any T) {}
+
+@export fn main() -> i32 { return 0 }
