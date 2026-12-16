@@ -1,0 +1,173 @@
+//! FFT tests: dsp/fft against a naive f64 DFT, round trips, sizes.
+
+import dsp/fft { Fft, RealFft, Complex }
+import std/math { sin, cos, abs, sqrt }
+
+fn check(cond: bool, msg: str) {
+    if !cond {
+        println(f"FAIL: {msg}".as_str())
+        abort(msg)
+    }
+}
+
+// a fixed pseudo-random signal in [-1, 1)
+fn signal(n: u64, seed: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec::with_capacity(n)
+    let s: u64 = seed
+    let i: u64 = 0u64
+    while i < n {
+        s = s * 6364136223846793005u64 + 1442695040888963407u64
+        let v: f64 = numerical_cast::<f64>(s >> 40u64) / 16777216.0f64
+        out.push(numerical_cast::<f32>(v * 2.0f64 - 1.0f64))
+        i = i + 1u64
+    }
+    return out
+}
+
+// naive DFT in f64: X[k] = sum x[t] e^(-2 pi i k t / n)
+fn dft(re: *[f32], im: *[f32], k: u64) -> (f64, f64) {
+    let n: u64 = slice_len::<f32>(re)
+    let r: [f32] = *re
+    let m: [f32] = *im
+    let sr: f64 = 0.0f64
+    let si: f64 = 0.0f64
+    let t: u64 = 0u64
+    while t < n {
+        let a: f64 = -2.0f64 * 3.141592653589793f64 * numerical_cast::<f64>((k * t) % n) / numerical_cast::<f64>(n)
+        let xr: f64 = numerical_cast::<f64>(r[t])
+        let xi: f64 = numerical_cast::<f64>(m[t])
+        sr = sr + xr * cos(a) - xi * sin(a)
+        si = si + xr * sin(a) + xi * cos(a)
+        t = t + 1u64
+    }
+    return (sr, si)
+}
+
+fn err(a: f64, b: f32) -> f64 = abs(a - numerical_cast::<f64>(b))
+
+fn test_complex(n: u64) {
+    let fft = Fft::new(n).unwrap()
+    check(fft.len() == n, "len")
+    let re = signal(n, 7u64 + n)
+    let im = signal(n, 99u64 + n)
+    let buf: Vec<Complex> = Vec::new()
+    let i: u64 = 0u64
+    while i < n {
+        buf.push(Complex::new(re.as_slice()[i], im.as_slice()[i]))
+        i = i + 1u64
+    }
+    let b = buf.as_slice()
+    check(fft.forward(&b), "forward ok")
+    // tolerance grows with log2(n) and the sum size
+    let tol: f64 = 1e-6f64 * numerical_cast::<f64>(n)
+    let worst: f64 = 0.0f64
+    let k: u64 = 0u64
+    let rs = re.as_slice()
+    let is = im.as_slice()
+    while k < n {
+        let (dr, di) = dft(&rs, &is, k)
+        let e: f64 = err(dr, b[k].re) + err(di, b[k].im)
+        if e > worst { worst = e }
+        k = k + 1u64
+    }
+    check(worst < tol, f"complex fft {n} matches dft (worst {worst})".as_str())
+    check(fft.inverse(&b), "inverse ok")
+    let back: f64 = 0.0f64
+    let j: u64 = 0u64
+    while j < n {
+        let e: f64 = err(numerical_cast::<f64>(rs[j]), b[j].re) + err(numerical_cast::<f64>(is[j]), b[j].im)
+        if e > back { back = e }
+        j = j + 1u64
+    }
+    check(back < 1e-5f64, f"complex fft {n} round trip (worst {back})".as_str())
+}
+
+fn test_real(n: u64) {
+    let rf = RealFft::new(n).unwrap()
+    check(rf.len() == n && rf.bins() == n / 2u64 + 1u64, "real len/bins")
+    let x = signal(n, 3u64 + n)
+    let zeros: Vec<f32> = Vec::new()
+    zeros.resize(n, 0.0)
+    let bins: Vec<Complex> = Vec::new()
+    bins.resize(rf.bins(), Complex::zero())
+    let xs = x.as_slice()
+    let bs = bins.as_slice()
+    check(rf.forward(&xs, &bs), "real forward ok")
+    let zs = zeros.as_slice()
+    let tol: f64 = 1e-6f64 * numerical_cast::<f64>(n)
+    let worst: f64 = 0.0f64
+    let k: u64 = 0u64
+    while k < rf.bins() {
+        let (dr, di) = dft(&xs, &zs, k)
+        let e: f64 = err(dr, bs[k].re) + err(di, bs[k].im)
+        if e > worst { worst = e }
+        k = k + 1u64
+    }
+    check(worst < tol, f"real fft {n} matches dft (worst {worst})".as_str())
+    let out: Vec<f32> = Vec::new()
+    out.resize(n, 0.0)
+    let os = out.as_slice()
+    check(rf.inverse(&bs, &os), "real inverse ok")
+    let back: f64 = 0.0f64
+    let j: u64 = 0u64
+    while j < n {
+        let e: f64 = err(numerical_cast::<f64>(xs[j]), os[j])
+        if e > back { back = e }
+        j = j + 1u64
+    }
+    check(back < 1e-5f64, f"real fft {n} round trip (worst {back})".as_str())
+}
+
+// a pure tone lands in one bin
+fn test_tone() {
+    let n: u64 = 256u64
+    let rf = RealFft::new(n).unwrap()
+    let x: Vec<f32> = Vec::new()
+    let i: u64 = 0u64
+    while i < n {
+        x.push(numerical_cast::<f32>(cos(2.0f64 * 3.141592653589793f64 * 10.0f64 * numerical_cast::<f64>(i) / 256.0f64)))
+        i = i + 1u64
+    }
+    let bins: Vec<Complex> = Vec::new()
+    bins.resize(rf.bins(), Complex::zero())
+    let xs = x.as_slice()
+    let bs = bins.as_slice()
+    let _ = rf.forward(&xs, &bs)
+    check(abs(bs[10u64].norm() - 128.0) < 1e-3, "tone in bin 10 has magnitude n/2")
+    check(bs[11u64].norm() < 1e-3 && bs[9u64].norm() < 1e-3, "neighbour bins empty")
+}
+
+fn test_sizes() {
+    check(Fft::new(0u64).is_none(), "size 0 rejected")
+    check(Fft::new(12u64).is_none(), "size 12 rejected")
+    check(Fft::new(1u64).is_some(), "size 1 ok")
+    check(RealFft::new(1u64).is_none(), "real size 1 rejected")
+    check(RealFft::new(6u64).is_none(), "real size 6 rejected")
+    // wrong buffer length: false, untouched
+    let fft = Fft::new(8u64).unwrap()
+    let buf: Vec<Complex> = Vec::new()
+    buf.resize(4u64, Complex::new(1.0, 2.0))
+    let b = buf.as_slice()
+    check(!fft.forward(&b), "wrong length rejected")
+    check(b[0u64] == Complex::new(1.0, 2.0), "wrong length left alone")
+}
+
+// the transforms can be called from audio code
+fn process(fft: *Fft, rf: *RealFft, buf: *[Complex], x: *[f32], bins: *[Complex]) -> bool without Alloc, IO {
+    return fft.forward(buf) && fft.inverse(buf) && rf.forward(x, bins) && rf.inverse(bins, x)
+}
+
+pub fn test_fft() {
+    test_complex(1u64)
+    test_complex(2u64)
+    test_complex(8u64)
+    test_complex(64u64)
+    test_complex(1024u64)
+    test_real(2u64)
+    test_real(4u64)
+    test_real(16u64)
+    test_real(512u64)
+    test_real(2048u64)
+    test_tone()
+    test_sizes()
+}

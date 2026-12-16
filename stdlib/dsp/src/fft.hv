@@ -1,0 +1,282 @@
+//! dsp/fft: fast Fourier transforms for power-of-two sizes.
+//!
+//! ```hv
+//! let fft = Fft::new(1024u64).unwrap()        // allocates its tables once
+//! let buf: Vec<Complex> = ...                  // 1024 values
+//! fft.forward(&buf.as_slice())                 // in place, no allocation
+//! fft.inverse(&buf.as_slice())                 // back to the input
+//!
+//! let rfft = RealFft::new(1024u64).unwrap()
+//! rfft.forward(&samples, &bins)                // 1024 samples -> 513 bins
+//! rfft.inverse(&bins, &samples)                // 513 bins -> 1024 samples
+//! ```
+//!
+//! ## Behavior
+//! - Sizes are powers of two only. `new` returns `None` for any other size.
+//! - `new` allocates every table up front: the twiddle factors (computed in
+//!   `f64`, stored as `f32`), the bit-reversal order, and for `RealFft` one
+//!   scratch buffer. After that, `forward` and `inverse` are
+//!   `without Alloc, IO`, so you can call them from audio code.
+//! - Values are `f32`. The sign convention is the usual one:
+//!   `X[k] = sum x[n] * e^(-2 pi i k n / N)`.
+//! - `forward` does not scale. `inverse` divides by `N`, so
+//!   `inverse(forward(x))` gives `x` back (to rounding).
+//! - A buffer of the wrong length is left untouched and the call returns
+//!   `false`. A transform can't abort in audio code, so check the result where
+//!   the length is not fixed.
+//! - `RealFft` of size `N` gives `N / 2 + 1` bins, from 0 Hz to Nyquist. The
+//!   other half is the mirror image (complex conjugate), so it is not stored.
+//!   `inverse` ignores the imaginary part of the first and last bin, which is
+//!   zero for any real signal.
+//! - The algorithm is radix-2, decimation in time. It is simple and exact, not
+//!   the fastest: no SIMD and no split radix yet.
+
+import std/math { sin, cos, sqrt }
+
+/// A complex number in `f32`: `re + im * i`.
+@derive(Copy, Clone, Eq)
+pub struct Complex {
+    re: f32,
+    im: f32,
+
+    pub fn new(re: f32, im: f32) -> Complex without Alloc = Complex { re, im }
+
+    pub fn zero() -> Complex without Alloc = Complex { re: 0.0, im: 0.0 }
+
+    pub fn add(self, o: Complex) -> Complex without Alloc = Complex { re: self.re + o.re, im: self.im + o.im }
+
+    pub fn sub(self, o: Complex) -> Complex without Alloc = Complex { re: self.re - o.re, im: self.im - o.im }
+
+    pub fn mul(self, o: Complex) -> Complex without Alloc =
+        Complex { re: self.re * o.re - self.im * o.im, im: self.re * o.im + self.im * o.re }
+
+    pub fn scale(self, k: f32) -> Complex without Alloc = Complex { re: self.re * k, im: self.im * k }
+
+    /// The complex conjugate, `re - im * i`.
+    pub fn conj(self) -> Complex without Alloc = Complex { re: self.re, im: 0.0 - self.im }
+
+    /// The squared magnitude, `re^2 + im^2`. Cheaper than `norm`; enough to
+    /// compare bins or to get power.
+    pub fn norm_sqr(self) -> f32 without Alloc = self.re * self.re + self.im * self.im
+
+    /// The magnitude, `sqrt(re^2 + im^2)`.
+    pub fn norm(self) -> f32 without Alloc = sqrt(self.norm_sqr())
+}
+
+// `e^(-2 pi i k / n)`, computed in f64 so a large table stays accurate.
+fn twiddle(k: u64, n: u64) -> Complex {
+    let a: f64 = -2.0f64 * 3.141592653589793f64 * numerical_cast::<f64>(k) / numerical_cast::<f64>(n)
+    return Complex { re: numerical_cast::<f32>(cos(a)), im: numerical_cast::<f32>(sin(a)) }
+}
+
+fn is_pow2(n: u64) -> bool without Alloc = n != 0u64 && (n & (n - 1u64)) == 0u64
+
+/// A complex FFT of one power-of-two size, with its tables.
+pub struct Fft {
+    n: u64,
+    twiddles: Vec<Complex>,  /// `e^(-2 pi i k / n)` for `k` in `[0, n/2)`
+    bitrev: Vec<u32>,        /// where each index goes before the butterflies
+
+    /// The FFT of size `n`, or `None` if `n` is not a power of two (1 is fine).
+    /// Allocates its tables here; the transforms never allocate.
+    pub fn new(n: u64) -> Option<Fft> {
+        if !is_pow2(n) || n > 4294967296u64 { return Option::None }
+        let twiddles: Vec<Complex> = Vec::with_capacity(n / 2u64)
+        let k: u64 = 0u64
+        while k < n / 2u64 {
+            twiddles.push(twiddle(k, n))
+            k = k + 1u64
+        }
+        let bits: u64 = 0u64
+        while (1u64 << bits) < n { bits = bits + 1u64 }
+        let bitrev: Vec<u32> = Vec::with_capacity(n)
+        let i: u64 = 0u64
+        while i < n {
+            let r: u64 = 0u64
+            let b: u64 = 0u64
+            while b < bits {
+                r = (r << 1u64) | ((i >> b) & 1u64)
+                b = b + 1u64
+            }
+            bitrev.push(numerical_cast::<u32>(r))
+            i = i + 1u64
+        }
+        return Option::Some(Fft { n, twiddles, bitrev })
+    }
+
+    /// The size this FFT was made for.
+    pub fn len(*self) -> u64 without Alloc = self.n
+
+    /// Transform `buf` in place, time to frequency. Not scaled. Returns
+    /// `false` and leaves `buf` alone if its length is not `len()`.
+    pub fn forward(*self, buf: *[Complex]) -> bool without Alloc, IO {
+        if slice_len::<Complex>(buf) != self.n { return false }
+        self.run(buf, 1.0)
+        return true
+    }
+
+    /// Transform `buf` in place, frequency to time, and divide by `len()`.
+    /// Returns `false` and leaves `buf` alone if its length is not `len()`.
+    pub fn inverse(*self, buf: *[Complex]) -> bool without Alloc, IO {
+        if slice_len::<Complex>(buf) != self.n { return false }
+        self.run(buf, -1.0)
+        let xs: [Complex] = *buf
+        let k: f32 = 1.0 / numerical_cast::<f32>(self.n)
+        let i: u64 = 0u64
+        while i < self.n {
+            xs[i] = xs[i].scale(k)
+            i = i + 1u64
+        }
+        return true
+    }
+
+    // iterative radix-2 Cooley-Tukey. `sign` 1.0 is forward, -1.0 uses the
+    // conjugate twiddles (inverse, unscaled).
+    fn run(*self, buf: *[Complex], sign: f32) without Alloc, IO {
+        let n: u64 = self.n
+        let xs: [Complex] = *buf
+        let rev: [u32] = self.bitrev.as_slice()
+        let tw: [Complex] = self.twiddles.as_slice()
+        let i: u64 = 0u64
+        while i < n {
+            let j: u64 = numerical_cast::<u64>(rev[i])
+            if i < j {
+                let t: Complex = xs[i]
+                xs[i] = xs[j]
+                xs[j] = t
+            }
+            i = i + 1u64
+        }
+        let size: u64 = 2u64
+        while size <= n {
+            let half: u64 = size / 2u64
+            let step: u64 = n / size
+            let start: u64 = 0u64
+            while start < n {
+                let k: u64 = 0u64
+                while k < half {
+                    let w0: Complex = tw[k * step]
+                    let w: Complex = Complex { re: w0.re, im: w0.im * sign }
+                    let a: Complex = xs[start + k]
+                    let b: Complex = xs[start + k + half].mul(w)
+                    xs[start + k] = a.add(b)
+                    xs[start + k + half] = a.sub(b)
+                    k = k + 1u64
+                }
+                start = start + size
+            }
+            size = size * 2u64
+        }
+    }
+}
+
+/// An FFT of real samples, of one power-of-two size `N` (at least 2). It runs
+/// a complex FFT of size `N / 2` and gives `N / 2 + 1` bins, so it is about
+/// twice as fast as a complex FFT of the samples.
+pub struct RealFft {
+    n: u64,
+    half: Fft,               /// complex FFT of size `n / 2`
+    twiddles: Vec<Complex>,  /// `e^(-2 pi i k / n)` for `k` in `[0, n/2]`
+    scratch: Vec<Complex>,   /// `n / 2` values, reused by every call
+
+    /// The real FFT of size `n`, or `None` if `n` is not a power of two of at
+    /// least 2. Allocates its tables and scratch here; the transforms never
+    /// allocate.
+    pub fn new(n: u64) -> Option<RealFft> {
+        if !is_pow2(n) || n < 2u64 { return Option::None }
+        let m: u64 = n / 2u64
+        let half: Fft = Fft::new(m).unwrap()  // m is a power of two too
+        let twiddles: Vec<Complex> = Vec::with_capacity(m + 1u64)
+        let k: u64 = 0u64
+        while k <= m {
+            twiddles.push(twiddle(k, n))
+            k = k + 1u64
+        }
+        let scratch: Vec<Complex> = Vec::with_capacity(m)
+        scratch.resize(m, Complex::zero())
+        return Option::Some(RealFft { n, half, twiddles, scratch })
+    }
+
+    /// The number of samples this FFT takes.
+    pub fn len(*self) -> u64 without Alloc = self.n
+
+    /// The number of bins it gives, `len() / 2 + 1`.
+    pub fn bins(*self) -> u64 without Alloc = self.n / 2u64 + 1u64
+
+    /// `len()` samples in `input` to `bins()` bins in `output`. Not scaled.
+    /// Returns `false` and writes nothing if a length is wrong.
+    pub fn forward(*self, input: *[f32], output: *[Complex]) -> bool without Alloc, IO {
+        let m: u64 = self.n / 2u64
+        if slice_len::<f32>(input) != self.n || slice_len::<Complex>(output) != m + 1u64 {
+            return false
+        }
+        let x: [f32] = *input
+        let out: [Complex] = *output
+        let z: [Complex] = self.scratch.as_slice()
+        let tw: [Complex] = self.twiddles.as_slice()
+        // pack even samples as re, odd as im, then one half-size FFT
+        let i: u64 = 0u64
+        while i < m {
+            z[i] = Complex { re: x[2u64 * i], im: x[2u64 * i + 1u64] }
+            i = i + 1u64
+        }
+        let _ = self.half.forward(&z)
+        // split: E[k] = (Z[k] + conj Z[m-k]) / 2 is the even samples' FFT,
+        // O[k] = (Z[k] - conj Z[m-k]) / 2i the odd ones', X[k] = E[k] + W^k O[k].
+        let k: u64 = 0u64
+        while k <= m {
+            // Z is periodic: Z[m] is Z[0]
+            let a: Complex = z[k % m]
+            let b: Complex = z[(m - k) % m].conj()
+            let e: Complex = a.add(b).scale(0.5)
+            let d: Complex = a.sub(b).scale(0.5)
+            // divide by i: (re + im i) / i = im - re i
+            let o: Complex = Complex { re: d.im, im: 0.0 - d.re }
+            out[k] = e.add(tw[k].mul(o))
+            k = k + 1u64
+        }
+        return true
+    }
+
+    /// `bins()` bins in `input` back to `len()` samples in `output`, divided
+    /// by `len()`, so `inverse(forward(x))` gives `x`. Returns `false` and
+    /// writes nothing if a length is wrong.
+    pub fn inverse(*self, input: *[Complex], output: *[f32]) -> bool without Alloc, IO {
+        let m: u64 = self.n / 2u64
+        if slice_len::<Complex>(input) != m + 1u64 || slice_len::<f32>(output) != self.n {
+            return false
+        }
+        let xs: [Complex] = *input
+        let out: [f32] = *output
+        let z: [Complex] = self.scratch.as_slice()
+        let tw: [Complex] = self.twiddles.as_slice()
+        // undo the split: E[k] = (X[k] + conj X[m-k]) / 2,
+        // O[k] = (X[k] - conj X[m-k]) / 2 * conj W^k, Z[k] = E[k] + i O[k].
+        // The first and last bin's imaginary parts are dropped (zero for a
+        // real signal).
+        let first: Complex = Complex { re: xs[0u64].re, im: 0.0 }
+        let last: Complex = Complex { re: xs[m].re, im: 0.0 }
+        let k: u64 = 0u64
+        while k < m {
+            let a: Complex = xs[k]
+            let b: Complex = xs[m - k].conj()
+            if k == 0u64 {
+                a = first
+                b = last
+            }
+            let e: Complex = a.add(b).scale(0.5)
+            let o: Complex = a.sub(b).scale(0.5).mul(tw[k].conj())
+            // e + i o
+            z[k] = Complex { re: e.re - o.im, im: e.im + o.re }
+            k = k + 1u64
+        }
+        let _ = self.half.inverse(&z)
+        let i: u64 = 0u64
+        while i < m {
+            out[2u64 * i] = z[i].re
+            out[2u64 * i + 1u64] = z[i].im
+            i = i + 1u64
+        }
+        return true
+    }
+}

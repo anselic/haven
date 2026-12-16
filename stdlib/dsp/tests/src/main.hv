@@ -8,6 +8,7 @@ import dsp/filters {
 }
 import dsp/block { cascade, Cascade }
 import std/atomic { AtomicU64 }
+import fft_test { test_fft }
 
 fn check(cond: bool, msg: str) {
     if !cond {
@@ -128,6 +129,7 @@ fn main() -> i32 {
     test_onepole()
     test_biquad()
     test_svf()
-    println("dsp filter tests ok")
+    test_fft()
+    println("dsp tests ok")
     return 0
 }
