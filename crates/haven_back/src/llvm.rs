@@ -1105,7 +1105,11 @@ fn emit_function<'a>(cx: &mut EmitCtx<'a, '_, '_>, func: Function<'a>) {
             },
             _ => {
                 let ext = ext_suffix(cx.scalar_ext(ty));
-                sig_params.push(format!("{}{noalias}{ext} {reg}", emit_type(ty, &cx.types, &cx.symbols)));
+                let llvm_ty = emit_type(ty, &cx.types, &cx.symbols);
+                // `noalias` is only valid on a plain `ptr`. A fat pointer such
+                // as `*any T` lowers to `{ ptr, ptr }` and must not get it.
+                let noalias = if llvm_ty == "ptr" { noalias } else { "" };
+                sig_params.push(format!("{llvm_ty}{noalias}{ext} {reg}"));
             }
         }
     }
