@@ -33,6 +33,74 @@ fn emit_tuple_pattern_tests<'a>(
     }
 }
 
+/// Recursively unpack a lowered tuple aggregate at `ptr` into the pre-allocated
+/// local slots of a destructuring `let` pattern.
+fn lower_declare_pat<'a>(
+    cx: &mut LowerCtx<'a>,
+    pat: &Pattern<'a>,
+    ty: &Type<'a>,
+    ptr: Register,
+) {
+    match &pat.value {
+        PatternNode::Tuple(fields) => {
+            let Type::Tuple(types) = ty else { unreachable!("checked in typecheck") };
+            for (i, (sub, field_ty)) in fields.iter().zip(types.iter()).enumerate() {
+                if field_ty.is_unit() || *field_ty == Type::Never {
+                    continue;
+                }
+                let elem_ptr = cx.fresh_reg();
+                cx.emit(Inst::TupleFieldPtr {
+                    dst: elem_ptr,
+                    tuple_ty: ty.clone(),
+                    base: ptr,
+                    field_index: i,
+                });
+                lower_declare_pat(cx, sub, field_ty, elem_ptr);
+            }
+        }
+        PatternNode::Bind(_) | PatternNode::Wildcard => {
+            if ty.is_unit() || *ty == Type::Never {
+                return;
+            }
+            let (slot, _) = cx.env[&Binding::Local(pat.id)];
+            if is_aggregate_ty(ty, &cx.enums) {
+                copy_aggregate(cx, ty, ptr, slot);
+            } else {
+                let val = cx.fresh_reg();
+                cx.emit(Inst::Load { dst: val, ptr, ty: ty.clone(), align: None });
+                cx.emit(Inst::Store { ptr: slot, val: Value::Reg(val), ty: ty.clone(), align: None });
+            }
+        }
+        _ => unreachable!("checked in typecheck"),
+    }
+}
+
+fn collect_declare_pat_locals<'a>(
+    pat: &Pattern<'a>,
+    ty: &Type<'a>,
+    out: &mut Vec<(usize, &'a str, Type<'a>)>,
+) {
+    match &pat.value {
+        PatternNode::Tuple(fields) => {
+            let Type::Tuple(types) = ty else { return };
+            for (sub, field_ty) in fields.iter().zip(types.iter()) {
+                collect_declare_pat_locals(sub, field_ty, out);
+            }
+        }
+        PatternNode::Bind(name) => {
+            if *ty != Type::Never && !ty.is_unit() {
+                out.push((pat.id, name, ty.clone()));
+            }
+        }
+        PatternNode::Wildcard => {
+            if *ty != Type::Never && !ty.is_unit() {
+                out.push((pat.id, "$drop", ty.clone()));
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn lower_stmt<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
     let prev = cx.set_span(stmt.span);
     lower_stmt_inner(cx, stmt);
@@ -111,6 +179,37 @@ fn lower_stmt_inner<'a>(cx: &mut LowerCtx<'a>, stmt: &Stmt<'a>) {
             let val = coerce(cx, val, &value_ty, ty);
             let (ptr, _) = cx.env[&binding]; // already alloca'd
             cx.emit(Inst::Store { ptr, val, ty: ty.clone(), align: None });
+        }
+
+        StmtNode::DeclarePat { pat, value, .. } => {
+            let ty = stmt.declared_ty();
+            if ty.is_unit() {
+                let _ = lower_expr(cx, value);
+                return;
+            }
+            let (slot, _) = cx.env[&Binding::Local(stmt.id)];
+            let direct = matches!(
+                value.value,
+                ExprNode::Struct { .. } | ExprNode::Slice(_) | ExprNode::Tuple(_)
+                | ExprNode::Repeat { .. } | ExprNode::Call { .. }
+            );
+            if direct {
+                cx.store_target = Some(slot);
+            }
+            let val = lower_expr(cx, value);
+            let unfilled = cx.store_target.take().is_some();
+            if cx.is_terminated() {
+                return;
+            }
+            let src = if !direct || unfilled {
+                let Value::Reg(src) = val else {
+                    unreachable!("a non-empty tuple is always an aggregate pointer register")
+                };
+                src
+            } else {
+                slot
+            };
+            lower_declare_pat(cx, pat, ty, src);
         }
 
         StmtNode::Assign { left, value } => {
@@ -436,6 +535,15 @@ fn collect_locals<'a>(stmt: &Stmt<'a>, enums: &HashMap<DefId, EnumDef<'a>>, out:
             // Hoist every local variable (scalars and aggregates alike) to the
             // entry block so loop-local bindings never grow the stack dynamically.
             out.push((stmt.id, name, ty));
+        }
+        StmtNode::DeclarePat { pat, value, .. } => {
+            collect_locals_expr(value, enums, out);
+            let ty = stmt.declared_ty().clone();
+            if ty == Type::Never || ty.is_unit() {
+                return;
+            }
+            out.push((stmt.id, "$tup", ty.clone()));
+            collect_declare_pat_locals(pat, &ty, out);
         }
         StmtNode::Assign { left, value } => {
             collect_locals_expr(left, enums, out);

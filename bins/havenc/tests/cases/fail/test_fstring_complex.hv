@@ -1,12 +1,8 @@
-// f-string interpolations are restricted to a variable, a `.field` access chain,
-// or a literal - deliberately, so any real computation is written out as a `let`
-// rather than hidden inside a string. An arithmetic expression is rejected at
-// parse time.
-//@ error: must be a variable, field access, or literal
+// An empty or malformed f-string interpolation is rejected at parse time.
+//@ error: empty f-string interpolation
 
 @export
 fn main() -> i32 {
-    let x: i32 = 1
-    print(f"{x + 1}".as_str())
+    print(f"bad {}".as_str())
     return 0
 }

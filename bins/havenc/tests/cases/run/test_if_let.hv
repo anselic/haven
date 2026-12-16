@@ -1,0 +1,61 @@
+// `if let` pattern matching with and without `else`, `else if let`, owned
+// payloads, struct variants, and all-paths-return.
+//@ exit: 0
+
+enum Event {
+    Note { pitch: i32, vel: i32 },
+    Rest,
+}
+
+fn unwrap_or_zero(opt: Option<i32>) -> i32 {
+    if let .Some(k) = opt {
+        return k
+    } else {
+        return 0
+    }
+}
+
+fn describe_res(r: Result<i32, str>) -> String {
+    if let .Ok(v) = r {
+        return f"ok:{v}"
+    } else if let .Err(e) = r {
+        return f"err:{e}"
+    } else {
+        return String::from_str("unreachable")
+    }
+}
+
+@export
+fn main() -> i32 {
+    let hit: i32 = 0
+    let a: Option<i32> = .Some(12)
+    if let .Some(k) = a {
+        hit = k
+    }
+    println(hit)
+
+    let b: Option<i32> = .None
+    if let .Some(k) = b {
+        hit = k
+    }
+    println(hit)
+
+    println(unwrap_or_zero(.Some(5)))
+    println(unwrap_or_zero(.None))
+
+    println(describe_res(Result::<i32, str>::Ok(7)).as_str())
+    println(describe_res(Result::<i32, str>::Err("boom")).as_str())
+
+    // owned payload moved out of an Option<String>
+    let owned: Option<String> = .Some(String::from_str("hello"))
+    if let .Some(s) = owned {
+        println(s.as_str())
+    }
+
+    // struct variant
+    let ev = Event::Note { pitch: 60, vel: 100 }
+    if let .Note { pitch, vel } = ev {
+        println(f"{pitch}/{vel}".as_str())
+    }
+    return 0
+}

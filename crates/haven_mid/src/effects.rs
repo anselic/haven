@@ -322,6 +322,11 @@ fn dirty_calls_stmt<'a>(
             locals.push(name);
             dirty
         }
+        StmtNode::DeclarePat { pat, value, .. } => {
+            let dirty = dirty_calls_expr(conforming, locals, bounds, r, value); // before binding
+            bind_pattern(pat, locals);
+            dirty
+        }
         StmtNode::Assign { left, value } => {
             let mut dirty = dirty_calls_expr(conforming, locals, bounds, r, left);
             dirty.extend(dirty_calls_expr(conforming, locals, bounds, r, value));
@@ -427,6 +432,10 @@ fn collect_calls_stmt<'a>(
         StmtNode::Declare { name, value, .. } => {
             collect_calls_expr(calls, locals, bounds, r, value); // before binding
             locals.push(name);
+        }
+        StmtNode::DeclarePat { pat, value, .. } => {
+            collect_calls_expr(calls, locals, bounds, r, value); // before binding
+            bind_pattern(pat, locals);
         }
         StmtNode::Assign { left, value } => {
             collect_calls_expr(calls, locals, bounds, r, left);

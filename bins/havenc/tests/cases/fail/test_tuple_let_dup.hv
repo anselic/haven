@@ -1,0 +1,8 @@
+// Tuple destructuring rejects duplicate binding names in one pattern.
+//@ error: bound more than once
+
+@export
+fn main() -> i32 {
+    let (a, a) = (1, 2)
+    return a
+}

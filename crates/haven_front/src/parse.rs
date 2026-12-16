@@ -262,8 +262,8 @@ fn inherent_extend<'a>(name: &'a str, generics: &[GenericParam<'a>], methods: Ve
     }
 }
 
-struct Parser<'a> {
-    toks: &'a [Metadata<Token<'a>>],
+struct Parser<'t, 'a> {
+    toks: &'t [Metadata<Token<'a>>],
     pos: usize,
     /// Where the end of the file is, for errors there.
     eof: Span,
@@ -271,12 +271,12 @@ struct Parser<'a> {
 
 // --- token-level helpers ------------------------------------------------------
 
-impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<&'a Token<'a>> {
+impl<'t, 'a> Parser<'t, 'a> {
+    fn peek(&self) -> Option<&'t Token<'a>> {
         self.toks.get(self.pos).map(|t| &t.value)
     }
 
-    fn peek_at(&self, n: usize) -> Option<&'a Token<'a>> {
+    fn peek_at(&self, n: usize) -> Option<&'t Token<'a>> {
         self.toks.get(self.pos + n).map(|t| &t.value)
     }
 
@@ -293,7 +293,7 @@ impl<'a> Parser<'a> {
         self.pos >= self.toks.len()
     }
 
-    fn bump(&mut self) -> &'a Metadata<Token<'a>> {
+    fn bump(&mut self) -> &'t Metadata<Token<'a>> {
         let t = &self.toks[self.pos];
         self.pos += 1;
         t
@@ -414,7 +414,7 @@ impl<'a> Parser<'a> {
 
 // --- files and items ----------------------------------------------------------
 
-impl<'a> Parser<'a> {
+impl<'t, 'a> Parser<'t, 'a> {
     fn file(&mut self) -> PResult<ParsedItems<'a>> {
         let mut mod_attrs = Vec::new();
         let mut imports = Vec::new();
@@ -850,7 +850,7 @@ impl<'a> Parser<'a> {
 
 // --- signatures -----------------------------------------------------------------
 
-impl<'a> Parser<'a> {
+impl<'t, 'a> Parser<'t, 'a> {
     /// An optional `<T, U: Bound, const N: u32>` binder, empty when absent.
     fn generics(&mut self) -> PResult<Vec<GenericParam<'a>>> {
         if !self.eat(&Token::BinaryOp(BinaryOp::Lt)) {
@@ -1000,7 +1000,7 @@ impl<'a> Parser<'a> {
 
 // --- types ----------------------------------------------------------------------
 
-impl<'a> Parser<'a> {
+impl<'t, 'a> Parser<'t, 'a> {
     fn ty(&mut self) -> PResult<Type<'a>> {
         self.ty_inner(true)
     }
@@ -1149,7 +1149,7 @@ impl<'a> Parser<'a> {
 
 // --- statements -----------------------------------------------------------------
 
-impl<'a> Parser<'a> {
+impl<'t, 'a> Parser<'t, 'a> {
     /// The statements of a block whose `{` has been consumed, through its `}`.
     fn stmts_until_brace(&mut self) -> PResult<Vec<Stmt<'a>>> {
         let mut stmts = Vec::new();
@@ -1177,7 +1177,7 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let node = match self.peek() {
             Some(Token::Let) => self.declare()?,
-            Some(Token::If) => self.if_()?,
+            Some(Token::If) => self.if_(start)?,
             Some(Token::While) => {
                 self.pos += 1;
                 let condition = self.head_expr()?;
@@ -1200,15 +1200,45 @@ impl<'a> Parser<'a> {
         Ok(Metadata::new(node, self.span_from(start)))
     }
 
-    /// `let x: T = e`, or with the type left to the initializer, `let x = e`.
+    /// `let x: T = e`, `let x = e`, or tuple destructuring `let (a, b) = e`.
     fn declare(&mut self) -> PResult<StmtNode<'a>> {
         self.pos += 1;
+        if self.at(&Token::LParen) {
+            let pat = self.let_pattern()?;
+            let ty = if self.eat(&Token::Colon) { Some(self.ty()?) } else { None };
+            self.expect(&Token::Assign, "`=` and an initial value")?;
+            let value = self.expr()?;
+            self.term()?;
+            return Ok(StmtNode::DeclarePat { pat, ty, value });
+        }
         let name = self.expect_var("a variable name")?;
         let ty = if self.eat(&Token::Colon) { Some(self.ty()?) } else { None };
         self.expect(&Token::Assign, "`=` and an initial value")?;
         let value = self.expr()?;
         self.term()?;
         Ok(StmtNode::Declare { name, ty, value })
+    }
+
+    /// A destructuring tuple pattern for `let`: `(a, b)`, `(a, _)`, `(a, (b, c))`,
+    /// `(a,)`, or `()`.
+    fn let_pattern(&mut self) -> PResult<Pattern<'a>> {
+        let start = self.pos;
+        if self.eat(&Token::LParen) {
+            if self.eat(&Token::RParen) {
+                return Ok(Metadata::new(PatternNode::Tuple(Vec::new()), self.span_from(start)));
+            }
+            let first = self.let_pattern()?;
+            if !self.eat(&Token::Comma) {
+                return Err(self.expected(
+                    "`,`: a tuple pattern needs a comma, written `(a,)` for one element",
+                ));
+            }
+            let mut fields = vec![first];
+            fields.extend(self.list(&Token::RParen, "binding or tuple pattern", |p| p.let_pattern())?);
+            Ok(Metadata::new(PatternNode::Tuple(fields), self.span_from(start)))
+        } else {
+            self.binding()
+        }
     }
 
     /// `place = value`, `place += value`, or a bare `expr` (which has to be a
@@ -1249,11 +1279,14 @@ impl<'a> Parser<'a> {
         Ok(StmtNode::Assign { left, value })
     }
 
-    /// `if cond { ... }`, optionally followed by `else { ... }` or `else if`.
-    /// Both branches are blocks: with no parentheses to end the condition, the
-    /// `{` is what does.
-    fn if_(&mut self) -> PResult<StmtNode<'a>> {
+    /// `if cond { ... }` or `if let pat = expr { ... }`, optionally followed by
+    /// `else { ... }` or `else if`. Both branches are blocks: with no
+    /// parentheses to end the condition, the `{` is what does.
+    fn if_(&mut self, start: usize) -> PResult<StmtNode<'a>> {
         self.pos += 1;
+        if self.eat(&Token::Let) {
+            return self.if_let(start);
+        }
         let condition = self.head_expr()?;
         let then_branch = Box::new(self.block("`{` to start the `if` body")?);
         let else_branch = if self.eat(&Token::Else) {
@@ -1268,6 +1301,32 @@ impl<'a> Parser<'a> {
             None
         };
         Ok(StmtNode::If { condition, then_branch, else_branch })
+    }
+
+    /// `if let pattern = scrutinee { ... }`, optionally followed by `else { ... }`
+    /// or `else if`. Desugars to a two-arm `match` whose fallback arm is `_`.
+    fn if_let(&mut self, start: usize) -> PResult<StmtNode<'a>> {
+        let pat = self.pattern()?;
+        self.expect(&Token::Assign, "`=` and a value to match")?;
+        let scrutinee = self.head_expr()?;
+        let then_branch = Box::new(self.block("`{` to start the `if let` body")?);
+        let else_branch = if self.eat(&Token::Else) {
+            match self.peek() {
+                Some(Token::LBrace) => Box::new(self.block("`{`")?),
+                Some(Token::If) => Box::new(self.stmt()?),
+                _ => return Err(SyntaxError::new(self.here(), format!(
+                    "`else` must be followed by a block `{{ ... }}` or another `if`, found {}",
+                    describe(self.peek())))),
+            }
+        } else {
+            Box::new(Metadata::new(StmtNode::Block(Vec::new()), self.span_from(start)))
+        };
+        let span = self.span_from(start);
+        let wild = Metadata::new(PatternNode::Wildcard, span);
+        Ok(StmtNode::Match {
+            scrutinee,
+            arms: vec![(pat, then_branch), (wild, else_branch)],
+        })
     }
 
     /// `for x in <expr> { body }`. The iterand is evaluated *once*, converted
@@ -1475,7 +1534,7 @@ impl<'a> Parser<'a> {
 
 // --- expressions ------------------------------------------------------------------
 
-impl<'a> Parser<'a> {
+impl<'t, 'a> Parser<'t, 'a> {
     /// A full expression.
     fn expr(&mut self) -> PResult<Expr<'a>> {
         self.else_expr(true)
@@ -1791,7 +1850,7 @@ impl<'a> Parser<'a> {
             // here so nothing downstream sees an f-string.
             Token::FStr(raw) => {
                 let span = self.bump().span;
-                expand_fstring(raw, span).map_err(|m| SyntaxError::new(span, m))?
+                expand_fstring(raw, span)?
             }
             Token::Var(_) => return self.path_expr(allow_struct),
 
@@ -1941,8 +2000,9 @@ fn leak_str(s: String) -> &'static str {
 }
 
 /// Expand an f-string's raw inner text into the desugared `String`-building
-/// `ExprNode`. Every synthesized node borrows the whole literal's `span`.
-fn expand_fstring<'a>(raw: &'a str, span: Span) -> Result<ExprNode<'a>, String> {
+/// `ExprNode`. Synthesized wrapper nodes borrow the whole literal's `span`,
+/// while parsed interpolation expressions carry their inner source spans.
+fn expand_fstring<'a>(raw: &'a str, span: Span) -> PResult<ExprNode<'a>> {
     let mk = |node: ExprNode<'a>| Metadata::new(node, span);
     let path = |segments: Vec<&'a str>| {
         Metadata::new(ExprNode::Path(NameRef::new(Path { segments })), span)
@@ -1981,7 +2041,7 @@ fn expand_fstring<'a>(raw: &'a str, span: Span) -> Result<ExprNode<'a>, String> 
 /// Split raw f-string text into literal chunks and interpolations. `{{`/`}}`
 /// escape literal braces; a `\`-escape is passed through verbatim (resolved with
 /// the rest of the string's escapes during MIL lowering).
-fn split_fstring<'a>(raw: &'a str, span: Span) -> Result<Vec<FStrPart<'a>>, String> {
+fn split_fstring<'a>(raw: &'a str, span: Span) -> PResult<Vec<FStrPart<'a>>> {
     let mut parts = Vec::new();
     let mut lit = String::new();
     let mut chars = raw.char_indices().peekable();
@@ -1998,19 +2058,24 @@ fn split_fstring<'a>(raw: &'a str, span: Span) -> Result<Vec<FStrPart<'a>>, Stri
                     parts.push(FStrPart::Lit(leak_str(std::mem::take(&mut lit))));
                 }
                 let start = idx + 1;
+                let mut depth = 1usize;
                 let mut end = None;
                 for (j, cj) in chars.by_ref() {
-                    if cj == '}' {
-                        end = Some(j);
-                        break;
-                    }
                     if cj == '{' {
-                        return Err("nested '{' in f-string interpolation".to_string());
+                        depth += 1;
+                    } else if cj == '}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(j);
+                            break;
+                        }
                     }
                 }
-                let end = end.ok_or_else(||
-                    "unterminated '{' in f-string; expected a closing '}'".to_string())?;
-                parts.push(FStrPart::Interp(build_interp(&raw[start..end], span)?));
+                let end = end.ok_or_else(|| SyntaxError::new(
+                    span,
+                    "unterminated '{' in f-string; expected a closing '}'",
+                ))?;
+                parts.push(FStrPart::Interp(build_interp(&raw[start..end], span, start)?));
             }
             '}' => {
                 if matches!(chars.peek(), Some((_, '}'))) {
@@ -2018,7 +2083,10 @@ fn split_fstring<'a>(raw: &'a str, span: Span) -> Result<Vec<FStrPart<'a>>, Stri
                     lit.push('}');
                     continue;
                 }
-                return Err("unmatched '}' in f-string; write '}}' for a literal brace".to_string());
+                return Err(SyntaxError::new(
+                    span,
+                    "unmatched '}' in f-string; write '}}' for a literal brace",
+                ));
             }
             '\\' => {
                 lit.push('\\');
@@ -2036,56 +2104,42 @@ fn split_fstring<'a>(raw: &'a str, span: Span) -> Result<Vec<FStrPart<'a>>, Stri
     Ok(parts)
 }
 
-fn is_numeric(t: &Token) -> bool {
-    matches!(t,
-        Token::Int8(_) | Token::Int16(_) | Token::Int32(_) | Token::Int64(_) |
-        Token::Uint8(_) | Token::Uint16(_) | Token::Uint32(_) | Token::Uint64(_) |
-        Token::Float32(_) | Token::Float64(_) |
-        Token::IntLit(_) | Token::FloatLit(_))
-}
-
-/// Build the restricted interpolation expression from one `{...}` body: a
-/// variable, a `.field` access chain, or a (possibly negated) literal.
-fn build_interp<'a>(inner: &'a str, span: Span) -> Result<Expr<'a>, String> {
+/// Parse one `{...}` interpolation body as an arbitrary Haven expression.
+/// `offset` is the byte offset of `inner` within the f-string's raw text.
+fn build_interp<'a>(inner: &'a str, span: Span, offset: usize) -> PResult<Expr<'a>> {
+    if inner.trim().is_empty() {
+        return Err(SyntaxError::new(span, "empty f-string interpolation `{}`"));
+    }
+    let base = span.start + 2 + offset;
     let (toks, errs) = lex(span.file, inner);
     if !errs.is_empty() {
-        return Err(format!("invalid f-string interpolation `{}`", inner.trim()));
+        return Err(SyntaxError::new(
+            span,
+            format!("invalid f-string interpolation `{}`", inner.trim()),
+        ));
     }
-    let toks: Vec<Token<'a>> = toks.unwrap_or_default().into_iter()
-        .map(|m| m.value)
-        .filter(|t| *t != Token::Newline)
+    let toks: Vec<Metadata<Token<'a>>> = toks
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut m| {
+            m.span = Span::new(span.file, base + m.span.start, base + m.span.end);
+            m
+        })
         .collect();
-    let mk = |node: ExprNode<'a>| Metadata::new(node, span);
-    let unsupported = || Err(format!(
-        "f-string interpolation `{}` must be a variable, field access, or literal - \
-         bind a complex expression to a `let` first", inner.trim()));
-
-    match toks.as_slice() {
-        [] => Err("empty f-string interpolation `{}`".to_string()),
-        [t] if literal_node(t).is_some() => Ok(mk(literal_node(t).unwrap()?)),
-        [Token::BinaryOp(BinaryOp::Sub), t] if is_numeric(t) => {
-            if let Some(node) = negated_min_int(t) {
-                return Ok(mk(node));
-            }
-            Ok(mk(ExprNode::Unary {
-                op: UnaryOp::Neg,
-                operand: Box::new(mk(literal_node(t).unwrap()?)),
-            }))
-        }
-        [Token::Var(head), rest @ ..] => {
-            let mut expr = mk(ExprNode::Path(NameRef::new(Path { segments: vec![*head] })));
-            let mut it = rest.iter();
-            while let Some(t) = it.next() {
-                match (t, it.next()) {
-                    (Token::Dot, Some(Token::Var(field))) => {
-                        expr = mk(ExprNode::Access { base: Box::new(expr), field });
-                    }
-                    _ => return unsupported(),
-                }
-            }
-            Ok(expr)
-        }
-        _ => unsupported(),
+    let eof = Span::new(span.file, base + inner.len(), base + inner.len());
+    let mut p = Parser { toks: &toks, pos: 0, eof };
+    while p.eat(&Token::Newline) {}
+    if p.at_end() {
+        return Err(SyntaxError::new(span, "empty f-string interpolation `{}`"));
     }
+    let expr = p.expr()?;
+    while p.eat(&Token::Newline) {}
+    if !p.at_end() {
+        return Err(SyntaxError::new(
+            p.here(),
+            format!("unexpected {} in f-string interpolation", describe(p.peek())),
+        ));
+    }
+    Ok(expr)
 }
 

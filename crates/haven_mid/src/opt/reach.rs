@@ -79,7 +79,7 @@ impl<'w, 'a> Walker<'w, 'a> {
         match &stmt.value {
             StmtNode::Expr(e) => self.expr(e),
             StmtNode::Block(stmts) => for s in stmts { self.stmt(s) },
-            StmtNode::Declare { value, .. } => self.expr(value),
+            StmtNode::Declare { value, .. } | StmtNode::DeclarePat { value, .. } => self.expr(value),
             StmtNode::Assign { left, value } => { self.expr(left); self.expr(value); }
             StmtNode::If { condition, then_branch, else_branch } => {
                 self.expr(condition);

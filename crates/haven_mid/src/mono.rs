@@ -1382,6 +1382,11 @@ impl<'p, 'a> Mono<'p, 'a> {
                 ty: Some(self.subst_ty(ty.as_ref().unwrap_or_else(|| &self.node_types[&stmt.id]), b)),
                 value: self.rebuild_expr(value, b),
             },
+            StmtNode::DeclarePat { pat, ty, value } => StmtNode::DeclarePat {
+                pat: pat.clone(),
+                ty: Some(self.subst_ty(ty.as_ref().unwrap_or_else(|| &self.node_types[&stmt.id]), b)),
+                value: self.rebuild_expr(value, b),
+            },
             StmtNode::Assign { left, value } => StmtNode::Assign {
                 left: self.rebuild_expr(left, b),
                 value: self.rebuild_expr(value, b),

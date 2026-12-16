@@ -1,0 +1,36 @@
+// f-string interpolation supports arbitrary expressions: method calls,
+// arithmetic, indexing, function calls, and nested braces (struct literals).
+//@ exit: 0
+
+struct Err { msg: str }
+extend Err {
+    fn message(*self) -> str = self.msg
+}
+
+struct Point { x: i32, y: i32 }
+extend Point: Display {
+    fn display(*self) -> String = f"({self.x}, {self.y})"
+}
+
+fn add(a: i32, b: i32) -> i32 = a + b
+
+fn make_tag(n: i32) -> String = f"#{n}"
+
+@export
+fn main() -> i32 {
+    let e = Err { msg: "bad header" }
+    println(f"cannot import: {e.message()}".as_str())
+
+    let x: i32 = 4
+    println(f"sum={x + 1} expr={add(x, 6) * 2}".as_str())
+
+    let xs: [i32; 3] = [10, 20, 30]
+    println(f"xs[1]={xs[1]}".as_str())
+
+    // nested braces from a struct literal inside `{...}`
+    println(f"pt={Point { x: 7, y: 8 }}".as_str())
+
+    // owned String temporary returned by a call inside `{...}`
+    println(f"tag={make_tag(9)}".as_str())
+    return 0
+}

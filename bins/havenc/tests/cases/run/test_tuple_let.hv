@@ -1,0 +1,58 @@
+// Tuple destructuring in `let`: flat, nested, typed, wildcards, owned values,
+// loops, and generics.
+//@ exit: 0
+
+fn make_strings() -> (String, String) = (String::from_str("left"), String::from_str("right"))
+
+fn swap<A, B>(p: (A, B)) -> (B, A) {
+    let (a, b) = p
+    return (b, a)
+}
+
+fn take_string(s: String) -> u64 = s.len()
+
+@export
+fn main() -> i32 {
+    let (a, b) = (1.5f64, 2.5f64)
+    println(a + b)
+
+    let (x, y): (i32, i32) = (10, 20)
+    println(x + y)
+
+    let (p, (q, r)) = (1, (2, 3))
+    println(p + q + r)
+
+    let (keep, _) = (42, 99)
+    println(keep)
+
+    let (single,) = (7,)
+    println(single)
+
+    let () = ()
+
+    // owned (non-Copy) tuple elements can be moved independently
+    let (s1, s2) = make_strings()
+    println(f"{s1}-{s2}".as_str())
+    let n1 = take_string(s1)
+    let n2 = take_string(s2)
+    println(n1 + n2)
+
+    // discarded owned element is still dropped cleanly
+    let (kept, _) = make_strings()
+    println(kept.as_str())
+
+    // generic tuple destructuring
+    let (first, second) = swap::<i32, str>((99, "ok"))
+    println(f"{first}:{second}".as_str())
+
+    // inside a loop
+    let total: i32 = 0
+    let i: i32 = 0
+    while i < 4 {
+        let (k, v) = (i, i * 10)
+        total += k + v
+        i += 1
+    }
+    println(total)
+    return 0
+}

@@ -1014,6 +1014,15 @@ pub enum StmtNode<'a> {
         ty: Option<Type<'a>>,
         value: Expr<'a>,
     },
+    /// Destructuring tuple declaration: `let (a, b) = e`, optionally typed.
+    /// `pat` contains only `Tuple`, `Bind`, and `Wildcard` nodes. Like
+    /// `Declare`, monomorphization fills in `ty` so downstream passes can rely
+    /// on `Some`.
+    DeclarePat {
+        pat: Pattern<'a>,
+        ty: Option<Type<'a>>,
+        value: Expr<'a>,
+    },
     Assign {
         left: Expr<'a>,
         value: Expr<'a>,
@@ -1106,6 +1115,10 @@ impl<'a> Display for StmtNode<'a> {
                 Some(ty) => write!(f, "let {}: {} = {}", name, ty, value.value),
                 None => write!(f, "let {} = {}", name, value.value),
             },
+            StmtNode::DeclarePat { pat, ty, value } => match ty {
+                Some(ty) => write!(f, "let {}: {} = {}", pat.value, ty, value.value),
+                None => write!(f, "let {} = {}", pat.value, value.value),
+            },
             StmtNode::Assign { left, value } => write!(f, "{} = {}", left.value, value.value),
             StmtNode::If { condition, then_branch, else_branch } => {
                 let else_str = if let Some(else_branch) = else_branch {
@@ -1142,10 +1155,13 @@ impl<'a> Stmt<'a> {
     /// that outlived name resolution: both mean a stage ran out of order, not
     /// that the user wrote something wrong.
     pub fn declared_ty(&self) -> &Type<'a> {
-        let StmtNode::Declare { name, ty, .. } = &self.value
-        else { panic!("declared_ty on a non-declaration statement") };
-        ty.as_ref().unwrap_or_else(||
-            panic!("`let {name}` reached codegen with no type; monomorphization should have filled it in"))
+        match &self.value {
+            StmtNode::Declare { name, ty, .. } => ty.as_ref().unwrap_or_else(||
+                panic!("`let {name}` reached codegen with no type; monomorphization should have filled it in")),
+            StmtNode::DeclarePat { pat, ty, .. } => ty.as_ref().unwrap_or_else(||
+                panic!("`let {}` reached codegen with no type; monomorphization should have filled it in", pat.value)),
+            _ => panic!("declared_ty on a non-declaration statement"),
+        }
     }
 }
 

@@ -464,6 +464,10 @@ impl<'c, 'a> Builder<'c, 'a> {
                 }
                 self.expr(value);
             }
+            StmtNode::DeclarePat { pat, value, .. } => {
+                self.pattern(pat, None);
+                self.expr(value);
+            }
             StmtNode::Assign { left, value } => {
                 self.expr(left);
                 self.expr(value);
@@ -502,7 +506,7 @@ impl<'c, 'a> Builder<'c, 'a> {
                 if let Some(target) = self.target(&p.span, p.span.start, p.span.end) {
                     self.local_decls.insert(p.id, target);
                 }
-                if let Some(ty) = self.local_types.get(&p.id) {
+                if let Some(ty) = self.local_types.get(&p.id).or_else(|| self.p.cx.node_types.get(&p.id)) {
                     let md = code(&format!("let {}: {}", name, self.show(ty))) + &self.value_footer(ty);
                     self.record_span(p.span, md);
                 }

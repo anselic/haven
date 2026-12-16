@@ -1,0 +1,8 @@
+// Tuple destructuring rejects mismatched arity.
+//@ error: tuple pattern has 2 field(s) but the value has 3
+
+@export
+fn main() -> i32 {
+    let (a, b) = (1, 2, 3)
+    return a + b
+}

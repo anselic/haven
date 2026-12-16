@@ -747,7 +747,7 @@ impl<'a, 'c> Checker<'a, 'c> {
         match value {
             StmtNode::Expr(e) => self.hoist_temps(e, decls),
             StmtNode::Return(Some(e)) => self.hoist_temps(e, decls),
-            StmtNode::Declare { value, .. } => self.hoist_temps(value, decls),
+            StmtNode::Declare { value, .. } | StmtNode::DeclarePat { value, .. } => self.hoist_temps(value, decls),
             StmtNode::Assign { left, value } => {
                 self.hoist_temps(left, decls);
                 self.hoist_temps(value, decls);
@@ -987,6 +987,23 @@ impl<'a, 'c> Checker<'a, 'c> {
         let drops = self.model.drops_for(&ty);
         if drops.is_empty() { return; }
         self.scopes.last_mut().unwrap().push(Slot { binding, name, ty, drops, guard: None });
+    }
+
+    fn declare_pat(&mut self, pat: &Pattern<'a>, ty: &Type<'a>) {
+        match (&pat.value, ty) {
+            (PatternNode::Tuple(fields), Type::Tuple(types)) => {
+                for (f, t) in fields.iter().zip(types.iter()) {
+                    self.declare_pat(f, t);
+                }
+            }
+            (PatternNode::Bind(name), _) => {
+                self.declare(Binding::Local(pat.id), name, ty.clone());
+            }
+            (PatternNode::Wildcard, _) => {
+                self.declare(Binding::Local(pat.id), "$drop", ty.clone());
+            }
+            _ => {}
+        }
     }
 
     /// Prepare a `match` arm's payload bindings:
@@ -1528,6 +1545,14 @@ impl<'a, 'c> Checker<'a, 'c> {
                 // the binding identity is the `Declare`'s node id, matching what
                 // name resolution recorded for every use of it.
                 self.declare(Binding::Local(id), name, declared);
+                false
+            }
+
+            StmtNode::DeclarePat { pat, ty, mut value } => {
+                self.consume(&mut value);
+                let declared = ty.clone().expect("monomorphization fills in every `let` type");
+                self.declare_pat(&pat, &declared);
+                out.push(Metadata { span, id, value: StmtNode::DeclarePat { pat, ty, value } });
                 false
             }
 

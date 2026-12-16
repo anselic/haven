@@ -962,7 +962,7 @@ fn self_subst_stmt<'a>(s: &mut Stmt<'a>, target: &Type<'a>, head: Option<&Path<'
     match &mut s.value {
         StmtNode::Expr(e) => self_subst_expr(e, target, head, assoc),
         StmtNode::Block(stmts) => for st in stmts { self_subst_stmt(st, target, head, assoc); },
-        StmtNode::Declare { ty, value, .. } => {
+        StmtNode::Declare { ty, value, .. } | StmtNode::DeclarePat { ty, value, .. } => {
             if let Some(ty) = ty { self_subst_type(ty, target, assoc); }
             self_subst_expr(value, target, head, assoc);
         }
@@ -1123,6 +1123,11 @@ impl<'a> GenericRename<'a> {
                 if let Some(ty) = ty { self.ty(ty); }
                 self.expr(value);
             }
+            StmtNode::DeclarePat { pat, ty, value } => {
+                if let Some(ty) = ty { self.ty(ty); }
+                self.expr(value);
+                self.pat(pat);
+            }
             StmtNode::Assign { left, value } => { self.expr(left); self.expr(value); }
             StmtNode::If { condition, then_branch, else_branch } => {
                 self.expr(condition);
@@ -1155,6 +1160,10 @@ fn refresh_ids_stmt(s: &mut Stmt<'_>) {
         StmtNode::Expr(e) => refresh_ids_expr(e),
         StmtNode::Block(stmts) => for st in stmts { refresh_ids_stmt(st); },
         StmtNode::Declare { value, .. } => refresh_ids_expr(value),
+        StmtNode::DeclarePat { pat, value, .. } => {
+            refresh_ids_pat(pat);
+            refresh_ids_expr(value);
+        }
         StmtNode::Assign { left, value } => {
             refresh_ids_expr(left);
             refresh_ids_expr(value);
@@ -2541,6 +2550,13 @@ impl<'x, 'a> Rewriter<'x, 'a> {
                 self.expr(value, gparams); // walk the initializer BEFORE binding,
                 self.locals.push(name);    // so `let f = f;` sees the outer/top f
             }
+            StmtNode::DeclarePat { pat, ty, value } => {
+                if let Some(ty) = ty { self.ty(ty, gparams); }
+                self.expr(value, gparams); // walk the initializer BEFORE binding
+                let mut binds = Vec::new();
+                self.pattern(&mut pat.value, &mut binds);
+                self.locals.extend(binds);
+            }
             StmtNode::Assign { left, value } => {
                 self.expr(left, gparams);
                 self.expr(value, gparams);
@@ -2971,6 +2987,11 @@ fn collect_path_heads<'a>(
             }
             StmtNode::Declare { ty, value, .. } => {
                 if let Some(t) = ty { walk_type(t, out); }
+                walk_expr(value, out);
+            }
+            StmtNode::DeclarePat { pat, ty, value } => {
+                if let Some(t) = ty { walk_type(t, out); }
+                walk_pat(pat, out);
                 walk_expr(value, out);
             }
             StmtNode::Assign { left, value } => {

@@ -2617,6 +2617,53 @@ fn tuple_pattern_irrefutable(pat: &Pattern<'_>) -> bool {
     }
 }
 
+/// Check and bind a destructuring `let` tuple pattern against `ty`.
+fn bind_let_pattern<'a>(
+    cx: &mut Context<'a>,
+    pat: &Pattern<'a>,
+    ty: &Type<'a>,
+    seen: &mut HashSet<&'a str>,
+) -> Result<(), Error> {
+    let ty = cx.resolve(ty);
+    match &pat.value {
+        PatternNode::Tuple(fields) => {
+            let Type::Tuple(types) = &ty else {
+                return Err(Error::new(pat.span, format!(
+                    "cannot destructure `{}` as a tuple", cx.show(&ty))));
+            };
+            if fields.len() != types.len() {
+                return Err(Error::new(pat.span, format!(
+                    "tuple pattern has {} field(s) but the value has {}",
+                    fields.len(), types.len())));
+            }
+            for (field, elem_ty) in fields.iter().zip(types.iter()) {
+                bind_let_pattern(cx, field, elem_ty, seen)?;
+            }
+            Ok(())
+        }
+        PatternNode::Bind(name) => {
+            if !seen.insert(*name) {
+                return Err(Error::new(pat.span, format!(
+                    "identifier '{}' is bound more than once in the same pattern", name)));
+            }
+            if ty == Type::Opaque {
+                return Err(Error::new(pat.span, format!(
+                    "'{}' cannot be declared with type `opaque`", name)));
+            }
+            cx.name_open_vars(&ty, name);
+            cx.node_types.insert(pat.id, ty.clone());
+            cx.insert(name, Some(Binding::Local(pat.id)), ty);
+            Ok(())
+        }
+        PatternNode::Wildcard => {
+            cx.node_types.insert(pat.id, ty);
+            Ok(())
+        }
+        _ => Err(Error::new(pat.span, format!(
+            "unsupported pattern `{}` in `let` declaration", pat.value))),
+    }
+}
+
 pub(crate) fn check_stmt<'a>(
     cx: &mut Context<'a>,
     return_ty: &Type<'a>,
@@ -2682,6 +2729,24 @@ pub(crate) fn check_stmt<'a>(
             // monomorphization reads the annotation it writes back into the AST.
             cx.node_types.insert(stmt.id, ty.clone());
             cx.insert(name, Some(Binding::Local(stmt.id)), ty);
+        },
+
+        StmtNode::DeclarePat { pat, ty, value } => {
+            let ty = match ty {
+                Some(ty) => {
+                    if let Err(msg) = check_const_scope(&cx.const_generics, ty) {
+                        return Err(Error::new(stmt.span, format!(
+                            "in declaration of `{}`: {}", pat.value, msg)));
+                    }
+                    let ty = ty.clone();
+                    check_expr(cx, &ty, value)?;
+                    ty
+                }
+                None => infer(cx, value)?,
+            };
+            cx.node_types.insert(stmt.id, ty.clone());
+            let mut seen = HashSet::new();
+            bind_let_pattern(cx, pat, &ty, &mut seen)?;
         },
 
         StmtNode::Assign { left, value } => {

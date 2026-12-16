@@ -1,0 +1,8 @@
+// Tuple destructuring rejects non-tuple values.
+//@ error: cannot destructure
+
+@export
+fn main() -> i32 {
+    let (a, b) = 42
+    return a + b
+}
