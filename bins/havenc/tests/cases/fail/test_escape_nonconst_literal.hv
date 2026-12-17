@@ -1,0 +1,16 @@
+// An array literal whose elements are not all constants can't be made static,
+// so a slice of it that outlives the function is an error, not a read of a
+// dead stack frame.
+//@ error: a slice of a stack array outlives its function
+//@ error: its elements are not all constants
+
+struct D { choices: [str] }
+
+fn mk(first: str) -> D = D { choices: [first, "On"] }
+
+@export
+fn main() -> i32 {
+    let d = mk("Off")
+    println(d.choices[0u64])
+    return 0
+}

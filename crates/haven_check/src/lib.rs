@@ -184,6 +184,18 @@ pub fn concretize<'a>(program: &mut Program<'a>, arena: &'a Bump)
     Ok(Concrete { ast: concrete, cx })
 }
 
+/// Lower a [`Concrete`] program to MIL and run the escape check on it: the one
+/// check that needs lowered code. A build runs it in `havenc` on the MIL it
+/// goes on to emit; this is for a caller that stops there, like an editor.
+pub fn escapes<'a>(concrete: Concrete<'a>, defs: &Defs<'a>, arena: &'a Bump) -> Vec<Diagnostic> {
+    let Concrete { ast: mut mono_ast, cx } = concrete;
+    haven_mid::opt::optimize_ast(&mut mono_ast, &cx);
+    let mut mil = haven_mid::mil::lower(&mono_ast, &cx, defs, arena);
+    haven_mid::mil::escape::check(&mut mil, arena).iter()
+        .map(|e| Diagnostic::error("Check error", e))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +384,41 @@ mod tests {
         let (diags, _) = run(&entry, &unsaved);
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(diags[0].starts_with("Typecheck error: "), "{diags:?}");
+    }
+
+    /// Check `src` freestanding all the way through `escapes`, as an editor
+    /// does, returning each diagnostic as `stage: msg`.
+    fn run_escapes(src: &str) -> Vec<String> {
+        let (_dir, entry) = entry_with(src);
+        let arena = Bump::new();
+        let target = TargetSpec::host().unwrap();
+        let (deps, direct_deps) = (HashMap::new(), HashSet::new());
+        let mut checked = check(&CheckInput {
+            entry: &entry,
+            package: None,
+            prelude: PreludeSource::None,
+            deps: &deps,
+            direct_deps: &direct_deps,
+            default_std: None,
+            target: &target,
+            read: &module::read_from_disk,
+        }, &arena);
+        assert!(checked.diags.is_empty(), "{:?}", checked.diags);
+        let program = checked.program.as_mut().unwrap();
+        let concrete = concretize(program, &arena).unwrap_or_else(|d| panic!("{d:?}"));
+        escapes(concrete, &program.defs, &arena).iter()
+            .map(|d| format!("{}: {}", d.stage, d.msg)).collect()
+    }
+
+    /// The escape check runs on lowered code; `escapes` gets it to an editor.
+    #[test]
+    fn a_slice_of_a_stack_array_outliving_its_function_is_reported() {
+        let diags = run_escapes(
+            "fn f(x: i32) -> [i32] = [x, 2]\nfn main() -> i32 { return f(1)[1u64]; }\n");
+        assert_eq!(diags, ["Check error: a slice of a stack array outlives its function"]);
+        // a literal of constants is made static instead.
+        let diags = run_escapes(
+            "fn f() -> [i32] = [1, 2]\nfn main() -> i32 { return f()[1u64]; }\n");
+        assert!(diags.is_empty(), "{diags:?}");
     }
 }

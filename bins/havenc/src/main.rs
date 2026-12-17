@@ -157,6 +157,13 @@ fn main() {
             opt::optimize_ast(&mut mono_ast, &cx);
 
             let mut mil = mil::lower(&mono_ast, &cx, &program.defs, &arena);
+            // a slice of a stack array must not outlive its function: constant
+            // array literals become statics, anything else is an error.
+            let escapes = mil::escape::check(&mut mil, &arena);
+            if !escapes.is_empty() {
+                escapes.iter().for_each(|e| diag::emit(&diag::Diagnostic::error("Check error", e), &files));
+                std::process::exit(1);
+            }
             opt::optimize_mil(&mut mil);
 
             let producer = format!("havenc {}", env!("CARGO_PKG_VERSION"));

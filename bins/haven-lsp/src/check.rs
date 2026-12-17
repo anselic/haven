@@ -109,10 +109,20 @@ fn check(plan: &Plan, docs: &Docs, anchor: &Url) -> (Vec<(Url, Diagnostic)>, Fou
     // the checks that need concrete types (ownership, effects, ...) run only
     // on a program that typechecked, as they do in a build. They leave the
     // program the index was read from as it was.
-    if let Some(program) = program.as_mut().filter(|_| diags.is_empty())
-        && let Err(late) = haven_check::concretize(program, &arena)
-    {
-        diags = late;
+    if let Some(program) = program.as_mut().filter(|_| diags.is_empty()) {
+        match haven_check::concretize(program, &arena) {
+            Err(late) => diags = late,
+            // a slice of a stack array outliving its function is found on the
+            // lowered code. Lowering a program that checked is what a build
+            // does, but an editor must not go down with it if it can't.
+            Ok(concrete) => {
+                let defs = &program.defs;
+                let escapes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    haven_check::escapes(concrete, defs, &arena)
+                }));
+                diags = escapes.unwrap_or_default();
+            }
+        }
     }
     (diags.iter().map(|d| convert(d, &files, docs, anchor)).collect(), found)
 }

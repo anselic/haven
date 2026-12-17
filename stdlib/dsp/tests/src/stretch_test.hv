@@ -1,0 +1,321 @@
+//! Time-stretch tests: pitch and length kept, hits on time, stereo phase
+//! kept, speed 1.0 gives the input back, sizes, reset, real-time use.
+
+import dsp/stretch { Stretcher }
+import std/math { sin, cos, abs, sqrt, atan2 }
+
+fn check(cond: bool, msg: str) {
+    if !cond {
+        println(f"FAIL: {msg}".as_str())
+        abort(msg)
+    }
+}
+
+// One audio-callback step: the input `need` frames are already in `inp`.
+// `without Alloc, IO`, so this compiles only if the process path is
+// real-time safe.
+fn rt_step(st: *Stretcher, inp: *[f32], out: *[f32]) -> u64 without Alloc, IO {
+    let _ = st.feed(inp)
+    return st.pull(out)
+}
+
+// Stretch interleaved `src` (`ch` channels) at `speed`, in blocks of `block`
+// output frames, like an audio callback. Silence after the input ends.
+fn run(st: *Stretcher, src: *Vec<f32>, speed: f64, block: u64) -> Vec<f32> {
+    let ch: u64 = st.channels()
+    st.set_speed(speed)
+    let frames_in: u64 = src.len() / ch
+    let frames_out: u64 = numerical_cast::<u64>(numerical_cast::<f64>(frames_in) / speed)
+    let out: Vec<f32> = Vec::new()
+    out.resize(ch * frames_out, 0.0)
+    let inbuf: Vec<f32> = Vec::new()
+    inbuf.resize(ch * 40000u64, 0.0)
+    let s: [f32] = src.as_slice()
+    let read: u64 = 0u64
+    let done: u64 = 0u64
+    while done < frames_out {
+        let want: u64 = block
+        if frames_out - done < want { want = frames_out - done }
+        let need: u64 = st.frames_needed(want)
+        let ib: [f32] = inbuf.as_slice()
+        let i: u64 = 0u64
+        while i < ch * need {
+            let at: u64 = ch * read + i
+            if at < src.len() { ib[i] = s[at] } else { ib[i] = 0.0 }
+            i = i + 1u64
+        }
+        let feed: [f32] = slice_slice::<f32>(&ib, 0u64, ch * need)
+        let ob: [f32] = slice_slice::<f32>(&out.as_slice(), ch * done, ch * (done + want))
+        let got: u64 = rt_step(st, &feed, &ob)
+        check(got == want, "pull gives a full block after frames_needed")
+        read = read + need
+        done = done + want
+    }
+    return out
+}
+
+fn tone(sr: f64, frames: u64, freq: f64, phase: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec::with_capacity(frames)
+    let i: u64 = 0u64
+    while i < frames {
+        let t: f64 = numerical_cast::<f64>(i) / sr
+        out.push(numerical_cast::<f32>(0.5f64 * sin(2.0f64 * 3.141592653589793f64 * freq * t + phase)))
+        i = i + 1u64
+    }
+    return out
+}
+
+// frequency from the zero crossings (rising, interpolated) of channel `c`
+// in the middle half of `x`
+fn crossing_freq(x: *Vec<f32>, ch: u64, c: u64, sr: f64) -> f64 {
+    let s: [f32] = x.as_slice()
+    let frames: u64 = x.len() / ch
+    let first: f64 = -1.0f64
+    let last: f64 = 0.0f64
+    let count: u64 = 0u64
+    let i: u64 = frames / 4u64
+    while i < 3u64 * frames / 4u64 {
+        let a: f32 = s[(i - 1u64) * ch + c]
+        let b: f32 = s[i * ch + c]
+        if a < 0.0 && b >= 0.0 {
+            let at: f64 = numerical_cast::<f64>(i - 1u64) + numerical_cast::<f64>(a / (a - b))
+            if first < 0.0f64 { first = at } else { count = count + 1u64 }
+            last = at
+        }
+        i = i + 1u64
+    }
+    return numerical_cast::<f64>(count) * sr / (last - first)
+}
+
+fn rms(x: *Vec<f32>, from: u64, to: u64) -> f64 {
+    let s: [f32] = x.as_slice()
+    let e: f64 = 0.0f64
+    let i: u64 = from
+    while i < to {
+        let v: f64 = numerical_cast::<f64>(s[i])
+        e = e + v * v
+        i = i + 1u64
+    }
+    return sqrt(e / numerical_cast::<f64>(to - from))
+}
+
+fn test_sizes() {
+    check(Stretcher::with_sizes(0u64, 1024u64, 128u64, 512u64).is_none(), "0 channels refused")
+    check(Stretcher::with_sizes(1u64, 1000u64, 128u64, 512u64).is_none(), "fft size not a power of two refused")
+    check(Stretcher::with_sizes(1u64, 128u64, 16u64, 512u64).is_none(), "fft size under 256 refused")
+    check(Stretcher::with_sizes(1u64, 1024u64, 512u64, 512u64).is_none(), "hop over n/4 refused")
+    check(Stretcher::with_sizes(1u64, 1024u64, 100u64, 512u64).is_none(), "hop not a power of two refused")
+    check(Stretcher::with_sizes(2u64, 1024u64, 128u64, 512u64).is_some(), "good sizes accepted")
+
+    let st = Stretcher::new(2u64, 44100.0)
+    st.set_speed(10.0f64)
+    check(st.speed() == 4.0f64, "speed clamped to 4")
+    st.set_speed(0.0f64 / 0.0f64)
+    check(st.speed() == 0.25f64, "NaN speed becomes 0.25")
+    check(st.latency() == 4096u64 - 512u64, "latency is the biggest band's")
+    st.set_speed(2.0f64)
+    let la2: u64 = st.lookahead()
+    st.set_speed(1.0f64)
+    check(la2 > st.lookahead(), "lookahead grows with speed")
+}
+
+// a 440 Hz sine keeps its pitch, level and length at every speed
+fn test_pitch() {
+    let sr: f64 = 44100.0f64
+    let src: Vec<f32> = tone(sr, 88200u64, 440.0f64, 0.0f64)
+    let speeds: [f64; 4] = [0.5f64, 0.8f64, 1.25f64, 2.0f64]
+    let k: u64 = 0u64
+    while k < 4u64 {
+        let sp: f64 = speeds[k]
+        let st = Stretcher::new(1u64, 44100.0)
+        let out: Vec<f32> = run(&st, &src, sp, 512u64)
+        check(out.len() == numerical_cast::<u64>(88200.0f64 / sp), "length is input / speed")
+        let f: f64 = crossing_freq(&out, 1u64, 0u64, sr)
+        check(abs(f - 440.0f64) < 0.5f64, f"pitch stays at 440 Hz at speed {sp} (got {f})".as_str())
+        let n: u64 = out.len()
+        let level: f64 = rms(&out, n / 4u64, 3u64 * n / 4u64) / rms(&src, 22050u64, 66150u64)
+        check(level > 0.94f64 && level < 1.06f64, f"level kept at speed {sp} (got {level})".as_str())
+        k = k + 1u64
+    }
+}
+
+// at speed 1.0 the output is the input (no transients in a sine)
+fn test_identity() {
+    let src: Vec<f32> = tone(44100.0f64, 44100u64, 440.0f64, 0.3f64)
+    let st = Stretcher::new(1u64, 44100.0)
+    let out: Vec<f32> = run(&st, &src, 1.0f64, 300u64)
+    let a: [f32] = src.as_slice()
+    let b: [f32] = out.as_slice()
+    let worst: f32 = 0.0
+    let i: u64 = 0u64
+    while i < out.len() {
+        let d: f32 = a[i] - b[i]
+        if d < 0.0 { d = 0.0 - d }
+        if d > worst { worst = d }
+        i = i + 1u64
+    }
+    check(worst < 0.005, f"speed 1.0 gives the input back (worst error {worst})".as_str())
+}
+
+// clicks every 0.25 s (a sharp noise burst) land at time / speed, without
+// sounding early
+fn test_timing() {
+    let sr: f64 = 44100.0f64
+    let gap: u64 = 11025u64
+    let frames: u64 = 8u64 * gap
+    let src: Vec<f32> = Vec::new()
+    src.resize(frames, 0.0)
+    let s: [f32] = src.as_slice()
+    let seed: u64 = 99u64
+    let h: u64 = 1u64
+    while h < 8u64 {
+        let i: u64 = 0u64
+        while i < 2000u64 {
+            seed = seed * 6364136223846793005u64 + 1442695040888963407u64
+            let v: f64 = numerical_cast::<f64>(seed >> 40u64) / 16777216.0f64 * 2.0f64 - 1.0f64
+            let env: f64 = 1.0f64 - numerical_cast::<f64>(i) / 2000.0f64
+            s[h * gap + i] = numerical_cast::<f32>(0.8f64 * v * env * env)
+            i = i + 1u64
+        }
+        h = h + 1u64
+    }
+    let speeds: [f64; 3] = [0.5f64, 0.8f64, 2.0f64]
+    let k: u64 = 0u64
+    while k < 3u64 {
+        let sp: f64 = speeds[k]
+        let st = Stretcher::new(1u64, 44100.0)
+        let out: Vec<f32> = run(&st, &src, sp, 256u64)
+        let o: [f32] = out.as_slice()
+        let h2: u64 = 1u64
+        while h2 < 8u64 {
+            let at: f64 = numerical_cast::<f64>(h2 * gap) / sp
+            let lo: u64 = numerical_cast::<u64>(at) - 2000u64
+            // loudest sample near the hit, then the first sample above a
+            // third of it: the onset
+            let top: f32 = 0.0
+            let i: u64 = lo
+            while i < lo + 4000u64 {
+                let v: f32 = o[i]
+                if v < 0.0 { v = 0.0 - v }
+                if v > top { top = v }
+                i = i + 1u64
+            }
+            let j: u64 = lo
+            while j < lo + 4000u64 && o[j] < top / 3.0 && o[j] > 0.0 - top / 3.0 {
+                j = j + 1u64
+            }
+            let err_ms: f64 = (numerical_cast::<f64>(j) - at) * 1000.0f64 / sr
+            check(err_ms > -6.0f64 && err_ms < 6.0f64, f"hit {h2} on time at speed {sp} (off by {err_ms} ms)".as_str())
+            check(top > 0.4, f"hit {h2} keeps its peak at speed {sp} (got {top})".as_str())
+            h2 = h2 + 1u64
+        }
+        check(st.transients() >= 7u64, "every hit is found as a transient")
+        k = k + 1u64
+    }
+}
+
+// left and right 90 degrees apart stay 90 degrees apart
+fn test_stereo() {
+    let sr: f64 = 44100.0f64
+    let frames: u64 = 66150u64
+    let l: Vec<f32> = tone(sr, frames, 330.0f64, 0.0f64)
+    let r: Vec<f32> = tone(sr, frames, 330.0f64, 1.5707963267948966f64)
+    let src: Vec<f32> = Vec::with_capacity(2u64 * frames)
+    let i: u64 = 0u64
+    while i < frames {
+        src.push(l.as_slice()[i])
+        src.push(r.as_slice()[i])
+        i = i + 1u64
+    }
+    let st = Stretcher::new(2u64, 44100.0)
+    let out: Vec<f32> = run(&st, &src, 0.8f64, 512u64)
+    // phase of each channel against a 330 Hz reference over the middle half
+    let o: [f32] = out.as_slice()
+    let n: u64 = out.len() / 2u64
+    let lre: f64 = 0.0f64
+    let lim: f64 = 0.0f64
+    let rre: f64 = 0.0f64
+    let rim: f64 = 0.0f64
+    let t: u64 = n / 4u64
+    while t < 3u64 * n / 4u64 {
+        let a: f64 = 2.0f64 * 3.141592653589793f64 * 330.0f64 * numerical_cast::<f64>(t) / sr
+        let lv: f64 = numerical_cast::<f64>(o[2u64 * t])
+        let rv: f64 = numerical_cast::<f64>(o[2u64 * t + 1u64])
+        lre = lre + lv * cos(a)
+        lim = lim + lv * sin(a)
+        rre = rre + rv * cos(a)
+        rim = rim + rv * sin(a)
+        t = t + 1u64
+    }
+    let d: f64 = atan2(rre, rim) - atan2(lre, lim)
+    if d > 3.141592653589793f64 { d = d - 6.283185307179586f64 }
+    if d < -3.141592653589793f64 { d = d + 6.283185307179586f64 }
+    let deg: f64 = d * 180.0f64 / 3.141592653589793f64
+    check(abs(deg - 90.0f64) < 2.0f64, f"stereo phase kept (got {deg} degrees)".as_str())
+}
+
+// after reset it behaves like a new stretcher
+fn test_reset() {
+    let src: Vec<f32> = tone(44100.0f64, 30000u64, 523.25f64, 0.0f64)
+    let fresh = Stretcher::new(1u64, 44100.0)
+    let a: Vec<f32> = run(&fresh, &src, 1.25f64, 256u64)
+    let st = Stretcher::new(1u64, 44100.0)
+    let _ = run(&st, &src, 0.7f64, 333u64)
+    st.reset()
+    let b: Vec<f32> = run(&st, &src, 1.25f64, 256u64)
+    check(a.len() == b.len(), "same length after reset")
+    let i: u64 = 0u64
+    let same: bool = true
+    while i < a.len() {
+        if a.as_slice()[i] != b.as_slice()[i] { same = false }
+        i = i + 1u64
+    }
+    check(same, "reset gives the same output as a new stretcher")
+}
+
+// the speed can change every block; nothing blows up
+fn test_ramp() {
+    let src: Vec<f32> = tone(44100.0f64, 88200u64, 220.0f64, 0.0f64)
+    let st = Stretcher::new(1u64, 44100.0)
+    let out: Vec<f32> = Vec::new()
+    out.resize(512u64, 0.0)
+    let inbuf: Vec<f32> = Vec::new()
+    inbuf.resize(40000u64, 0.0)
+    let read: u64 = 0u64
+    let blocks: u64 = 0u64
+    let peak: f32 = 0.0
+    while blocks < 150u64 {
+        st.set_speed(0.6f64 + numerical_cast::<f64>(blocks) / 150.0f64)
+        let need: u64 = st.frames_needed(512u64)
+        let ib: [f32] = inbuf.as_slice()
+        let i: u64 = 0u64
+        while i < need {
+            let at: u64 = (read + i) % 88200u64
+            ib[i] = src.as_slice()[at]
+            i = i + 1u64
+        }
+        let feed: [f32] = slice_slice::<f32>(&ib, 0u64, need)
+        let got: u64 = rt_step(&st, &feed, &out.as_slice())
+        check(got == 512u64, "full block while the speed changes")
+        let j: u64 = 0u64
+        while j < 512u64 {
+            let v: f32 = out.as_slice()[j]
+            if v < 0.0 { v = 0.0 - v }
+            if v > peak { peak = v }
+            j = j + 1u64
+        }
+        read = read + need
+        blocks = blocks + 1u64
+    }
+    check(peak < 0.7 && peak > 0.3, f"no level jump while the speed changes (peak {peak})".as_str())
+}
+
+pub fn test_stretch() {
+    test_sizes()
+    test_pitch()
+    test_identity()
+    test_timing()
+    test_stereo()
+    test_reset()
+    test_ramp()
+}

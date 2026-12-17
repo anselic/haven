@@ -1,0 +1,16 @@
+// An array field of a local struct lives in the struct's stack slot.
+//@ error: a slice of a stack array outlives its function
+
+struct B { buf: [f32; 4] }
+
+fn f() -> [f32] {
+    let b = B { buf: [0.5f32; 4] }
+    let s: [f32] = b.buf
+    return s
+}
+
+@export
+fn main() -> i32 {
+    if f()[0u64] > 0.0f32 { return 0 }
+    return 1
+}

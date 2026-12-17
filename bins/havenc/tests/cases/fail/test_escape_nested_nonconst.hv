@@ -1,0 +1,10 @@
+// The outer literal holds a slice of an inner one; with a non-constant inner
+// element neither can be static, and the outer slice is returned.
+//@ error: a slice of a stack array outlives its function
+
+fn grid(x: i32) -> [[i32]] = [[x], [2]]
+
+@export
+fn main() -> i32 {
+    return grid(1)[1u64][0u64]
+}

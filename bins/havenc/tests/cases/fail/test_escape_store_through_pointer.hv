@@ -1,0 +1,17 @@
+// Storing the slice through a pointer parameter outlives the frame too.
+//@ error: a slice of a stack array outlives its function
+//@ error: stored here, outside the function
+
+struct D { choices: [str] }
+
+fn fill(out: *D, x: str) {
+    out.choices = [x]
+}
+
+@export
+fn main() -> i32 {
+    let d = D { choices: [] }
+    fill(&d, "a")
+    println(d.choices[0u64])
+    return 0
+}

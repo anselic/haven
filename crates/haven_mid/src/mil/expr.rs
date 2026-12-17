@@ -4,7 +4,8 @@ use crate::typecheck::RecvAdjust;
 use super::ir::*;
 use haven_common::defs::DefId;
 use haven_common::layout;
-use super::ctx::{LowerCtx, coerce, aggregate_def, is_aggregate_ty, enum_const, int_const, lit_const, ta_type, ta_const};
+use super::ctx::{LowerCtx, coerce, aggregate_def, is_aggregate_ty, enum_const, int_const, lit_const, ta_type, ta_const, eval_const_scalar};
+use super::lower::{lower_const_init, const_init_as};
 
 fn opaque_ptr<'a>() -> Type<'a> {
     Type::Pointer(Box::new(Type::Opaque))
@@ -787,9 +788,11 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
 
             // taken before the element is lowered, so the element's own lowering
             // cannot claim the slot meant for this array.
+            let mut fresh = None;
             let arr_reg = match (is_fixed, cx.store_target.take()) {
                 (true, Some(slot)) => slot,
                 _ => {
+                    fresh = Some(literal_mark(cx));
                     let arr_reg = cx.fresh_reg();
                     cx.emit(Inst::AllocaArray { dst: arr_reg, ty: ty.clone(), length: n });
                     arr_reg
@@ -817,6 +820,9 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                     cx.emit(Inst::Store {
                         ptr, val: elem_val.clone(), ty: ty.clone(), align: None });
                 }
+            }
+            if let Some(start) = fresh {
+                record_literal(cx, expr, arr_reg, start, &ty, n);
             }
 
             if is_fixed {
@@ -853,9 +859,11 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
             // a fixed array bound to a local may reuse a hoisted entry-block slot
             // (see `collect_locals`); the fat-pointer case always allocs backing
             // storage fresh and never carries a store_target.
+            let mut fresh = None;
             let arr_reg = match (is_fixed, cx.store_target.take()) {
                 (true, Some(slot)) => slot,
                 _ => {
+                    fresh = Some(literal_mark(cx));
                     let arr_reg = cx.fresh_reg();
                     cx.emit(Inst::AllocaArray {
                         dst: arr_reg,
@@ -898,6 +906,9 @@ fn lower_expr_inner<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>) -> Value {
                 } else {
                     cx.emit(Inst::Store { ptr, val: elem_val, ty: ty.clone(), align: None });
                 }
+            }
+            if let Some(start) = fresh {
+                record_literal(cx, expr, arr_reg, start, &ty, elements.len());
             }
 
             if is_fixed {
@@ -1686,6 +1697,85 @@ pub(crate) fn alloca_aggregate<'a>(cx: &mut LowerCtx<'a>, ty: &Type<'a>) -> Regi
 /// contiguous value, so a whole-array load/store does it. Anything else is a
 /// scalar and stores directly. Callers that know they hold an aggregate get the
 /// right copy without asking which kind it is.
+/// Where a fresh array literal begins: the current block and the index its
+/// `AllocaArray` is about to get.
+fn literal_mark(cx: &LowerCtx<'_>) -> (BlockId, usize) {
+    let block = cx.blocks.iter().find(|b| b.id == cx.current_block).unwrap();
+    (cx.current_block, block.instructions.len())
+}
+
+/// Note an array literal that got the fresh stack array `array`, once its
+/// elements are stored, for the escape check. `start` is from `literal_mark`.
+fn record_literal<'a>(
+    cx: &mut LowerCtx<'a>, expr: &Expr<'a>, array: Register,
+    start: (BlockId, usize), elem_ty: &Type<'a>, length: usize,
+) {
+    let (block, first) = start;
+    // an element that branched (an `if` as an element) left the literal's
+    // stores in other blocks; such an element is not a constant anyway.
+    let end = (cx.current_block == block).then(|| {
+        cx.blocks.iter().find(|b| b.id == block).unwrap().instructions.len()
+    });
+    let init = end.and_then(|_| const_array_init(cx, expr, elem_ty)).map(|init| {
+        (Type::Array(Box::new(elem_ty.clone()), ConstVal::Lit(length)), init)
+    });
+    cx.array_literals.push(ArrayLiteral {
+        array, span: expr.span, block, insts: first..end.unwrap_or(first), init,
+    });
+}
+
+/// The elements of array literal `expr` as one constant `[N x T]`, when every
+/// element is a constant a module-level `const` could hold too.
+fn const_array_init<'a>(cx: &mut LowerCtx<'a>, expr: &Expr<'a>, elem_ty: &Type<'a>) -> Option<ConstInit<'a>> {
+    match &expr.value {
+        ExprNode::Slice(elements) => {
+            if !elements.iter().all(|e| is_const_expr(cx, e)) { return None }
+            let inits = elements.iter()
+                .map(|e| const_init_as(elem_ty, lower_const_init(cx, e)))
+                .collect();
+            Some(ConstInit::Array(elem_ty.clone(), inits))
+        }
+        ExprNode::Repeat { value, count } => {
+            if !is_const_expr(cx, value) { return None }
+            let init = const_init_as(elem_ty, lower_const_init(cx, value));
+            Some(ConstInit::Array(elem_ty.clone(), vec![init; count.expect_lit()]))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `expr` is a constant that `lower_const_init` can lower: what a
+/// module-level `const` may be initialised with.
+fn is_const_expr<'a>(cx: &LowerCtx<'a>, expr: &Expr<'a>) -> bool {
+    match &expr.value {
+        ExprNode::Bool(_)
+        | ExprNode::Int8(_) | ExprNode::Int16(_) | ExprNode::Int32(_) | ExprNode::Int64(_)
+        | ExprNode::Uint8(_) | ExprNode::Uint16(_) | ExprNode::Uint32(_) | ExprNode::Uint64(_)
+        | ExprNode::Float32(_) | ExprNode::Float64(_)
+        | ExprNode::IntLit(_) | ExprNode::FloatLit(_)
+        | ExprNode::Str(_) => true,
+        ExprNode::Unary { op: UnaryOp::Neg, .. } | ExprNode::Binary { .. } =>
+            eval_const_scalar(expr, &cx.node_types).is_ok(),
+        // a plain struct, not a data-enum constructor written like one.
+        ExprNode::Struct { name, fields, .. } =>
+            cx.types.contains_key(&name.def) && !cx.enums.contains_key(&name.def)
+                && cx.node_types.get(&expr.id).and_then(|t| t.def())
+                    .is_some_and(|d| !cx.enums.contains_key(&d))
+                && fields.iter().all(|(_, f)| is_const_expr(cx, f)),
+        ExprNode::Tuple(fields) => fields.iter().all(|f| is_const_expr(cx, f)),
+        ExprNode::Slice(elements) => elements.iter().all(|e| is_const_expr(cx, e)),
+        // a variant of a field-less enum is its discriminant.
+        ExprNode::Path(path) =>
+            enum_const(&cx.enums, path).is_some()
+                && cx.node_types.get(&expr.id).is_some_and(|t| aggregate_def(t, &cx.enums).is_none()),
+        // a top-level function used as a value: its address.
+        ExprNode::Var(name) =>
+            !cx.resolved.contains_key(&expr.id) && !cx.globals.contains_key(name)
+                && matches!(cx.node_types.get(&expr.id), Some(Type::Function { .. })),
+        _ => false,
+    }
+}
+
 pub(crate) fn copy_aggregate<'a>(cx: &mut LowerCtx<'a>, ty: &Type<'a>, src: Register, dst: Register) {
     match aggregate_def(ty, &cx.enums) {
         Some(def) => copy_struct(cx, def, src, dst),

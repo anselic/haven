@@ -302,6 +302,9 @@ pub struct LowerCtx<'a> {
     /// iteration. The literal lowering `take()`s it, so it applies to exactly the
     /// outermost literal and never leaks into nested field/element literals.
     pub store_target: Option<Register>,
+    /// The array literals of the function being lowered that got a fresh
+    /// stack array (see `ArrayLiteral`). Moved into its `Function`.
+    pub array_literals: Vec<ArrayLiteral<'a>>,
     pub strings: Vec<Vec<u8>>,                // interned string-literal blobs (-> @.str.N)
     /// Externs bound to an LLVM intrinsic, from typecheck. Their calls go to a
     /// per-instance symbol instead of the extern's own name.

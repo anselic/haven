@@ -4,11 +4,13 @@
 //! - `ctx`:   the lowering context and shared type/const helpers
 //! - `expr`:  expression and lvalue lowering
 //! - `lower`: statement/function lowering and the public `lower` entry point
+//! - `escape`: the check that no slice of a stack array outlives its function
 
 mod ir;
 mod ctx;
 mod expr;
 mod lower;
+pub mod escape;
 
 // Public surface: `use haven_mid::mil::*;` in the backend pulls these in.
 pub use ir::*;

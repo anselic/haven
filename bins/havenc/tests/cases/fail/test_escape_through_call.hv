@@ -1,0 +1,15 @@
+// A call that takes a slice is taken to return one into the same storage, so a
+// slicing helper doesn't hide the escape.
+//@ error: a slice of a stack array outlives its function
+
+fn keep(s: [i32]) -> [i32] = s
+
+fn f() -> [i32] {
+    let a: [i32; 3] = [1, 2, 3]
+    return keep(a)
+}
+
+@export
+fn main() -> i32 {
+    return f()[0u64]
+}

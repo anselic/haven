@@ -1,0 +1,874 @@
+//! dsp/stretch: change the speed of audio without changing its pitch.
+//!
+//! This is the core of a warp mode like Ableton's Complex / Complex Pro: a
+//! sample at 120 BPM plays in a 140 BPM project at the project's tempo and in
+//! its own key.
+//!
+//! ```hv
+//! let st = Stretcher::new(2u64, 48000.0)          // stereo; allocates here
+//! st.set_speed(140.0f64 / 120.0f64)               // project bpm / clip bpm
+//!
+//! // in the audio callback, for each block of `frames` output frames:
+//! let need = st.frames_needed(frames)             // input frames to read
+//! // read `need` frames from the clip (interleaved) into `src`, then
+//! st.feed(&src)
+//! st.pull(&out)                                   // `frames` frames out
+//! ```
+//!
+//! ## Behavior
+//! - `speed` is input frames per output frame: 2.0 plays twice as fast (half
+//!   the length), 0.5 half as fast (twice the length). The pitch stays. The
+//!   tested range is 0.5 to 2.0; `set_speed` accepts 0.25 to 4.0.
+//! - Output is aligned with the input: output frame `t` is the input around
+//!   frame `t * speed` (for a constant speed). There is no offset to correct.
+//! - To make output frame `t` it reads ahead of input frame `t * speed`, by at
+//!   most `lookahead()` input frames. A clip player reads that from the file.
+//!   On a live input at speed 1.0 this is a delay of `latency()` frames.
+//! - `new` allocates everything. `frames_needed`, `feed`, `pull`,
+//!   `set_speed` and `reset` are `without Alloc, IO`, so they can run on the
+//!   audio thread.
+//! - Buffers are interleaved, `channels()` samples per frame.
+//! - At the end of the input, feed silence to get the tail out.
+//! - `reset` starts again from a new input position (after a seek), with the
+//!   next fed frame as input frame 0.
+//!
+//! ## How it works
+//! A phase vocoder: windowed FFT frames are taken from the input every
+//! `hop * speed` frames and put back every `hop` frames. Each frame's phases
+//! are moved forward so its sine waves continue smoothly, which keeps their
+//! frequency (the pitch) while the timing changes.
+//! - Phase locking (identity): the phase of each spectral peak is advanced by
+//!   its measured frequency, and the bins around a peak keep their phase
+//!   offsets to it, so a note stays one coherent sound and not a smear.
+//! - Transients: where the input's high-frequency energy jumps (a drum hit),
+//!   the peaks that got louder take the input's phases as they are, so the
+//!   attack stays sharp. Steady sounds under the hit keep their phase.
+//!   Frames that start before a hit are cut just before it, so the hit does
+//!   not sound early (pre-echo); the overlap-add is normalised for the cut.
+//! - Stereo: all channels get the same phase change per bin, so the phase
+//!   differences between channels, and so the stereo image, are kept.
+//! - Bands (multi-resolution): `new` runs three phase vocoders side by side,
+//!   each on its own part of the spectrum, and adds them: FFT 4096 below
+//!   1.1 kHz (to tell close notes and bass partials apart), 2048 up to
+//!   2.2 kHz, and 1024 above (short frames keep hats and clicks tight). The
+//!   crossovers are raised cosines, +-25 % wide, that add up to 1.
+//!
+//! ## Limits
+//! - Two partials closer than about 2 bins of their band's FFT (for example
+//!   20 Hz apart below 1.1 kHz) beat, and the beat is stretched too, so the
+//!   sound around them changes a little.
+//! - Low drums lose some level at large changes (about 1 dB at 0.5x, 2 dB at
+//!   2x for a kick) and noisy hits can peak a few dB higher than the input.
+//! - There is no formant handling: it changes time, not pitch.
+
+import std/math { atan2f, sqrt, sin, cos, round }
+import fft { RealFft, Complex }
+
+/// One FFT size over one band of the spectrum.
+struct Band {
+    channels: u64,
+    n: u64,                 // FFT size
+    hop: u64,               // output hop; the input hop is `hop * speed`
+    bins: u64,              // `n / 2 + 1`
+    speed: f64,
+    fft: RealFft,
+    window: Vec<f32>,       // periodic Hann, `n` long
+    gain: f32,              // 1 / overlap-add sum of the squared window
+
+    // input, planar: channel c is `inbuf[c * cap ..][..in_len]`
+    inbuf: Vec<f32>,
+    cap: u64,
+    in_len: u64,
+    in_abs: i64,            // input frame number of each channel's first stored frame
+
+    // analysis state
+    started: bool,
+    apos: f64,              // centre of the next frame, in input frames
+    prev_start: i64,
+    prev_center: i64,
+    tbuf: Vec<f32>,         // `n` samples of time-domain scratch
+    spec: Vec<Complex>,     // this frame's spectra, `channels * bins`
+    prev_spec: Vec<Complex>,
+    out_spec: Vec<Complex>, /// last frame's output spectra, then this frame's
+    mag: Vec<f32>,          // magnitude summed over channels, `bins`
+    prev_mag: Vec<f32>,
+    rot: Vec<Complex>,      // phase change per bin, shared by all channels
+    mask: Vec<f32>,         // gain per bin, this band's part of the spectrum
+    cbuf: Vec<Complex>,     // one channel's spectrum, `bins`
+    peaks: Vec<u32>,
+    npeaks: u64,
+
+    // output
+    acc: Vec<f32>,          // overlap-add, `channels * n`
+    wacc: Vec<f32>,         // overlap-add of the window weights, `n`
+    ready: Vec<f32>,        // finished frames, `channels * hop`, planar
+    ready_pos: u64,
+    ready_len: u64,
+    discard: u64,           // output frames before time 0 still to drop
+    resets: u64,            // transient frames seen, for tests
+
+    // A stretcher with an FFT of `fft_size` (a power of two, 256 or more), an
+    // output hop of `hop` (a power of two of at most `fft_size / 4`), taking
+    // blocks of up to `max_block` output frames. `None` if a size is wrong or
+    // `channels` is 0. A bigger FFT is better for chords and bass, a smaller
+    // one for drums.
+    fn with_sizes(channels: u64, fft_size: u64, hop: u64, max_block: u64) -> Option<Band> {
+        let n: u64 = fft_size
+        if channels == 0u64 || n < 256u64 || (n & (n - 1u64)) != 0u64 { return Option::None }
+        if hop == 0u64 || (hop & (hop - 1u64)) != 0u64 || hop > n / 4u64 { return Option::None }
+        let bins: u64 = n / 2u64 + 1u64
+        let fft: RealFft = RealFft::new(n).unwrap()
+
+        let window: Vec<f32> = Vec::with_capacity(n)
+        let i: u64 = 0u64
+        while i < n {
+            let a: f64 = 2.0f64 * 3.141592653589793f64 * numerical_cast::<f64>(i) / numerical_cast::<f64>(n)
+            window.push(numerical_cast::<f32>(0.5f64 - 0.5f64 * cos(a)))
+            i = i + 1u64
+        }
+        // the squared windows, overlapped every `hop`, sum to a constant
+        let sum: f64 = 0.0f64
+        let j: u64 = 0u64
+        while j < n {
+            let w: f64 = numerical_cast::<f64>(window.as_slice()[j])
+            sum = sum + w * w
+            j = j + hop
+        }
+        let gain: f32 = numerical_cast::<f32>(1.0f64 / sum)
+
+        // room for the frame, the transient look-back, and one block at the
+        // fastest speed
+        let cap: u64 = 3u64 * n + 4u64 * max_block + 8u64 * hop
+        let s = Band {
+            channels, n, hop, bins, speed: 1.0f64, fft, window, gain,
+            inbuf: zeros(channels * cap), cap, in_len: 0u64, in_abs: 0i64,
+            started: false, apos: 0.0f64, prev_start: 0i64, prev_center: 0i64,
+            tbuf: zeros(n),
+            spec: czeros(channels * bins), prev_spec: czeros(channels * bins),
+            out_spec: czeros(channels * bins),
+            mag: zeros(bins), prev_mag: zeros(bins), rot: czeros(bins), mask: ones(bins), cbuf: czeros(bins),
+            peaks: Vec::with_capacity(bins), npeaks: 0u64,
+            acc: zeros(channels * n), wacc: zeros(n), ready: zeros(channels * hop),
+            ready_pos: 0u64, ready_len: 0u64, discard: 0u64, resets: 0u64,
+        }
+        s.peaks.resize(bins, 0u32)
+        return Option::Some(s)
+    }
+
+    fn channels(*self) -> u64 without Alloc = self.channels
+
+    fn speed(*self) -> f64 without Alloc = self.speed
+
+    // Set the speed, input frames per output frame, clamped to 0.25..4.0.
+    // It takes effect at the next hop, so it can change every block.
+    fn set_speed(*self, speed: f64) without Alloc, IO {
+        let s: f64 = speed
+        if !(s >= 0.25f64) { s = 0.25f64 }  // also catches NaN
+        if s > 4.0f64 { s = 4.0f64 }
+        self.speed = s
+    }
+
+    // How far past input frame `t * speed` the input must reach before output
+    // frame `t` can be made, at the current speed.
+    fn lookahead(*self) -> u64 without Alloc {
+        let half: f64 = numerical_cast::<f64>(self.n / 2u64)
+        let back: f64 = numerical_cast::<f64>(self.n / 2u64 - self.hop)
+        return numerical_cast::<u64>(half + back * self.speed) + 2u64
+    }
+
+    // The delay, in frames, when the input is live and the speed is 1.0.
+    fn latency(*self) -> u64 without Alloc = self.n - self.hop
+
+    // How many transient frames it has found since it was made, for tests
+    // and meters.
+    fn transients(*self) -> u64 without Alloc = self.resets
+
+    // Forget all input and output and start again: the next frame fed is
+    // input frame 0. Keeps the speed.
+    fn reset(*self) without Alloc, IO {
+        self.in_len = 0u64
+        self.in_abs = 0i64
+        self.started = false
+        self.ready_pos = 0u64
+        self.ready_len = 0u64
+        self.discard = 0u64
+        fill(self.acc.as_slice(), 0.0)
+        fill(self.wacc.as_slice(), 0.0)
+        cfill(self.prev_spec.as_slice(), Complex::zero())
+        cfill(self.out_spec.as_slice(), Complex::zero())
+        fill(self.prev_mag.as_slice(), 0.0)
+    }
+
+    // How many more input frames `feed` needs before `pull` can give
+    // `frames` output frames. 0 if it already has them.
+    fn frames_needed(*self, frames: u64) -> u64 without Alloc, IO {
+        let have: u64 = self.ready_len - self.ready_pos
+        if frames <= have { return 0u64 }
+        let left: u64 = frames - have
+        let a: f64 = self.apos
+        let disc: u64 = self.discard
+        if !self.started {
+            a = self.first_center()
+            disc = self.n - self.hop
+        }
+        let end: i64 = self.in_abs + numerical_cast::<i64>(self.in_len)
+        let need: i64 = end
+        let made: u64 = 0u64
+        let step: f64 = numerical_cast::<f64>(self.hop) * self.speed
+        while made < left {
+            let e: i64 = self.frame_start(a) + numerical_cast::<i64>(self.n)
+            if e > need { need = e }
+            if disc > 0u64 { disc = disc - self.hop } else { made = made + self.hop }
+            a = a + step
+        }
+        return numerical_cast::<u64>(need - end)
+    }
+
+    // Append interleaved input frames. Returns how many frames it took: all
+    // of them, unless more than `frames_needed` for a block over the
+    // `max_block` size was fed.
+    fn feed(*self, input: *[f32], most: u64) -> u64 without Alloc, IO {
+        self.compact()
+        let ch: u64 = self.channels
+        let frames: u64 = slice_len::<f32>(input) / ch
+        if frames > most { frames = most }
+        let room: u64 = self.cap - self.in_len
+        if frames > room { frames = room }
+        let src: [f32] = *input
+        let buf: [f32] = self.inbuf.as_slice()
+        let c: u64 = 0u64
+        while c < ch {
+            let base: u64 = c * self.cap + self.in_len
+            let i: u64 = 0u64
+            while i < frames {
+                buf[base + i] = src[i * ch + c]
+                i = i + 1u64
+            }
+            c = c + 1u64
+        }
+        self.in_len = self.in_len + frames
+        return frames
+    }
+
+    // Write stretched interleaved frames to `output`, as many as fit and as
+    // the fed input allows. Returns the number of frames written; less than
+    // `output` holds only if too little input was fed.
+    fn pull(*self, output: *[f32], at: u64, frames: u64, add: bool) -> u64 without Alloc, IO {
+        let ch: u64 = self.channels
+        let want: u64 = frames
+        let out: [f32] = *output
+        let done: u64 = 0u64
+        while done < want {
+            if self.ready_pos < self.ready_len {
+                let k: u64 = self.ready_len - self.ready_pos
+                if k > want - done { k = want - done }
+                let rd: [f32] = self.ready.as_slice()
+                let c: u64 = 0u64
+                while c < ch {
+                    let i: u64 = 0u64
+                    while i < k {
+                        let o: u64 = (at + done + i) * ch + c
+                        let v: f32 = rd[c * self.hop + self.ready_pos + i]
+                        if add { out[o] = out[o] + v } else { out[o] = v }
+                        i = i + 1u64
+                    }
+                    c = c + 1u64
+                }
+                self.ready_pos = self.ready_pos + k
+                done = done + k
+            } else {
+                if !self.started {
+                    self.apos = self.first_center()
+                    self.discard = self.n - self.hop
+                    self.prev_center = self.frame_start(self.apos) + numerical_cast::<i64>(self.n / 2u64)
+                }
+                let start: i64 = self.frame_start(self.apos)
+                if start + numerical_cast::<i64>(self.n) > self.in_abs + numerical_cast::<i64>(self.in_len) {
+                    return done
+                }
+                self.process_frame(start)
+            }
+        }
+        return done
+    }
+
+    // Keep only the part of the spectrum from `lo` to `hi` Hz, with
+    // raised-cosine crossovers (+-25 %) that add up to 1 with the bands next
+    // to it. 0 means no edge.
+    fn set_band(*self, lo: f32, hi: f32, sample_rate: f32) without Alloc, IO {
+        let m: [f32] = self.mask.as_slice()
+        let k: u64 = 0u64
+        while k < self.bins {
+            let f: f32 = numerical_cast::<f32>(k) * sample_rate / numerical_cast::<f32>(self.n)
+            let g: f32 = 1.0
+            if lo > 0.0 { g = g * (1.0 - edge(f, lo)) }
+            if hi > 0.0 { g = g * edge(f, hi) }
+            m[k] = g
+            k = k + 1u64
+        }
+    }
+
+    // Input frames `feed` can take now.
+    fn room(*self) -> u64 without Alloc, IO {
+        self.compact()
+        return self.cap - self.in_len
+    }
+
+    // Output frames `pull` can give now, at most `limit`.
+    fn can_pull(*self, limit: u64) -> u64 without Alloc, IO {
+        let have: u64 = self.ready_len - self.ready_pos
+        if limit <= have { return limit }
+        let a: f64 = self.apos
+        let disc: u64 = self.discard
+        if !self.started {
+            a = self.first_center()
+            disc = self.n - self.hop
+        }
+        let end: i64 = self.in_abs + numerical_cast::<i64>(self.in_len)
+        let made: u64 = have
+        let step: f64 = numerical_cast::<f64>(self.hop) * self.speed
+        while made < limit {
+            if self.frame_start(a) + numerical_cast::<i64>(self.n) > end { return made }
+            if disc > 0u64 { disc = disc - self.hop } else { made = made + self.hop }
+            a = a + step
+        }
+        return limit
+    }
+
+    // --- internals ---------------------------------------------------------
+
+    // the first frame is centred `n/2 - hop` output frames before time 0, so
+    // the overlap-add is complete from output frame 0 on.
+    fn first_center(*self) -> f64 without Alloc =
+        0.0f64 - numerical_cast::<f64>(self.n / 2u64 - self.hop) * self.speed
+
+    fn frame_start(*self, center: f64) -> i64 without Alloc =
+        numerical_cast::<i64>(round(center)) - numerical_cast::<i64>(self.n / 2u64)
+
+    // input sample of channel `c` at input frame `at`; silence outside what
+    // is stored (before frame 0, or already dropped).
+    fn sample(*self, c: u64, at: i64) -> f32 without Alloc, IO {
+        let i: i64 = at - self.in_abs
+        if i < 0i64 || i >= numerical_cast::<i64>(self.in_len) { return 0.0 }
+        return self.inbuf.as_slice()[c * self.cap + numerical_cast::<u64>(i)]
+    }
+
+    // drop input that no frame and no transient check will read again
+    fn compact(*self) without Alloc, IO {
+        if !self.started { return }
+        let keep: i64 = self.frame_start(self.apos) - numerical_cast::<i64>(self.n)
+        let drop: i64 = keep - self.in_abs
+        if drop <= 0i64 { return }
+        let d: u64 = numerical_cast::<u64>(drop)
+        if d > self.in_len { d = self.in_len }
+        let buf: [f32] = self.inbuf.as_slice()
+        let c: u64 = 0u64
+        while c < self.channels {
+            let base: u64 = c * self.cap
+            let i: u64 = 0u64
+            while i + d < self.in_len {
+                buf[base + i] = buf[base + i + d]
+                i = i + 1u64
+            }
+            c = c + 1u64
+        }
+        self.in_len = self.in_len - d
+        self.in_abs = self.in_abs + numerical_cast::<i64>(d)
+    }
+
+    // Is there a jump in high-frequency energy in input frames
+    // (prev_center, center]? Every input frame is checked by exactly one
+    // analysis frame, the first one centred at or after it.
+    fn is_transient(*self, center: i64) -> bool without Alloc, IO =
+        self.next_transient(self.prev_center + 1i64, center + 1i64) >= 0i64
+
+    // first 64-frame block in [from, to) whose high-frequency energy jumps
+    // over the 1024 frames before it; -1 if none.
+    fn next_transient(*self, from: i64, to: i64) -> i64 without Alloc, IO {
+        let block: i64 = 64i64
+        let look: i64 = 1024i64
+        let q: i64 = from
+        while q < to {
+            let now: f32 = self.hf_energy(q, q + block)
+            let before: f32 = self.hf_energy(q - look, q) * numerical_cast::<f32>(block) / numerical_cast::<f32>(look)
+            if now > 10.0 * before && now > 1e-5 * numerical_cast::<f32>(block) {
+                return q
+            }
+            q = q + block
+        }
+        return -1i64
+    }
+
+    // energy of the first difference (a simple high-pass), all channels
+    fn hf_energy(*self, from: i64, to: i64) -> f32 without Alloc, IO {
+        let e: f32 = 0.0
+        let c: u64 = 0u64
+        while c < self.channels {
+            let prev: f32 = self.sample(c, from - 1i64)
+            let t: i64 = from
+            while t < to {
+                let x: f32 = self.sample(c, t)
+                let d: f32 = x - prev
+                e = e + d * d
+                prev = x
+                t = t + 1i64
+            }
+            c = c + 1u64
+        }
+        return e
+    }
+
+    fn process_frame(*self, start: i64) without Alloc, IO {
+        let n: u64 = self.n
+        let bins: u64 = self.bins
+        let ch: u64 = self.channels
+        let first: bool = !self.started
+        let center: i64 = start + numerical_cast::<i64>(n / 2u64)
+        let hop_in: i64 = start - self.prev_start
+        let transient: bool = false
+        if !first && self.is_transient(center) {
+            transient = true
+            self.resets = self.resets + 1u64
+        }
+        // a transient in the right half of this frame: cut the frame just
+        // before it, so the hit does not leak into output before its time
+        // (pre-echo). The frame centred on the hit plays it.
+        let cut: i64 = numerical_cast::<i64>(n)
+        if !first {
+            let at: i64 = self.next_transient(center + 1i64, start + numerical_cast::<i64>(n))
+            if at >= 0i64 { cut = at - start }
+        }
+        let fade: i64 = 32i64
+        let win: [f32] = self.window.as_slice()
+        let tb: [f32] = self.tbuf.as_slice()
+        let spec: [Complex] = self.spec.as_slice()
+        let mag: [f32] = self.mag.as_slice()
+        fill(self.mag.as_slice(), 0.0)
+
+        // analysis
+        let c: u64 = 0u64
+        while c < ch {
+            let i: u64 = 0u64
+            while i < n {
+                tb[i] = self.sample(c, start + numerical_cast::<i64>(i)) * win[i] * cut_gain(numerical_cast::<i64>(i), cut, fade)
+                i = i + 1u64
+            }
+            let cb: [Complex] = self.cbuf.as_slice()
+            let _ = self.fft.forward(&tb, &cb)
+            let mk: [f32] = self.mask.as_slice()
+            let k: u64 = 0u64
+            while k < bins {
+                let x: Complex = cb[k].scale(mk[k])
+                spec[c * bins + k] = x
+                mag[k] = mag[k] + x.norm()
+                k = k + 1u64
+            }
+            c = c + 1u64
+        }
+
+        // phase change per bin
+        if first || hop_in <= 0i64 {
+            cfill(self.rot.as_slice(), Complex::new(1.0, 0.0))
+        } else {
+            self.find_peaks()
+            self.lock_phases(hop_in, transient)
+        }
+
+        // synthesis: rotate, inverse FFT, window, overlap-add
+        let rot: [Complex] = self.rot.as_slice()
+        let ys: [Complex] = self.out_spec.as_slice()
+        let yc: [Complex] = self.cbuf.as_slice()
+        let acc: [f32] = self.acc.as_slice()
+        let c2: u64 = 0u64
+        while c2 < ch {
+            let k: u64 = 0u64
+            while k < bins {
+                let y: Complex = spec[c2 * bins + k].mul(rot[k])
+                ys[c2 * bins + k] = y
+                yc[k] = y
+                k = k + 1u64
+            }
+            let _ = self.fft.inverse(&yc, &tb)
+            let i: u64 = 0u64
+            while i < n {
+                acc[c2 * n + i] = acc[c2 * n + i] + tb[i] * win[i] * self.gain
+                i = i + 1u64
+            }
+            c2 = c2 + 1u64
+        }
+        let wa: [f32] = self.wacc.as_slice()
+        let iw: u64 = 0u64
+        while iw < n {
+            wa[iw] = wa[iw] + win[iw] * win[iw] * self.gain * cut_gain(numerical_cast::<i64>(iw), cut, fade)
+            iw = iw + 1u64
+        }
+
+        // the first `hop` output frames are finished
+        let hop: u64 = self.hop
+        let rd: [f32] = self.ready.as_slice()
+        let c3: u64 = 0u64
+        while c3 < ch {
+            let base: u64 = c3 * n
+            let i: u64 = 0u64
+            while i < hop {
+                // the weights sum to 1 except next to a cut frame
+                let w: f32 = wa[i]
+                if w < 0.25 { w = 0.25 }
+                rd[c3 * hop + i] = acc[base + i] / w
+                i = i + 1u64
+            }
+            let j: u64 = 0u64
+            while j + hop < n {
+                acc[base + j] = acc[base + j + hop]
+                j = j + 1u64
+            }
+            while j < n {
+                acc[base + j] = 0.0
+                j = j + 1u64
+            }
+            c3 = c3 + 1u64
+        }
+        let jw: u64 = 0u64
+        while jw + hop < n {
+            wa[jw] = wa[jw + hop]
+            jw = jw + 1u64
+        }
+        while jw < n {
+            wa[jw] = 0.0
+            jw = jw + 1u64
+        }
+        if self.discard > 0u64 {
+            self.discard = self.discard - hop
+            self.ready_pos = 0u64
+            self.ready_len = 0u64
+        } else {
+            self.ready_pos = 0u64
+            self.ready_len = hop
+        }
+
+        // keep this frame for the next one
+        let ps: [Complex] = self.prev_spec.as_slice()
+        let pm: [f32] = self.prev_mag.as_slice()
+        let t: u64 = 0u64
+        while t < ch * bins {
+            ps[t] = spec[t]
+            t = t + 1u64
+        }
+        let k2: u64 = 0u64
+        while k2 < bins {
+            pm[k2] = mag[k2]
+            k2 = k2 + 1u64
+        }
+        self.started = true
+        self.prev_start = start
+        self.prev_center = center
+        self.apos = self.apos + numerical_cast::<f64>(hop) * self.speed
+    }
+
+    // local maxima of the summed magnitude, above -100 dB of the loudest bin
+    fn find_peaks(*self) without Alloc, IO {
+        let mag: [f32] = self.mag.as_slice()
+        let pk: [u32] = self.peaks.as_slice()
+        let top: f32 = 0.0
+        let k: u64 = 0u64
+        while k < self.bins {
+            if mag[k] > top { top = mag[k] }
+            k = k + 1u64
+        }
+        let floor: f32 = top * 1e-5 + 1e-20
+        let np: u64 = 0u64
+        let j: u64 = 1u64
+        while j + 1u64 < self.bins {
+            if mag[j] > floor && mag[j] > mag[j - 1u64] && mag[j] >= mag[j + 1u64] {
+                pk[np] = numerical_cast::<u32>(j)
+                np = np + 1u64
+            }
+            j = j + 1u64
+        }
+        self.npeaks = np
+    }
+
+    // Set `rot` for every bin: each peak's phase moves on by its measured
+    // frequency (or is reset at a transient), and every bin in the peak's
+    // region turns by the same amount.
+    fn lock_phases(*self, hop_in: i64, transient: bool) without Alloc, IO {
+        let rot: [Complex] = self.rot.as_slice()
+        let np: u64 = self.npeaks
+        if np == 0u64 {
+            cfill(self.rot.as_slice(), Complex::new(1.0, 0.0))
+            return
+        }
+        let n: u64 = self.n
+        let bins: u64 = self.bins
+        let mag: [f32] = self.mag.as_slice()
+        let pmag: [f32] = self.prev_mag.as_slice()
+        let pk: [u32] = self.peaks.as_slice()
+        let spec: [Complex] = self.spec.as_slice()
+        let ps: [Complex] = self.prev_spec.as_slice()
+        let ys: [Complex] = self.out_spec.as_slice()
+        let two_pi: f32 = 6.283185307179586
+        let ha: u64 = numerical_cast::<u64>(hop_in)
+        let hs: u64 = self.hop
+
+        let lo: u64 = 0u64   // first bin of the current peak's region
+        let i: u64 = 0u64
+        while i < np {
+            let p: u64 = numerical_cast::<u64>(pk[i])
+            // the region ends at the quietest bin before the next peak
+            let hi: u64 = bins
+            if i + 1u64 < np {
+                let q: u64 = numerical_cast::<u64>(pk[i + 1u64])
+                let m: u64 = p + 1u64
+                let b: u64 = p + 1u64
+                while b < q {
+                    if mag[b] < mag[m] { m = b }
+                    b = b + 1u64
+                }
+                hi = m + 1u64
+            }
+
+            // the channel where the peak is loudest measures it
+            let r: u64 = 0u64
+            let best: f32 = -1.0
+            let c: u64 = 0u64
+            while c < self.channels {
+                let v: f32 = spec[c * bins + p].norm_sqr()
+                if v > best { best = v; r = c }
+                c = c + 1u64
+            }
+            let x: Complex = spec[r * bins + p]
+            let turn: Complex = Complex::new(1.0, 0.0)
+            let reset: bool = transient && mag[p] > 1.5 * pmag[p]
+            if !reset {
+                let xp: Complex = ps[r * bins + p]
+                let yp: Complex = ys[r * bins + p]
+                // phase moved since the last frame, minus what the bin centre
+                // explains, is the peak's offset from the bin centre
+                let d: Complex = x.mul(xp.conj())
+                let moved: f32 = atan2f(d.im, d.re)
+                let expect: f32 = two_pi * numerical_cast::<f32>((p * ha) % n) / numerical_cast::<f32>(n)
+                let dev: f32 = wrap(moved - expect)
+                let adv: f32 = two_pi * numerical_cast::<f32>((p * hs) % n) / numerical_cast::<f32>(n)
+                    + dev * numerical_cast::<f32>(hs) / numerical_cast::<f32>(ha)
+                let syn: f32 = atan2f(yp.im, yp.re) + adv
+                let a: f32 = syn - atan2f(x.im, x.re)
+                turn = Complex::new(numerical_cast::<f32>(cos(numerical_cast::<f64>(a))),
+                                    numerical_cast::<f32>(sin(numerical_cast::<f64>(a))))
+            }
+            let k: u64 = lo
+            while k < hi {
+                rot[k] = turn
+                k = k + 1u64
+            }
+            lo = hi
+            i = i + 1u64
+        }
+    }
+}
+
+/// A streaming time-stretcher for 1 or more interleaved channels.
+pub struct Stretcher {
+    channels: u64,
+    bands: Vec<Band>,       /// low to high; they add up to the whole spectrum
+    max_block: u64,
+
+    /// A stretcher for `channels` channels at `sample_rate`, with the default
+    /// three bands: FFT 4096 below 1.1 kHz (chords and bass need the
+    /// frequency detail), 2048 up to 2.2 kHz, and 1024 above (drums need the
+    /// time detail). Sizes double above 50 kHz. Blocks of up to 8192 frames.
+    pub fn new(channels: u64, sample_rate: f32) -> Stretcher {
+        let s: u64 = 1u64
+        if sample_rate > 50000.0 { s = 2u64 }
+        let st = Stretcher::empty(channels, 8192u64)
+        st.add_band(4096u64 * s, 0.0, 1100.0, sample_rate)
+        st.add_band(2048u64 * s, 1100.0, 2200.0, sample_rate)
+        st.add_band(1024u64 * s, 2200.0, 0.0, sample_rate)
+        return st
+    }
+
+    /// A stretcher with one band: an FFT of `fft_size` (a power of two, 256
+    /// or more) over the whole spectrum, an output hop of `hop` (a power of
+    /// two of at most `fft_size / 4`), taking blocks of up to `max_block`
+    /// output frames. `None` if a size is wrong or `channels` is 0. A bigger
+    /// FFT is better for chords and bass, a smaller one for drums.
+    pub fn with_sizes(channels: u64, fft_size: u64, hop: u64, max_block: u64) -> Option<Stretcher> {
+        let b: Option<Band> = Band::with_sizes(channels, fft_size, hop, max_block)
+        if b.is_none() { return Option::None }
+        let st = Stretcher::empty(channels, max_block)
+        st.bands.push(b.unwrap())
+        return Option::Some(st)
+    }
+
+    pub fn channels(*self) -> u64 without Alloc = self.channels
+
+    pub fn speed(*self) -> f64 without Alloc = self.band(0u64).speed()
+
+    /// Set the speed, input frames per output frame, clamped to 0.25..4.0.
+    /// It takes effect at the next hop, so it can change every block.
+    pub fn set_speed(*self, speed: f64) without Alloc, IO {
+        let i: u64 = 0u64
+        while i < self.bands.len() {
+            self.band(i).set_speed(speed)
+            i = i + 1u64
+        }
+    }
+
+    /// How far past input frame `t * speed` the input must reach before output
+    /// frame `t` can be made, at the current speed.
+    pub fn lookahead(*self) -> u64 without Alloc {
+        let m: u64 = 0u64
+        let i: u64 = 0u64
+        while i < self.bands.len() {
+            let v: u64 = self.band(i).lookahead()
+            if v > m { m = v }
+            i = i + 1u64
+        }
+        return m
+    }
+
+    /// The delay, in frames, when the input is live and the speed is 1.0.
+    pub fn latency(*self) -> u64 without Alloc {
+        let m: u64 = 0u64
+        let i: u64 = 0u64
+        while i < self.bands.len() {
+            let v: u64 = self.band(i).latency()
+            if v > m { m = v }
+            i = i + 1u64
+        }
+        return m
+    }
+
+    /// How many transient frames the band with the smallest FFT has found
+    /// since it was made, for tests and meters.
+    pub fn transients(*self) -> u64 without Alloc = self.band(self.bands.len() - 1u64).transients()
+
+    /// Forget all input and output and start again: the next frame fed is
+    /// input frame 0. Keeps the speed.
+    pub fn reset(*self) without Alloc, IO {
+        let i: u64 = 0u64
+        while i < self.bands.len() {
+            self.band(i).reset()
+            i = i + 1u64
+        }
+    }
+
+    /// How many more input frames `feed` needs before `pull` can give
+    /// `frames` output frames. 0 if it already has them.
+    pub fn frames_needed(*self, frames: u64) -> u64 without Alloc, IO {
+        let m: u64 = 0u64
+        let i: u64 = 0u64
+        while i < self.bands.len() {
+            let v: u64 = self.band(i).frames_needed(frames)
+            if v > m { m = v }
+            i = i + 1u64
+        }
+        return m
+    }
+
+    /// Append interleaved input frames. Returns how many frames it took: all
+    /// of them, unless more than `frames_needed` for a block over the
+    /// `max_block` size was fed.
+    pub fn feed(*self, input: *[f32]) -> u64 without Alloc, IO {
+        let ch: u64 = self.channels
+        let frames: u64 = slice_len::<f32>(input) / ch
+        let i: u64 = 0u64
+        while i < self.bands.len() {
+            let r: u64 = self.band(i).room()
+            if r < frames { frames = r }
+            i = i + 1u64
+        }
+        let j: u64 = 0u64
+        while j < self.bands.len() {
+            let _ = self.band(j).feed(input, frames)
+            j = j + 1u64
+        }
+        return frames
+    }
+
+    /// Write stretched interleaved frames to `output`, as many as fit and as
+    /// the fed input allows. Returns the number of frames written; less than
+    /// `output` holds only if too little input was fed.
+    pub fn pull(*self, output: *[f32]) -> u64 without Alloc, IO {
+        let ch: u64 = self.channels
+        let want: u64 = slice_len::<f32>(output) / ch
+        let k: u64 = want
+        let i: u64 = 0u64
+        while i < self.bands.len() {
+            k = self.band(i).can_pull(k)
+            i = i + 1u64
+        }
+        let b: u64 = 0u64
+        while b < self.bands.len() {
+            let _ = self.band(b).pull(output, 0u64, k, b > 0u64)
+            b = b + 1u64
+        }
+        return k
+    }
+
+    fn empty(channels: u64, max_block: u64) -> Stretcher =
+        Stretcher { channels, bands: Vec::<Band>::new(), max_block }
+
+    fn add_band(*self, n: u64, lo: f32, hi: f32, sample_rate: f32) {
+        let b: Band = Band::with_sizes(self.channels, n, n / 8u64, self.max_block).unwrap()
+        b.set_band(lo, hi, sample_rate)
+        self.bands.push(b)
+    }
+
+    fn band(*self, i: u64) -> *Band without Alloc {
+        let xs: [Band] = self.bands.as_slice()
+        return &xs[i]
+    }
+}
+
+// 1 before `cut - fade`, a linear fade to 0 at `cut`, 0 after
+fn cut_gain(i: i64, cut: i64, fade: i64) -> f32 without Alloc {
+    if i >= cut { return 0.0 }
+    if i <= cut - fade { return 1.0 }
+    return numerical_cast::<f32>(cut - i) / numerical_cast::<f32>(fade)
+}
+
+// `x` wrapped into [-pi, pi]
+fn wrap(x: f32) -> f32 without Alloc =
+    x - 6.283185307179586 * round(x / 6.283185307179586)
+
+fn zeros(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec::with_capacity(n)
+    v.resize(n, 0.0)
+    return v
+}
+
+fn ones(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec::with_capacity(n)
+    v.resize(n, 1.0)
+    return v
+}
+
+// 1 well below `f0`, 0 well above, a raised cosine from 0.75 f0 to 1.25 f0
+fn edge(f: f32, f0: f32) -> f32 without Alloc {
+    let t: f32 = (f - 0.75 * f0) / (0.5 * f0)
+    if t <= 0.0 { return 1.0 }
+    if t >= 1.0 { return 0.0 }
+    return numerical_cast::<f32>(0.5f64 + 0.5f64 * cos(3.141592653589793f64 * numerical_cast::<f64>(t)))
+}
+
+fn czeros(n: u64) -> Vec<Complex> {
+    let v: Vec<Complex> = Vec::with_capacity(n)
+    v.resize(n, Complex::zero())
+    return v
+}
+
+fn fill(xs: [f32], v: f32) without Alloc, IO {
+    let i: u64 = 0u64
+    while i < slice_len::<f32>(&xs) {
+        xs[i] = v
+        i = i + 1u64
+    }
+}
+
+fn cfill(xs: [Complex], v: Complex) without Alloc, IO {
+    let i: u64 = 0u64
+    while i < slice_len::<Complex>(&xs) {
+        xs[i] = v
+        i = i + 1u64
+    }
+}

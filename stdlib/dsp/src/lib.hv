@@ -4,5 +4,6 @@ import fft
 import filters
 import osc
 import smooth
+import stretch
 import utils
 import wavefront

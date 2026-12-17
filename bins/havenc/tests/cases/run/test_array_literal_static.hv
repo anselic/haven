@@ -1,0 +1,69 @@
+// An array literal used as a slice that outlives its function. Its stack array
+// used to be freed on return, so `mk().choices[0]` read dead stack (noord's
+// Device On param showed "" for "Off"). A literal of constants that has to
+// outlive its function is now a static, like a module-level `const`; one that
+// stays inside its function is still a fresh stack array on every call.
+//@ exit: 0
+
+struct D { choices: [str] }
+struct Outer { id: i32, inner: D }
+
+enum Mode { A, B, C }
+
+fn mk() -> D = D { choices: ["Off", "On"] }
+fn mk_outer() -> Outer = Outer { id: 7, inner: D { choices: ["x", "y", "z"] } }
+fn nums() -> [i32] = [-1, 2 * 3, 40]
+fn grid() -> [[str]] = [["a", "b"], [], ["c"]]
+fn zeros() -> [f32] = [0.5f32; 4]
+fn modes() -> [Mode] = [Mode::C, Mode::A]
+fn one() -> i32 = 1
+fn two() -> i32 = 2
+fn table() -> [fn() -> i32] = [one, two]
+
+fn fill(out: *D) {
+    out.choices = ["filled"]
+}
+
+// overwrite the stack where a dead frame's array would have been.
+fn clobber() -> u64 {
+    let a: [u64; 64] = [7u64; 64]
+    return a[3u64]
+}
+
+// a literal that stays in its function: written, and fresh on every call.
+fn local_sum(bump: i32) -> i32 {
+    let s: [i32] = [1, 2, 3]
+    s[0u64] = s[0u64] + bump
+    return s[0u64] + s[1u64] + s[2u64]
+}
+
+fn main() -> i32 {
+    let d = mk()
+    let o = mk_outer()
+    let n = nums()
+    let g = grid()
+    let z = zeros()
+    let m = modes()
+    let t = table()
+    let f = D { choices: [] }
+    fill(&f)
+    let x = clobber()
+
+    println(d.choices[0u64])
+    println(d.choices[1u64])
+    println(o.inner.choices[2u64])
+    println(n[0u64] + n[1u64] + n[2u64])
+    println(g[0u64][1u64])
+    println(g[2u64][0u64])
+    let empty = g[1u64]
+    println(slice_len::<str>(&empty))
+    println(z[3u64])
+    if m[0u64] != Mode::C { return 1 }
+    println(t[0u64]() + t[1u64]())
+    println(f.choices[0u64])
+    println(local_sum(10))
+    println(local_sum(10))
+    // the same static every time: equal contents, and still readable.
+    println(mk().choices[0u64])
+    return 0
+}

@@ -6,7 +6,7 @@ use haven_common::intrinsics::{AtomicOrdering, AtomicRmwOp};
 use haven_common::layout::TypeTable;
 
 // Unique SSA temps that will never be reassigned
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Register(pub usize);
 
 impl Display for Register {
@@ -280,6 +280,27 @@ pub struct Function<'a> {
     // Named by the *type* rather than a definition: a fixed-size array is an
     // aggregate too, and has no `DefId` to name it by.
     pub sret: Option<(Register, Type<'a>)>,
+    /// Array literals lowered into a fresh stack array, for the escape check
+    /// (`escape`): it turns one into a static when a slice of it outlives this
+    /// function, and reports any other stack array that does.
+    pub array_literals: Vec<ArrayLiteral<'a>>,
+}
+
+/// An array literal (`[a, b]` or `[v; N]`) that got a stack array of its own,
+/// rather than filling a `let`'s slot.
+#[derive(Clone, Debug)]
+pub struct ArrayLiteral<'a> {
+    /// The `AllocaArray` that holds the elements.
+    pub array: Register,
+    pub span: Span,
+    /// The block of the alloca and the element stores, and their range in it:
+    /// the alloca is `insts.start`, the last element store is `insts.end - 1`.
+    pub block: BlockId,
+    pub insts: std::ops::Range<usize>,
+    /// `[N x T]` and its elements as a constant, when every element is one and
+    /// the range above is all the literal emitted. Only such a literal can be
+    /// made static.
+    pub init: Option<(Type<'a>, ConstInit<'a>)>,
 }
 
 /// The constant value initializing a module-level global. A restricted subset of

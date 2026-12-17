@@ -618,7 +618,7 @@ fn collect_locals_expr<'a>(expr: &Expr<'a>, enums: &HashMap<DefId, EnumDef<'a>>,
 /// are supported; the typechecker has already rejected anything else, so the
 /// unreachable arms indicate a compiler bug. Struct/array field types are read
 /// from `cx.structs` / `cx.node_types`.
-fn lower_const_init<'a>(
+pub(crate) fn lower_const_init<'a>(
     cx: &mut LowerCtx<'a>,
     expr: &Expr<'a>,
 ) -> ConstInit<'a> {
@@ -689,7 +689,7 @@ fn lower_const_init<'a>(
 /// literal (or a const array) is typed as an array where it is written, but the
 /// slot holds a `{ ptr, i64 }` fat pointer, so the elements must live in their
 /// own static array. Emitting the array inline there is invalid IR.
-fn const_init_as<'a>(target: &Type<'a>, init: ConstInit<'a>) -> ConstInit<'a> {
+pub(crate) fn const_init_as<'a>(target: &Type<'a>, init: ConstInit<'a>) -> ConstInit<'a> {
     match (target, init) {
         (Type::Slice(_), ConstInit::Array(elem_ty, elems)) => ConstInit::Slice(elem_ty, elems),
         (_, init) => init,
@@ -884,6 +884,7 @@ pub fn lower<'a>(
         current_return_type: Type::unit(),
         sret_param: None,
         store_target: None,
+        array_literals: Vec::new(),
         strings: Vec::new(),
         llvm_intrinsics: typecheck_context.llvm_intrinsics.clone(),
         intrinsic_decls: Vec::new(),
@@ -930,6 +931,7 @@ pub fn lower<'a>(
                     return_type: return_type.clone(),
                     blocks: cx.blocks.clone(),
                     sret,
+                    array_literals: std::mem::take(&mut cx.array_literals),
                 });
                 // reset for next function. env holds only this function's
                 // params/locals; clearing keeps stale names from a prior function

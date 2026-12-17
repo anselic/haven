@@ -1,0 +1,15 @@
+// A literal of constants would become a read-only static, so one that is also
+// written to can't outlive its function.
+//@ error: a slice of a stack array outlives its function
+//@ error: and is written to here
+
+fn f() -> [i32] {
+    let s: [i32] = [1, 2, 3]
+    s[0u64] = 5
+    return s
+}
+
+@export
+fn main() -> i32 {
+    return f()[0u64]
+}

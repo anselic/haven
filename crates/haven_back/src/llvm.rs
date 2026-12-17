@@ -1528,6 +1528,7 @@ mod tests {
             noalias_params: HashSet::new(),
             return_type: Type::unit(),
             sret: Some((Register(1), ty.clone())),
+            array_literals: vec![],
             blocks: vec![BasicBlock {
                 id: BlockId(0),
                 instructions: vec![SpannedInst {
@@ -1574,7 +1575,7 @@ mod tests {
                     name: "call_narrow", span: Span::unknown(), attributes: vec![],
                     params: narrow.iter().enumerate().map(|(i, t)| (Register(i), t.clone())).collect(),
                     noalias_params: HashSet::new(),
-                    return_type: Type::Bool, sret: None,
+                    return_type: Type::Bool, sret: None, array_literals: vec![],
                     blocks: vec![BasicBlock {
                         id: BlockId(0),
                         instructions: vec![SpannedInst {
