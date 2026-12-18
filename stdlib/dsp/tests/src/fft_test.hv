@@ -160,12 +160,18 @@ fn process(fft: *Fft, rf: *RealFft, buf: *[Complex], x: *[f32], bins: *[Complex]
 pub fn test_fft() {
     test_complex(1u64)
     test_complex(2u64)
+    test_complex(4u64)
     test_complex(8u64)
+    // 16 and up run the split, four-wide path; 16 is its smallest size
+    test_complex(16u64)
+    test_complex(32u64)
     test_complex(64u64)
     test_complex(1024u64)
     test_real(2u64)
     test_real(4u64)
     test_real(16u64)
+    test_real(32u64)
+    test_real(64u64)
     test_real(512u64)
     test_real(2048u64)
     test_tone()

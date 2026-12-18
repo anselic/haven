@@ -14,8 +14,8 @@
 //! ## Behavior
 //! - Sizes are powers of two only. `new` returns `None` for any other size.
 //! - `new` allocates every table up front: the twiddle factors (computed in
-//!   `f64`, stored as `f32`), the bit-reversal order, and for `RealFft` one
-//!   scratch buffer. After that, `forward` and `inverse` are
+//!   `f64`, stored as `f32`), the bit-reversal order, and scratch (two `f32`
+//!   buffers of `N`, and for `RealFft` one more of `N / 2` complex values). After that, `forward` and `inverse` are
 //!   `without Alloc, IO`, so you can call them from audio code.
 //! - Values are `f32`. The sign convention is the usual one:
 //!   `X[k] = sum x[n] * e^(-2 pi i k n / N)`.
@@ -28,10 +28,12 @@
 //!   other half is the mirror image (complex conjugate), so it is not stored.
 //!   `inverse` ignores the imaginary part of the first and last bin, which is
 //!   zero for any real signal.
-//! - The algorithm is radix-2, decimation in time. It is simple and exact, not
-//!   the fastest: no SIMD and no split radix yet.
+//! - The algorithm is radix-2, decimation in time. From size 16 on it works
+//!   on split real and imaginary parts, the first two stages in one pass and
+//!   the others four butterflies at a time (SIMD). No split radix yet.
 
 import std/math { sin, cos, sqrt }
+import std/simd { simd_load, simd_store, simd_splat }
 
 /// A complex number in `f32`: `re + im * i`.
 @derive(Copy, Clone, Eq)
@@ -74,18 +76,35 @@ fn is_pow2(n: u64) -> bool without Alloc = n != 0u64 && (n & (n - 1u64)) == 0u64
 /// A complex FFT of one power-of-two size, with its tables.
 pub struct Fft {
     n: u64,
-    twiddles: Vec<Complex>,  /// `e^(-2 pi i k / n)` for `k` in `[0, n/2)`
+    /// The butterflies' twiddles, stage by stage, split into real and
+    /// imaginary parts: the stage that joins transforms of size `h` into size
+    /// `2h` uses `e^(-2 pi i k / 2h)` for `k` in `[0, h)`, stored from index
+    /// `h - 1`. `n - 1` values in all, so each stage reads its own run in
+    /// order. `inverse` negates the imaginary parts.
+    tw_re: Vec<f32>,
+    tw_im: Vec<f32>,
     bitrev: Vec<u32>,        /// where each index goes before the butterflies
+    /// Scratch for the transform, split into real and imaginary parts so the
+    /// butterflies run four at a time. `n` each.
+    re: Vec<f32>,
+    im: Vec<f32>,
 
     /// The FFT of size `n`, or `None` if `n` is not a power of two (1 is fine).
     /// Allocates its tables here; the transforms never allocate.
     pub fn new(n: u64) -> Option<Fft> {
         if !is_pow2(n) || n > 4294967296u64 { return Option::None }
-        let twiddles: Vec<Complex> = Vec::with_capacity(n / 2u64)
-        let k: u64 = 0u64
-        while k < n / 2u64 {
-            twiddles.push(twiddle(k, n))
-            k = k + 1u64
+        let tw_re: Vec<f32> = Vec::with_capacity(n)
+        let tw_im: Vec<f32> = Vec::with_capacity(n)
+        let h: u64 = 1u64
+        while h < n {
+            let k: u64 = 0u64
+            while k < h {
+                let w: Complex = twiddle(k, 2u64 * h)
+                tw_re.push(w.re)
+                tw_im.push(w.im)
+                k = k + 1u64
+            }
+            h = h * 2u64
         }
         let bits: u64 = 0u64
         while (1u64 << bits) < n { bits = bits + 1u64 }
@@ -101,7 +120,11 @@ pub struct Fft {
             bitrev.push(numerical_cast::<u32>(r))
             i = i + 1u64
         }
-        return Option::Some(Fft { n, twiddles, bitrev })
+        let re: Vec<f32> = Vec::with_capacity(n)
+        re.resize(n, 0.0)
+        let im: Vec<f32> = Vec::with_capacity(n)
+        im.resize(n, 0.0)
+        return Option::Some(Fft { n, tw_re, tw_im, bitrev, re, im })
     }
 
     /// The size this FFT was made for.
@@ -111,7 +134,11 @@ pub struct Fft {
     /// `false` and leaves `buf` alone if its length is not `len()`.
     pub fn forward(*self, buf: *[Complex]) -> bool without Alloc, IO {
         if slice_len::<Complex>(buf) != self.n { return false }
-        self.run(buf, 1.0)
+        if self.n >= 16u64 {
+            self.run_wide(buf, false, 1.0)
+        } else {
+            self.run(buf, false)
+        }
         return true
     }
 
@@ -119,7 +146,11 @@ pub struct Fft {
     /// Returns `false` and leaves `buf` alone if its length is not `len()`.
     pub fn inverse(*self, buf: *[Complex]) -> bool without Alloc, IO {
         if slice_len::<Complex>(buf) != self.n { return false }
-        self.run(buf, -1.0)
+        if self.n >= 16u64 {
+            self.run_wide(buf, true, 1.0 / numerical_cast::<f32>(self.n))
+            return true
+        }
+        self.run(buf, true)
         let xs: [Complex] = *buf
         let k: f32 = 1.0 / numerical_cast::<f32>(self.n)
         let i: u64 = 0u64
@@ -130,13 +161,14 @@ pub struct Fft {
         return true
     }
 
-    // iterative radix-2 Cooley-Tukey. `sign` 1.0 is forward, -1.0 uses the
-    // conjugate twiddles (inverse, unscaled).
-    fn run(*self, buf: *[Complex], sign: f32) without Alloc, IO {
+    // iterative radix-2 Cooley-Tukey, decimation in time, for `n` below 16
+    // (`run_wide` does the rest). The first two stages (sizes 2 and 4) need
+    // no multiplications and run as one pass; `inverse` uses the conjugate
+    // twiddles (unscaled).
+    fn run(*self, buf: *[Complex], inverse: bool) without Alloc, IO {
         let n: u64 = self.n
         let xs: [Complex] = *buf
         let rev: [u32] = self.bitrev.as_slice()
-        let tw: [Complex] = self.twiddles.as_slice()
         let i: u64 = 0u64
         while i < n {
             let j: u64 = numerical_cast::<u64>(rev[i])
@@ -147,16 +179,46 @@ pub struct Fft {
             }
             i = i + 1u64
         }
-        let size: u64 = 2u64
-        while size <= n {
-            let half: u64 = size / 2u64
-            let step: u64 = n / size
+        if n == 2u64 {
+            let a: Complex = xs[0u64]
+            let b: Complex = xs[1u64]
+            xs[0u64] = a.add(b)
+            xs[1u64] = a.sub(b)
+            return
+        }
+        if n < 4u64 { return }
+        // sizes 2 and 4: the size-4 stage's twiddles are 1 and -i (i inverse)
+        let g: u64 = 0u64
+        while g < n {
+            let x0: Complex = xs[g]
+            let x1: Complex = xs[g + 1u64]
+            let x2: Complex = xs[g + 2u64]
+            let x3: Complex = xs[g + 3u64]
+            let a0: Complex = x0.add(x1)
+            let a1: Complex = x0.sub(x1)
+            let a2: Complex = x2.add(x3)
+            let a3: Complex = x2.sub(x3)
+            // a3 * -i, or a3 * i for the inverse
+            let t: Complex = Complex { re: a3.im, im: 0.0 - a3.re }
+            if inverse { t = Complex { re: 0.0 - a3.im, im: a3.re } }
+            xs[g] = a0.add(a2)
+            xs[g + 2u64] = a0.sub(a2)
+            xs[g + 1u64] = a1.add(t)
+            xs[g + 3u64] = a1.sub(t)
+            g = g + 4u64
+        }
+        let twr: [f32] = self.tw_re.as_slice()
+        let twi: [f32] = self.tw_im.as_slice()
+        let sign: f32 = 1.0
+        if inverse { sign = -1.0 }
+        let half: u64 = 4u64
+        while half < n {
+            let size: u64 = 2u64 * half
             let start: u64 = 0u64
             while start < n {
                 let k: u64 = 0u64
                 while k < half {
-                    let w0: Complex = tw[k * step]
-                    let w: Complex = Complex { re: w0.re, im: w0.im * sign }
+                    let w: Complex = Complex { re: twr[half - 1u64 + k], im: twi[half - 1u64 + k] * sign }
                     let a: Complex = xs[start + k]
                     let b: Complex = xs[start + k + half].mul(w)
                     xs[start + k] = a.add(b)
@@ -165,9 +227,93 @@ pub struct Fft {
                 }
                 start = start + size
             }
-            size = size * 2u64
+            half = size
         }
     }
+
+    // The same transform for `n` of 16 or more: the input is gathered in
+    // bit-reversed order into the split scratch, the first two stages run
+    // as one pass, the rest four butterflies at a time, and the result goes
+    // back times `scale`.
+    @fastmath(contract)
+    fn run_wide(*self, buf: *[Complex], inverse: bool, scale: f32) without Alloc, IO {
+        let n: u64 = self.n
+        let xs: [Complex] = *buf
+        let rev: [u32] = self.bitrev.as_slice()
+        let re: [f32] = self.re.as_slice()
+        let im: [f32] = self.im.as_slice()
+        // gather, then sizes 2 and 4: the size-4 stage's twiddles are 1 and
+        // -i (i for the inverse)
+        let g: u64 = 0u64
+        while g < n {
+            let x0: Complex = xs[numerical_cast::<u64>(rev[g])]
+            let x1: Complex = xs[numerical_cast::<u64>(rev[g + 1u64])]
+            let x2: Complex = xs[numerical_cast::<u64>(rev[g + 2u64])]
+            let x3: Complex = xs[numerical_cast::<u64>(rev[g + 3u64])]
+            let a0: Complex = x0.add(x1)
+            let a1: Complex = x0.sub(x1)
+            let a2: Complex = x2.add(x3)
+            let a3: Complex = x2.sub(x3)
+            let t: Complex = Complex { re: a3.im, im: 0.0 - a3.re }
+            if inverse { t = Complex { re: 0.0 - a3.im, im: a3.re } }
+            re[g] = a0.re + a2.re
+            im[g] = a0.im + a2.im
+            re[g + 2u64] = a0.re - a2.re
+            im[g + 2u64] = a0.im - a2.im
+            re[g + 1u64] = a1.re + t.re
+            im[g + 1u64] = a1.im + t.im
+            re[g + 3u64] = a1.re - t.re
+            im[g + 3u64] = a1.im - t.im
+            g = g + 4u64
+        }
+        let twr: [f32] = self.tw_re.as_slice()
+        let twi: [f32] = self.tw_im.as_slice()
+        let sign: simd<f32, 4> = simd_splat::<f32, 4>(1.0)
+        if inverse { sign = simd_splat::<f32, 4>(-1.0) }
+        let half: u64 = 4u64
+        while half < n {
+            let size: u64 = 2u64 * half
+            let start: u64 = 0u64
+            while start < n {
+                let k: u64 = 0u64
+                while k < half {
+                    let a: u64 = start + k
+                    let b: u64 = a + half
+                    let wr: simd<f32, 4> = simd_load::<f32, 4>(twr, half - 1u64 + k)
+                    let wi: simd<f32, 4> = simd_load::<f32, 4>(twi, half - 1u64 + k) * sign
+                    let ar: simd<f32, 4> = simd_load::<f32, 4>(re, a)
+                    let ai: simd<f32, 4> = simd_load::<f32, 4>(im, a)
+                    let br: simd<f32, 4> = simd_load::<f32, 4>(re, b)
+                    let bi: simd<f32, 4> = simd_load::<f32, 4>(im, b)
+                    let tr: simd<f32, 4> = br * wr - bi * wi
+                    let ti: simd<f32, 4> = br * wi + bi * wr
+                    simd_store::<f32, 4>(re, a, ar + tr)
+                    simd_store::<f32, 4>(im, a, ai + ti)
+                    simd_store::<f32, 4>(re, b, ar - tr)
+                    simd_store::<f32, 4>(im, b, ai - ti)
+                    k = k + 4u64
+                }
+                start = start + size
+            }
+            half = size
+        }
+        let i: u64 = 0u64
+        while i < n {
+            xs[i] = Complex { re: re[i] * scale, im: im[i] * scale }
+            i = i + 1u64
+        }
+    }
+}
+
+// One bin of a real FFT from the packed half-size one: `a` is Z[k], `b` is
+// conj Z[m-k], `w` is e^(-2 pi i k / n). E = (a + b) / 2 is the even samples'
+// FFT, O = (a - b) / 2i the odd ones', X[k] = E + w O.
+fn split(a: Complex, b: Complex, w: Complex) -> Complex without Alloc {
+    let e: Complex = a.add(b).scale(0.5)
+    let d: Complex = a.sub(b).scale(0.5)
+    // divide by i: (re + im i) / i = im - re i
+    let o: Complex = Complex { re: d.im, im: 0.0 - d.re }
+    return e.add(w.mul(o))
 }
 
 /// An FFT of real samples, of one power-of-two size `N` (at least 2). It runs
@@ -223,16 +369,14 @@ pub struct RealFft {
         let _ = self.half.forward(&z)
         // split: E[k] = (Z[k] + conj Z[m-k]) / 2 is the even samples' FFT,
         // O[k] = (Z[k] - conj Z[m-k]) / 2i the odd ones', X[k] = E[k] + W^k O[k].
-        let k: u64 = 0u64
-        while k <= m {
-            // Z is periodic: Z[m] is Z[0]
-            let a: Complex = z[k % m]
-            let b: Complex = z[(m - k) % m].conj()
-            let e: Complex = a.add(b).scale(0.5)
-            let d: Complex = a.sub(b).scale(0.5)
-            // divide by i: (re + im i) / i = im - re i
-            let o: Complex = Complex { re: d.im, im: 0.0 - d.re }
-            out[k] = e.add(tw[k].mul(o))
+        // Z is periodic: Z[m] is Z[0], so bins 0 and m both pair Z[0] with
+        // itself
+        let z0: Complex = z[0u64]
+        out[0u64] = split(z0, z0.conj(), tw[0u64])
+        out[m] = split(z0, z0.conj(), tw[m])
+        let k: u64 = 1u64
+        while k < m {
+            out[k] = split(z[k], z[m - k].conj(), tw[k])
             k = k + 1u64
         }
         return true

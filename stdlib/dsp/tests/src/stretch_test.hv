@@ -1,5 +1,6 @@
 //! Time-stretch tests: pitch and length kept, hits on time, stereo phase
-//! kept, speed 1.0 gives the input back, sizes, reset, real-time use.
+//! kept, speed 1.0 gives the input back, sizes, reset, real-time use, the
+//! light one-band stretcher, and skipping silence.
 
 import dsp/stretch { Stretcher }
 import std/math { sin, cos, abs, sqrt, atan2 }
@@ -181,9 +182,11 @@ fn test_timing() {
     }
     let speeds: [f64; 3] = [0.5f64, 0.8f64, 2.0f64]
     let k: u64 = 0u64
-    while k < 3u64 {
-        let sp: f64 = speeds[k]
+    while k < 6u64 {
+        // 0..3: three bands; 3..6: light
+        let sp: f64 = speeds[k % 3u64]
         let st = Stretcher::new(1u64, 44100.0)
+        if k >= 3u64 { st = Stretcher::light(1u64, 44100.0) }
         let out: Vec<f32> = run(&st, &src, sp, 256u64)
         let o: [f32] = out.as_slice()
         let h2: u64 = 1u64
@@ -206,7 +209,7 @@ fn test_timing() {
             }
             let err_ms: f64 = (numerical_cast::<f64>(j) - at) * 1000.0f64 / sr
             check(err_ms > -6.0f64 && err_ms < 6.0f64, f"hit {h2} on time at speed {sp} (off by {err_ms} ms)".as_str())
-            check(top > 0.4, f"hit {h2} keeps its peak at speed {sp} (got {top})".as_str())
+            check(top > 0.4 || (k >= 3u64 && top > 0.3), f"hit {h2} keeps its peak at speed {sp} (got {top})".as_str())
             h2 = h2 + 1u64
         }
         check(st.transients() >= 7u64, "every hit is found as a transient")
@@ -310,8 +313,90 @@ fn test_ramp() {
     check(peak < 0.7 && peak > 0.3, f"no level jump while the speed changes (peak {peak})".as_str())
 }
 
+// the light stretcher (one band) keeps pitch, level, length and timing too,
+// a little looser
+fn test_light() {
+    let sr: f64 = 44100.0f64
+    let src: Vec<f32> = tone(sr, 88200u64, 440.0f64, 0.0f64)
+    let speeds: [f64; 4] = [0.5f64, 0.8f64, 1.25f64, 2.0f64]
+    let k: u64 = 0u64
+    while k < 4u64 {
+        let sp: f64 = speeds[k]
+        let st = Stretcher::light(1u64, 44100.0)
+        let out: Vec<f32> = run(&st, &src, sp, 512u64)
+        check(out.len() == numerical_cast::<u64>(88200.0f64 / sp), "light: length is input / speed")
+        let f: f64 = crossing_freq(&out, 1u64, 0u64, sr)
+        check(abs(f - 440.0f64) < 0.5f64, f"light: pitch stays at 440 Hz at speed {sp} (got {f})".as_str())
+        let n: u64 = out.len()
+        let level: f64 = rms(&out, n / 4u64, 3u64 * n / 4u64) / rms(&src, 22050u64, 66150u64)
+        check(level > 0.94f64 && level < 1.06f64, f"light: level kept at speed {sp} (got {level})".as_str())
+        k = k + 1u64
+    }
+    let st1 = Stretcher::light(2u64, 96000.0)
+    check(st1.latency() == 4096u64 - 1024u64, "light: sizes double above 50 kHz")
+    let id = Stretcher::light(1u64, 44100.0)
+    let src2: Vec<f32> = tone(sr, 44100u64, 440.0f64, 0.3f64)
+    let out2: Vec<f32> = run(&id, &src2, 1.0f64, 300u64)
+    let worst: f32 = 0.0
+    let i: u64 = 0u64
+    while i < out2.len() {
+        let d: f32 = src2.as_slice()[i] - out2.as_slice()[i]
+        if d < 0.0 { d = 0.0 - d }
+        if d > worst { worst = d }
+        i = i + 1u64
+    }
+    check(worst < 0.005, f"light: speed 1.0 gives the input back (worst error {worst})".as_str())
+}
+
+// frames on silent input are skipped, and the sound after the silence is
+// still right: pitch, level, and exactly 0 well before it starts
+fn test_silence() {
+    let sr: f64 = 44100.0f64
+    let lead: u64 = 88200u64
+    let t: Vec<f32> = tone(sr, 44100u64, 440.0f64, 0.0f64)
+    let src: Vec<f32> = Vec::new()
+    src.resize(lead, 0.0)
+    let i: u64 = 0u64
+    while i < t.len() {
+        src.push(t.as_slice()[i])
+        i = i + 1u64
+    }
+    src.resize(src.len() + 22050u64, 0.0)
+    let k: u64 = 0u64
+    while k < 2u64 {
+        let st = Stretcher::new(1u64, 44100.0)
+        if k == 1u64 { st = Stretcher::light(1u64, 44100.0) }
+        let out: Vec<f32> = run(&st, &src, 1.25f64, 512u64)
+        check(st.skipped() > 50u64, f"silent frames skipped (got {st.skipped()})".as_str())
+        let o: [f32] = out.as_slice()
+        // the tone starts at output 88200 / 1.25 = 70560
+        let quiet: bool = true
+        let j: u64 = 0u64
+        while j < 60000u64 {
+            if o[j] != 0.0 { quiet = false }
+            j = j + 1u64
+        }
+        check(quiet, "exactly 0 before the sound")
+        let a: u64 = 70560u64 + 6000u64
+        let b: u64 = 70560u64 + 29000u64
+        let level: f64 = rms(&out, a, b) / rms(&t, 10000u64, 34000u64)
+        check(level > 0.94f64 && level < 1.06f64, f"level kept after silence (got {level})".as_str())
+        let part: Vec<f32> = Vec::new()
+        let p: u64 = a
+        while p < b {
+            part.push(o[p])
+            p = p + 1u64
+        }
+        let f: f64 = crossing_freq(&part, 1u64, 0u64, sr)
+        check(abs(f - 440.0f64) < 0.5f64, f"pitch kept after silence (got {f})".as_str())
+        k = k + 1u64
+    }
+}
+
 pub fn test_stretch() {
     test_sizes()
+    test_light()
+    test_silence()
     test_pitch()
     test_identity()
     test_timing()

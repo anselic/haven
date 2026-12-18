@@ -21,6 +21,12 @@
 //! - Reading a clock is `IO`: the value comes from outside the program's
 //!   memory. Building and comparing `Duration`s and `Instant`s you already have
 //!   is pure (`without Alloc, IO`).
+//! - One exception: `Instant::now_rt()` reads the same monotonic clock without
+//!   effects, so real-time code (`without Alloc, IO`, like an audio callback)
+//!   can time itself for a CPU meter or a profiler. The read never allocates,
+//!   blocks or fails. Use it only to measure and report; don't let its value
+//!   decide what the code computes, since that would make the code depend on
+//!   the outside world without saying so.
 //! - Both types are `Copy` and `Ord`, so `<`, `<=` and `==` compare them.
 //! - All spans are whole nanoseconds in a `u64` (about 584 years). Subtraction
 //!   saturates at zero instead of wrapping.
@@ -28,6 +34,7 @@
 //!   `GetSystemTimePreciseAsFileTime` on Windows, `clock_gettime` elsewhere).
 
 extern rt_time_monotonic_ns() -> u64 with IO
+extern rt_time_monotonic_ns_rt() -> u64 with []
 extern rt_time_system_ns() -> u64 with IO
 
 fn nanos_per_micro() -> u64 without Alloc, IO = 1000u64
@@ -91,6 +98,11 @@ pub struct Instant {
 
     /// Read the monotonic clock.
     pub fn now() -> Instant with IO = Instant { nanos: rt_time_monotonic_ns() }
+
+    /// Read the monotonic clock from real-time code: the same clock as `now`,
+    /// but usable in a `without Alloc, IO` fn, for timing only (see the
+    /// module notes).
+    pub fn now_rt() -> Instant without Alloc, IO = Instant { nanos: rt_time_monotonic_ns_rt() }
 
     /// Time since `earlier`, or zero if `earlier` is actually later.
     pub fn duration_since(*self, earlier: Instant) -> Duration without Alloc, IO {

@@ -69,3 +69,7 @@ uint64_t rt_time_monotonic_ns(void) { return rt_clock_ns(CLOCK_MONOTONIC); }
 uint64_t rt_time_system_ns(void)    { return rt_clock_ns(CLOCK_REALTIME); }
 
 #endif
+
+// The same monotonic clock under a second name, which std/time declares
+// without effects for `Instant::now_rt` (a name can have one effect contract).
+uint64_t rt_time_monotonic_ns_rt(void) { return rt_time_monotonic_ns(); }

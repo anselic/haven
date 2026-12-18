@@ -1,0 +1,29 @@
+// std/time: Instant::now_rt reads the monotonic clock from a `without Alloc,
+// IO` fn (the audio-thread shape), moves forward, and agrees with Instant::now.
+// Clock values are never printed, so the output is deterministic.
+import std/time { Duration, Instant }
+
+fn timed(n: u64) -> Duration without Alloc, IO {
+    let t0 = Instant::now_rt()
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        acc = acc * 6364136223846793005u64 + i
+        i += 1u64
+    }
+    let t1 = Instant::now_rt()
+    return t1.duration_since(t0)
+}
+
+@export
+fn main() -> i32 {
+    let a: Instant = Instant::now()
+    let span: Duration = timed(2000000u64)
+    let b: Instant = Instant::now_rt()
+    let c: Instant = Instant::now()
+    println(a <= b)
+    println(b <= c)
+    println(span <= c.duration_since(a))
+    println(span.as_secs() < 60u64)
+    return 0
+}

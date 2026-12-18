@@ -45,6 +45,9 @@
 //!   attack stays sharp. Steady sounds under the hit keep their phase.
 //!   Frames that start before a hit are cut just before it, so the hit does
 //!   not sound early (pre-echo); the overlap-add is normalised for the cut.
+//! - Silence: a frame whose input is all zeros (before a clip's start, in a
+//!   gap) is skipped: no FFTs, only the bookkeeping. So starting a stream
+//!   early on silence, to have it running when the sound comes, is cheap.
 //! - Stereo: all channels get the same phase change per bin, so the phase
 //!   differences between channels, and so the stereo image, are kept.
 //! - Bands (multi-resolution): `new` runs three phase vocoders side by side,
@@ -80,6 +83,9 @@ struct Band {
     cap: u64,
     in_len: u64,
     in_abs: i64,            // input frame number of each channel's first stored frame
+    // running sum of the high-frequency energy (see `hf_energy`) over the
+    // stored input: `hfp[i]` is the sum for stored frames `[0, i)`
+    hfp: Vec<f64>,
 
     // analysis state
     started: bool,
@@ -95,6 +101,9 @@ struct Band {
     rot: Vec<Complex>,      // phase change per bin, shared by all channels
     mask: Vec<f32>,         // gain per bin, this band's part of the spectrum
     cbuf: Vec<Complex>,     // one channel's spectrum, `bins`
+    ybuf: Vec<Complex>,     // one channel's output spectrum, 0 outside `k0..k1`
+    k0: u64,                // the bins the mask lets through: `k0..k1`
+    k1: u64,
     peaks: Vec<u32>,
     npeaks: u64,
 
@@ -106,6 +115,8 @@ struct Band {
     ready_len: u64,
     discard: u64,           // output frames before time 0 still to drop
     resets: u64,            // transient frames seen, for tests
+    quiet: bool,            // the last frame's input was all zeros
+    skipped: u64,           // frames skipped as silent, for tests
 
     // A stretcher with an FFT of `fft_size` (a power of two, 256 or more), an
     // output hop of `hop` (a power of two of at most `fft_size / 4`), taking
@@ -136,20 +147,22 @@ struct Band {
         }
         let gain: f32 = numerical_cast::<f32>(1.0f64 / sum)
 
-        // room for the frame, the transient look-back, and one block at the
-        // fastest speed
-        let cap: u64 = 3u64 * n + 4u64 * max_block + 8u64 * hop
+        // room for the frame, the transient look-back, one block at the
+        // fastest speed, and up to `n` frames `compact` leaves for later
+        let cap: u64 = 4u64 * n + 4u64 * max_block + 8u64 * hop
         let s = Band {
             channels, n, hop, bins, speed: 1.0f64, fft, window, gain,
-            inbuf: zeros(channels * cap), cap, in_len: 0u64, in_abs: 0i64,
+            inbuf: zeros(channels * cap), cap, in_len: 0u64, in_abs: 0i64, hfp: zeros64(cap + 1u64),
             started: false, apos: 0.0f64, prev_start: 0i64, prev_center: 0i64,
             tbuf: zeros(n),
             spec: czeros(channels * bins), prev_spec: czeros(channels * bins),
             out_spec: czeros(channels * bins),
             mag: zeros(bins), prev_mag: zeros(bins), rot: czeros(bins), mask: ones(bins), cbuf: czeros(bins),
+            ybuf: czeros(bins), k0: 0u64, k1: bins,
             peaks: Vec::with_capacity(bins), npeaks: 0u64,
             acc: zeros(channels * n), wacc: zeros(n), ready: zeros(channels * hop),
             ready_pos: 0u64, ready_len: 0u64, discard: 0u64, resets: 0u64,
+            quiet: false, skipped: 0u64,
         }
         s.peaks.resize(bins, 0u32)
         return Option::Some(s)
@@ -183,6 +196,9 @@ struct Band {
     // and meters.
     fn transients(*self) -> u64 without Alloc = self.resets
 
+    // How many frames it skipped because their input was silent.
+    fn skipped(*self) -> u64 without Alloc = self.skipped
+
     // Forget all input and output and start again: the next frame fed is
     // input frame 0. Keeps the speed.
     fn reset(*self) without Alloc, IO {
@@ -192,6 +208,7 @@ struct Band {
         self.ready_pos = 0u64
         self.ready_len = 0u64
         self.discard = 0u64
+        self.quiet = false
         fill(self.acc.as_slice(), 0.0)
         fill(self.wacc.as_slice(), 0.0)
         cfill(self.prev_spec.as_slice(), Complex::zero())
@@ -246,6 +263,7 @@ struct Band {
             }
             c = c + 1u64
         }
+        self.extend_hf(self.in_len, self.in_len + frames)
         self.in_len = self.in_len + frames
         return frames
     }
@@ -306,6 +324,14 @@ struct Band {
             m[k] = g
             k = k + 1u64
         }
+        // the per-bin work skips the bins the mask zeroes
+        let k0: u64 = 0u64
+        while k0 < self.bins && m[k0] == 0.0 { k0 = k0 + 1u64 }
+        let k1: u64 = self.bins
+        while k1 > k0 && m[k1 - 1u64] == 0.0 { k1 = k1 - 1u64 }
+        self.k0 = k0
+        self.k1 = k1
+        cfill(self.ybuf.as_slice(), Complex::zero())
     }
 
     // Input frames `feed` can take now.
@@ -353,12 +379,13 @@ struct Band {
         return self.inbuf.as_slice()[c * self.cap + numerical_cast::<u64>(i)]
     }
 
-    // drop input that no frame and no transient check will read again
+    // drop input that no frame and no transient check will read again, once
+    // there are `n` frames of it (moving the input is not free)
     fn compact(*self) without Alloc, IO {
         if !self.started { return }
         let keep: i64 = self.frame_start(self.apos) - numerical_cast::<i64>(self.n)
         let drop: i64 = keep - self.in_abs
-        if drop <= 0i64 { return }
+        if drop < numerical_cast::<i64>(self.n) { return }
         let d: u64 = numerical_cast::<u64>(drop)
         if d > self.in_len { d = self.in_len }
         let buf: [f32] = self.inbuf.as_slice()
@@ -372,8 +399,59 @@ struct Band {
             }
             c = c + 1u64
         }
-        self.in_len = self.in_len - d
+        // the running sum starts again at the new first frame, whose
+        // difference is now with the silence before it
+        let p: [f64] = self.hfp.as_slice()
+        let left: u64 = self.in_len - d
+        if left > 0u64 {
+            let first: f64 = numerical_cast::<f64>(self.edge_energy(0u64))
+            let base: f64 = p[d + 1u64]
+            p[1u64] = first
+            let i2: u64 = 2u64
+            while i2 <= left {
+                p[i2] = p[i2 + d] - base + first
+                i2 = i2 + 1u64
+            }
+        }
+        self.in_len = left
         self.in_abs = self.in_abs + numerical_cast::<i64>(d)
+    }
+
+    // the high-frequency energy at stored frames `[a, b)` (frame 0 against
+    // silence) added to the running sum `hfp`
+    fn extend_hf(*self, a: u64, b: u64) without Alloc, IO {
+        let buf: [f32] = self.inbuf.as_slice()
+        let p: [f64] = self.hfp.as_slice()
+        let i: u64 = a
+        while i < b {
+            let e: f32 = 0.0
+            if i == 0u64 {
+                e = self.edge_energy(0u64)
+            } else {
+                let c: u64 = 0u64
+                while c < self.channels {
+                    let at: u64 = c * self.cap + i
+                    let d: f32 = buf[at] - buf[at - 1u64]
+                    e = e + d * d
+                    c = c + 1u64
+                }
+            }
+            p[i + 1u64] = p[i] + numerical_cast::<f64>(e)
+            i = i + 1u64
+        }
+    }
+
+    // stored frame `i` squared, all channels: its difference with silence
+    fn edge_energy(*self, i: u64) -> f32 without Alloc, IO {
+        let buf: [f32] = self.inbuf.as_slice()
+        let e: f32 = 0.0
+        let c: u64 = 0u64
+        while c < self.channels {
+            let x: f32 = buf[c * self.cap + i]
+            e = e + x * x
+            c = c + 1u64
+        }
+        return e
     }
 
     // Is there a jump in high-frequency energy in input frames
@@ -399,23 +477,55 @@ struct Band {
         return -1i64
     }
 
-    // energy of the first difference (a simple high-pass), all channels
+    // energy of the first difference (a simple high-pass), all channels, at
+    // input frames `[from, to)`: the sum of `(x[t] - x[t-1])^2`, with silence
+    // outside what is stored. From the running sum, so any span costs the
+    // same.
     fn hf_energy(*self, from: i64, to: i64) -> f32 without Alloc, IO {
-        let e: f32 = 0.0
+        let len: i64 = numerical_cast::<i64>(self.in_len)
+        if len == 0i64 { return 0.0 }
+        // frame `len` (just past the end) still differs from the last one
+        let lo: i64 = clamp_i64(from - self.in_abs, 0i64, len + 1i64)
+        let hi: i64 = clamp_i64(to - self.in_abs, 0i64, len + 1i64)
+        if hi <= lo { return 0.0 }
+        let p: [f64] = self.hfp.as_slice()
+        let a: u64 = numerical_cast::<u64>(lo)
+        let b: u64 = numerical_cast::<u64>(hi)
+        let l: u64 = self.in_len
+        if a > l { a = l }
+        if b > l { b = l }
+        let e: f64 = p[b] - p[a]
+        if lo <= len && len < hi {
+            e = e + numerical_cast::<f64>(self.edge_energy(l - 1u64))
+        }
+        if e < 0.0f64 { e = 0.0f64 }
+        return numerical_cast::<f32>(e)
+    }
+
+    // true if every channel's input in `[start, start + n)` is exactly 0
+    fn silent(*self, start: i64) -> bool without Alloc, IO {
+        let n: u64 = self.n
+        let rel: i64 = start - self.in_abs
+        let inside: bool = rel >= 0i64 && rel + numerical_cast::<i64>(n) <= numerical_cast::<i64>(self.in_len)
+        let inb: [f32] = self.inbuf.as_slice()
         let c: u64 = 0u64
         while c < self.channels {
-            let prev: f32 = self.sample(c, from - 1i64)
-            let t: i64 = from
-            while t < to {
-                let x: f32 = self.sample(c, t)
-                let d: f32 = x - prev
-                e = e + d * d
-                prev = x
-                t = t + 1i64
+            let i: u64 = 0u64
+            if inside {
+                let off: u64 = c * self.cap + numerical_cast::<u64>(rel)
+                while i < n {
+                    if inb[off + i] != 0.0 { return false }
+                    i = i + 1u64
+                }
+            } else {
+                while i < n {
+                    if self.sample(c, start + numerical_cast::<i64>(i)) != 0.0 { return false }
+                    i = i + 1u64
+                }
             }
             c = c + 1u64
         }
-        return e
+        return true
     }
 
     fn process_frame(*self, start: i64) without Alloc, IO {
@@ -439,25 +549,57 @@ struct Band {
             if at >= 0i64 { cut = at - start }
         }
         let fade: i64 = 32i64
+        // a frame whose input is all zeros adds nothing: skip its FFTs and
+        // keep only the window weights (so the overlap-add stays normalised).
+        // The next sounding frame starts its phases afresh, like the first.
+        let silent: bool = self.silent(start)
         let win: [f32] = self.window.as_slice()
         let tb: [f32] = self.tbuf.as_slice()
         let spec: [Complex] = self.spec.as_slice()
         let mag: [f32] = self.mag.as_slice()
-        fill(self.mag.as_slice(), 0.0)
+        // outside `k0..k1` the mask is 0, and so are `mag` and `spec`
+        let z: u64 = self.k0
+        while z < self.k1 {
+            mag[z] = 0.0
+            z = z + 1u64
+        }
 
         // analysis
+        let k0: u64 = self.k0
+        let k1: u64 = self.k1
+        let rel: i64 = start - self.in_abs
+        let whole: bool = rel >= 0i64 && rel + numerical_cast::<i64>(n) <= numerical_cast::<i64>(self.in_len)
+            && cut >= numerical_cast::<i64>(n)
+        let inb: [f32] = self.inbuf.as_slice()
         let c: u64 = 0u64
+        if silent { c = ch }
         while c < ch {
-            let i: u64 = 0u64
-            while i < n {
-                tb[i] = self.sample(c, start + numerical_cast::<i64>(i)) * win[i] * cut_gain(numerical_cast::<i64>(i), cut, fade)
-                i = i + 1u64
+            if whole {
+                // all stored and no transient cut: read the input directly;
+                // only the last `fade` frames fade out (cut_gain at `n`)
+                let off: u64 = c * self.cap + numerical_cast::<u64>(rel)
+                let flat: u64 = n - numerical_cast::<u64>(fade)
+                let i: u64 = 0u64
+                while i < flat {
+                    tb[i] = inb[off + i] * win[i]
+                    i = i + 1u64
+                }
+                while i < n {
+                    tb[i] = inb[off + i] * win[i] * cut_gain(numerical_cast::<i64>(i), cut, fade)
+                    i = i + 1u64
+                }
+            } else {
+                let i: u64 = 0u64
+                while i < n {
+                    tb[i] = self.sample(c, start + numerical_cast::<i64>(i)) * win[i] * cut_gain(numerical_cast::<i64>(i), cut, fade)
+                    i = i + 1u64
+                }
             }
             let cb: [Complex] = self.cbuf.as_slice()
             let _ = self.fft.forward(&tb, &cb)
             let mk: [f32] = self.mask.as_slice()
-            let k: u64 = 0u64
-            while k < bins {
+            let k: u64 = k0
+            while k < k1 {
                 let x: Complex = cb[k].scale(mk[k])
                 spec[c * bins + k] = x
                 mag[k] = mag[k] + x.norm()
@@ -467,7 +609,9 @@ struct Band {
         }
 
         // phase change per bin
-        if first || hop_in <= 0i64 {
+        if silent {
+            self.skipped = self.skipped + 1u64
+        } else if first || hop_in <= 0i64 || self.quiet {
             cfill(self.rot.as_slice(), Complex::new(1.0, 0.0))
         } else {
             self.find_peaks()
@@ -477,12 +621,13 @@ struct Band {
         // synthesis: rotate, inverse FFT, window, overlap-add
         let rot: [Complex] = self.rot.as_slice()
         let ys: [Complex] = self.out_spec.as_slice()
-        let yc: [Complex] = self.cbuf.as_slice()
+        let yc: [Complex] = self.ybuf.as_slice()
         let acc: [f32] = self.acc.as_slice()
         let c2: u64 = 0u64
+        if silent { c2 = ch }
         while c2 < ch {
-            let k: u64 = 0u64
-            while k < bins {
+            let k: u64 = k0
+            while k < k1 {
                 let y: Complex = spec[c2 * bins + k].mul(rot[k])
                 ys[c2 * bins + k] = y
                 yc[k] = y
@@ -497,7 +642,15 @@ struct Band {
             c2 = c2 + 1u64
         }
         let wa: [f32] = self.wacc.as_slice()
+        // cut_gain is 1 before `cut - fade`
+        let flat: i64 = cut - fade
+        if flat < 0i64 { flat = 0i64 }
+        if flat > numerical_cast::<i64>(n) { flat = numerical_cast::<i64>(n) }
         let iw: u64 = 0u64
+        while iw < numerical_cast::<u64>(flat) {
+            wa[iw] = wa[iw] + win[iw] * win[iw] * self.gain
+            iw = iw + 1u64
+        }
         while iw < n {
             wa[iw] = wa[iw] + win[iw] * win[iw] * self.gain * cut_gain(numerical_cast::<i64>(iw), cut, fade)
             iw = iw + 1u64
@@ -549,17 +702,23 @@ struct Band {
         // keep this frame for the next one
         let ps: [Complex] = self.prev_spec.as_slice()
         let pm: [f32] = self.prev_mag.as_slice()
-        let t: u64 = 0u64
-        while t < ch * bins {
-            ps[t] = spec[t]
-            t = t + 1u64
+        let c4: u64 = 0u64
+        if silent { c4 = ch }
+        while c4 < ch {
+            let t: u64 = c4 * bins + k0
+            while t < c4 * bins + k1 {
+                ps[t] = spec[t]
+                t = t + 1u64
+            }
+            c4 = c4 + 1u64
         }
-        let k2: u64 = 0u64
-        while k2 < bins {
+        let k2: u64 = k0
+        while k2 < k1 {
             pm[k2] = mag[k2]
             k2 = k2 + 1u64
         }
         self.started = true
+        self.quiet = silent
         self.prev_start = start
         self.prev_center = center
         self.apos = self.apos + numerical_cast::<f64>(hop) * self.speed
@@ -570,15 +729,19 @@ struct Band {
         let mag: [f32] = self.mag.as_slice()
         let pk: [u32] = self.peaks.as_slice()
         let top: f32 = 0.0
-        let k: u64 = 0u64
-        while k < self.bins {
+        let k: u64 = self.k0
+        while k < self.k1 {
             if mag[k] > top { top = mag[k] }
             k = k + 1u64
         }
+        // `mag` is 0 outside `k0..k1`, so no peak is there
         let floor: f32 = top * 1e-5 + 1e-20
         let np: u64 = 0u64
-        let j: u64 = 1u64
-        while j + 1u64 < self.bins {
+        let j: u64 = self.k0
+        if j < 1u64 { j = 1u64 }
+        let jend: u64 = self.k1 + 1u64
+        if jend > self.bins { jend = self.bins }
+        while j + 1u64 < jend {
             if mag[j] > floor && mag[j] > mag[j - 1u64] && mag[j] >= mag[j + 1u64] {
                 pk[np] = numerical_cast::<u32>(j)
                 np = np + 1u64
@@ -686,6 +849,17 @@ pub struct Stretcher {
         return st
     }
 
+    /// A lighter stretcher for `channels` channels at `sample_rate`: one band,
+    /// FFT 2048 (4096 above 50 kHz) over the whole spectrum with a hop of a
+    /// quarter frame. About a sixth of the work of `new`; bass and close
+    /// chord notes are less exact, and hits a little softer. Like Ableton's
+    /// Complex next to Complex Pro. Blocks of up to 8192 frames.
+    pub fn light(channels: u64, sample_rate: f32) -> Stretcher {
+        let s: u64 = 1u64
+        if sample_rate > 50000.0 { s = 2u64 }
+        return Stretcher::with_sizes(channels, 2048u64 * s, 512u64 * s, 8192u64).unwrap()
+    }
+
     /// A stretcher with one band: an FFT of `fft_size` (a power of two, 256
     /// or more) over the whole spectrum, an output hop of `hop` (a power of
     /// two of at most `fft_size / 4`), taking blocks of up to `max_block`
@@ -741,6 +915,18 @@ pub struct Stretcher {
     /// How many transient frames the band with the smallest FFT has found
     /// since it was made, for tests and meters.
     pub fn transients(*self) -> u64 without Alloc = self.band(self.bands.len() - 1u64).transients()
+
+    /// How many frames (all bands) it skipped since it was made because
+    /// their input was all zeros, for tests and meters.
+    pub fn skipped(*self) -> u64 without Alloc {
+        let m: u64 = 0u64
+        let i: u64 = 0u64
+        while i < self.bands.len() {
+            m = m + self.band(i).skipped()
+            i = i + 1u64
+        }
+        return m
+    }
 
     /// Forget all input and output and start again: the next frame fed is
     /// input frame 0. Keeps the speed.
@@ -830,6 +1016,18 @@ fn cut_gain(i: i64, cut: i64, fade: i64) -> f32 without Alloc {
 // `x` wrapped into [-pi, pi]
 fn wrap(x: f32) -> f32 without Alloc =
     x - 6.283185307179586 * round(x / 6.283185307179586)
+
+fn zeros64(n: u64) -> Vec<f64> {
+    let v: Vec<f64> = Vec::with_capacity(n)
+    v.resize(n, 0.0f64)
+    return v
+}
+
+fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 without Alloc {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
 
 fn zeros(n: u64) -> Vec<f32> {
     let v: Vec<f32> = Vec::with_capacity(n)
